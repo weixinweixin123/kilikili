@@ -1,0 +1,19 @@
+import { defineConfig } from 'vite';
+import react from '@vitejs/plugin-react';
+import { readFileSync } from 'node:fs';
+
+export default defineConfig({
+  base: './',
+  plugins: [react(), {
+    name: 'local-audio-test-fixture',
+    apply: 'serve',
+    configureServer(server) {
+      server.middlewares.use('/test-source.html', (_req, res) => {
+        res.setHeader('Content-Type', 'text/html; charset=utf-8');
+        res.end(readFileSync(new URL('./tests/fixtures/source.html', import.meta.url), 'utf8'));
+      });
+    },
+  }],
+  server: { host: '127.0.0.1', port: 5173 },
+  build: { target: 'es2022' },
+});
