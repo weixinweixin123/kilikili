@@ -40,18 +40,3 @@ export function formatTime(value) {
   const seconds = Number.isFinite(value) ? Math.max(0, Math.floor(value)) : 0;
   return `${Math.floor(seconds / 60).toString().padStart(2, '0')}:${(seconds % 60).toString().padStart(2, '0')}`;
 }
-
-export function rankLyrics(records, query, duration = 0) {
-  const normalize = (value) => value.toLowerCase().replace(/[\s\p{P}\p{S}]/gu, '');
-  const target = normalize(query);
-  return records.filter((r) => r && typeof r.syncedLyrics === 'string' && r.syncedLyrics.trim())
-    .map((r) => {
-      const name = normalize(String(r.trackName || ''));
-      const artist = normalize(String(r.artistName || ''));
-      const exact = target === name || target === artist + name || target === name + artist;
-      const nameMatch = name.length > 0 && (target.includes(name) || name.includes(target));
-      const gap = duration > 0 && Number.isFinite(r.duration) ? Math.abs(r.duration - duration) : Infinity;
-      return { ...r, score: (exact ? 100 : nameMatch ? 50 : 0) + (gap < 4 ? 30 : gap < 12 ? 10 : 0), confident: exact && gap < 4 };
-    })
-    .sort((a, b) => b.score - a.score);
-}

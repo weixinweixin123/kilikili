@@ -6,9 +6,22 @@ contextBridge.exposeInMainWorld('shengban', {
   back: () => ipcRenderer.invoke('source:back'),
   reload: () => ipcRenderer.invoke('source:reload'),
   control: (action, value) => ipcRenderer.invoke('source:control', action, value),
+  presentation: (mode) => ipcRenderer.invoke('source:presentation', mode),
+  loadRecent: () => ipcRenderer.invoke('recent:load'),
+  saveRecent: (tracks) => ipcRenderer.invoke('recent:save', tracks),
+  loadAudioSettings: () => ipcRenderer.invoke('audio-settings:load'),
+  saveAudioSettings: (settings) => ipcRenderer.invoke('audio-settings:save', settings),
+  onPresentation: (callback) => {
+    const listener = (_event, mode) => callback(mode);
+    ipcRenderer.on('source:presentation', listener);
+    return () => ipcRenderer.removeListener('source:presentation', listener);
+  },
   armCapture: () => ipcRenderer.invoke('capture:arm'),
   disarmCapture: () => ipcRenderer.invoke('capture:disarm'),
-  searchLyrics: (query, duration) => ipcRenderer.invoke('lyrics:search', query, duration),
+  armMicrophone: () => ipcRenderer.invoke('microphone:arm'),
+  disarmMicrophone: () => ipcRenderer.invoke('microphone:disarm'),
+  recordingGuard: (dirty) => ipcRenderer.send('recording:guard', dirty),
+  saveRecording: (bytes, title) => ipcRenderer.invoke('recording:save', bytes, title),
   onState: (callback) => {
     const listener = (_event, state) => callback(state);
     ipcRenderer.on('source:state', listener);

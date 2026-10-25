@@ -4,7 +4,7 @@ import { runInNewContext } from 'node:vm';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
-const { readMedia, controlMedia } = require('../electron/media.cjs');
+const { readMedia, controlMedia, requestPlayerFullscreen } = require('../electron/media.cjs');
 const makeMedia = (overrides = {}) => ({
   duration: 240, currentTime: 12, paused: true, volume: 0.7, muted: false, playbackRate: 1, ended: false,
   play() { this.paused = false; return Promise.resolve(); },
@@ -47,4 +47,34 @@ test('player controls clamp seeks and volume, support pause and loop', async () 
 test('failed platform playback is reported instead of pretending success', async () => {
   const media = makeMedia({ play: () => Promise.reject(new Error('not allowed')) });
   assert.equal(await runInNewContext(controlMedia('toggle'), context([media])), false);
+  assert.equal(await runInNewContext(controlMedia('play'), context([media])), false);
+});
+
+test('recording transport uses idempotent play and pause independent of stale polled state', async () => {
+  const media = makeMedia();
+  const ctx = context([media]);
+  for (let i = 0; i < 2; i++) assert.equal(await runInNewContext(controlMedia('play'), ctx), true);
+  assert.equal(media.paused, false);
+  for (let i = 0; i < 2; i++) assert.equal(runInNewContext(controlMedia('pause'), ctx), true);
+  assert.equal(media.paused, true);
+  assert.equal(await runInNewContext(controlMedia('play'), ctx), true);
+  assert.equal(media.paused, false);
+});
+test('presentation reuses current HTML fullscreen without toggling the player', async () => {
+  const ctx = { document: { fullscreenElement: {}, querySelector: () => { throw new Error('must not toggle'); } } };
+  assert.equal(await runInNewContext(requestPlayerFullscreen, ctx), true);
+});
+
+test('presentation prefers the Bilibili fullscreen button and falls back to player media', async () => {
+  const doc = { fullscreenElement: null, querySelector: () => ({ click: () => { doc.fullscreenElement = {}; } }) };
+  assert.equal(await runInNewContext(requestPlayerFullscreen, { document: doc }), true);
+  let requested = 0;
+  const media = makeMedia({
+    closest: () => null, requestFullscreen: () => { requested++; return Promise.resolve(); },
+  });
+  const ctx = { document: { fullscreenElement: null, querySelector: () => null, querySelectorAll: () => [media] } };
+  assert.equal(await runInNewContext(requestPlayerFullscreen, ctx), true);
+  assert.equal(requested, 1);
+  ctx.document.querySelectorAll = () => [];
+  await assert.rejects(runInNewContext(requestPlayerFullscreen, ctx), /No video/);
 });

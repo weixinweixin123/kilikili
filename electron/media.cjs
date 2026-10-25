@@ -1,5 +1,22 @@
 const mediaSelector = `Array.from(document.querySelectorAll('video,audio')).filter(m => Number.isFinite(m.duration) && m.duration > 0).sort((a,b) => Number(!b.paused)-Number(!a.paused) || b.duration-a.duration)[0]`;
 
+exports.requestPlayerFullscreen = `(async () => {
+  if (document.fullscreenElement) return true;
+  const button = document.querySelector('.bpx-player-ctrl-full');
+  if (button) {
+    button.click();
+    for (let i = 0; i < 80; i++) {
+      if (document.fullscreenElement) return true;
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
+  }
+  const media = ${mediaSelector};
+  const target = document.querySelector('.bpx-player-container') || media?.closest('main') || media;
+  if (!target) throw new Error('No video');
+  await target.requestFullscreen();
+  return true;
+})()`;
+
 exports.readMedia = `(() => {
   const media = ${mediaSelector};
   if (!media) return null;
@@ -22,6 +39,8 @@ exports.controlMedia = (action, value) => `(() => {
   const media = ${mediaSelector};
   if (!media) return false;
   const action = ${JSON.stringify(action)};
+  if (action === 'play') return media.play().then(() => true).catch(() => false);
+  if (action === 'pause') media.pause();
   if (action === 'toggle') {
     if (media.paused) return media.play().then(() => true).catch(() => false);
     media.pause();
