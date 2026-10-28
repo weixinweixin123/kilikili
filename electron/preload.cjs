@@ -28,6 +28,8 @@ contextBridge.exposeInMainWorld('shengban', {
   saveAudioSettings: (settings) => ipcRenderer.invoke('audio-settings:save', settings),
   loadLibrary: () => ipcRenderer.invoke('library:load'),
   saveLibrary: (library) => ipcRenderer.invoke('library:save', library),
+  loadWorkspace: () => ipcRenderer.invoke('workspace:load'),
+  saveWorkspace: (state) => ipcRenderer.invoke('workspace:save', state),
   videoMetadata: (url) => ipcRenderer.invoke('library:metadata', url),
   onPresentation: (callback) => {
     const listener = (_event, mode) => callback(mode);
@@ -61,6 +63,11 @@ contextBridge.exposeInMainWorld('shengban', {
     const listener = (_event, state) => callback(state);
     ipcRenderer.on('source:state', listener);
     return () => ipcRenderer.removeListener('source:state', listener);
+  },
+  onEnded: (callback) => {
+    const listener = (_event, state) => callback(state);
+    ipcRenderer.on('source:ended', listener);
+    return () => ipcRenderer.removeListener('source:ended', listener);
   },
   onReset: (callback) => {
     const listener = () => callback();

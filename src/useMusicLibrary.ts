@@ -152,6 +152,18 @@ export function useMusicLibrary(source: SourceState, inform: (message: string) =
     setLibrary(previous => ({ version: 1, playlists: previous.playlists.map(item =>
       item.id === id ? { ...item, tracks: item.tracks.filter(track => track.url !== url) } : item) }));
   }
+  function toggleFavorite(value: VideoTrack) {
+    if (!ready) return;
+    const track = normalizeTrack(value);
+    if (!track) return;
+    const favorites = library.playlists.find(item => item.id === 'favorites')!;
+    const exists = favorites.tracks.some(item => item.url === track.url);
+    if (!exists && favorites.tracks.length >= MAX_PLAYLIST_TRACKS) { inform('我喜欢的已满，请加入其他歌单'); return; }
+    setLibrary(previous => ({ ...previous, playlists: previous.playlists.map(item => item.id === 'favorites'
+      ? { ...item, tracks: item.tracks.some(current => current.url === track.url)
+        ? item.tracks.filter(current => current.url !== track.url) : [...item.tracks, track] } : item) }));
+    inform(exists ? '已取消喜欢' : '已加入我喜欢的');
+  }
   function moveTrack(id: string, index: number, direction: number) {
     setLibrary(previous => ({ version: 1, playlists: previous.playlists.map(item => {
       const next = index + direction;
@@ -165,5 +177,5 @@ export function useMusicLibrary(source: SourceState, inform: (message: string) =
     setLibrary(previous => ({ ...previous, playlists: previous.playlists.map(item =>
       item.id === id ? { ...item, tracks: reorderTracks(item.tracks, from, target, after) } : item) }));
   }
-  return { library, ready, loadError, selected, select: setSelectedId, create, rename, renameTrack, renameArtist, remove, add, addMany, removeTrack, moveTrack, reorder };
+  return { library, ready, loadError, selected, select: setSelectedId, create, rename, renameTrack, renameArtist, remove, add, addMany, removeTrack, moveTrack, reorder, toggleFavorite };
 }

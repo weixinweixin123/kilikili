@@ -1,9 +1,10 @@
-const { app, BrowserWindow, WebContentsView, session, ipcMain, dialog, nativeTheme, nativeImage } = require('electron');
+const { app, BrowserWindow, WebContentsView, session, ipcMain, dialog, nativeTheme, nativeImage, screen } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs/promises');
 const { pathToFileURL } = require('node:url');
 const { readMedia, controlMedia, requestPlayerFullscreen } = require('./media.cjs');
 const { createSourceLayout } = require('./source-layout.cjs');
+const { loadSourcePage } = require('./source-navigation.cjs');
 const { createRecentStore } = require('./recent-store.cjs');
 const { createAudioSettingsStore } = require('./audio-settings-store.cjs');
 const { createAppearanceStore } = require('./appearance-store.cjs');
@@ -14,6 +15,7 @@ const { createTaskbarController } = require('./taskbar.cjs');
 const { getTaskbarTheme } = require('./windows-theme.cjs');
 const { createVideoMetadataService } = require('./video-metadata.cjs');
 const { createListeningBrowser } = require('./listening-browser.cjs');
+const { createWorkspaceStore, normalizeWindowState, fitWindowBounds } = require('./workspace-store.cjs');
 
 let mainWindow, sourceView, mediaFrame, timer;
 let taskbar;
@@ -25,14 +27,17 @@ let microphoneArmedUntil = 0;
 let recordingDirty = false;
 let savingRecording = false;
 let sourceRevision = 0;
+let sourceOpenSequence = 0;
 let sourceRequestId = '';
 let sourceRequestedUrl = '';
 let sourceResolvedUrl = '';
 let sourceResolvedRevision = -1;
+let sourceEndedRequest = '';
+let sourceGestureUntil = 0;
 const smoke = process.argv.includes('--smoke-test');
 const devUrl = process.env.VITE_DEV_SERVER_URL;
 const appUrl = devUrl || pathToFileURL(path.join(__dirname, '../dist/index.html')).href;
-let tools, libraryTools;
+let tools, libraryTools, workspaceStore;
 let videoMetadata;
 let currentTheme;
 let appMode = 'karaoke';
@@ -50,6 +55,7 @@ const recentStore = createRecentStore(path.join(appDataPath, 'recent.json'));
 const audioSettingsStore = createAudioSettingsStore(path.join(appDataPath, 'audio-settings.json'));
 const appearanceStore = createAppearanceStore(path.join(appDataPath, 'appearance.json'));
 const libraryStore = createLibraryStore(path.join(appDataPath, 'library.json'));
+const windowStore = createWorkspaceStore(path.join(appDataPath, 'window-state.json'), normalizeWindowState);
 const instanceLock = app.requestSingleInstanceLock();
 if (!instanceLock) app.quit();
 app.on('second-instance', () => {
@@ -128,6 +134,7 @@ async function readSource() {
       available: Boolean(found),
       pageTitle: sourceView.webContents.getTitle(),
       ...(found?.state || {}),
+      ...(appMode === 'listen' && requestId && sourceEndedRequest === requestId ? { ended: true, paused: true } : {}),
       url: publicUrl || pageUrl,
       requestId, navigation: revision,
       requestedUrl: sourceResolvedRevision === revision ? sourceRequestedUrl : '',
@@ -141,6 +148,8 @@ async function readSource() {
 }
 
 async function createWindow() {
+  const savedWindow = await windowStore.load().catch(() => normalizeWindowState(null));
+  const restoredBounds = fitWindowBounds(savedWindow.bounds, screen.getAllDisplays());
   const taskbarTheme = getTaskbarTheme(nativeTheme);
   const savedTheme = await appearanceStore.load().catch((error) => {
     console.error('Failed to load appearance:', error.message);
@@ -150,6 +159,7 @@ async function createWindow() {
   nativeTheme.themeSource = currentTheme;
   mainWindow = new BrowserWindow({
     width: 1480, height: 940, minWidth: 600, minHeight: 480,
+    ...restoredBounds,
     title: 'kilikili', icon: path.join(__dirname, '../assets/kilikili.png'),
     frame: false, backgroundColor: currentTheme === 'dark' ? '#1c1c1f' : '#ffffff', autoHideMenuBar: true,
     webPreferences: {
@@ -159,6 +169,26 @@ async function createWindow() {
       additionalArguments: [`--kilikili-theme=${currentTheme}`],
     },
   });
+  if (savedWindow.bounds) {
+    let requested = { ...restoredBounds };
+    // Frameless Windows bounds can include a DPI-rounded resize border.
+    for (let attempt = 0; attempt < 3; attempt++) {
+      mainWindow.setBounds(requested);
+      const actual = mainWindow.getNormalBounds();
+      const dx = restoredBounds.width - actual.width, dy = restoredBounds.height - actual.height;
+      if (Math.abs(dx) <= 1 && Math.abs(dy) <= 1) break;
+      requested = { ...requested, width: requested.width + dx, height: requested.height + dy };
+    }
+  }
+  if (savedWindow.maximized) mainWindow.maximize();
+  let windowSaveTimer;
+  const saveWindow = () => {
+    if (mainWindow.isDestroyed() || mainWindow.isMinimized() || mainWindow.isFullScreen()) return;
+    void windowStore.save({ version: 1, bounds: mainWindow.getNormalBounds(), maximized: mainWindow.isMaximized() })
+      .catch(error => console.error('Failed to save window state:', error.message));
+  };
+  const scheduleWindowSave = () => { clearTimeout(windowSaveTimer); windowSaveTimer = setTimeout(saveWindow, 250); };
+  for (const event of ['resize', 'move', 'maximize', 'unmaximize']) mainWindow.on(event, scheduleWindowSave);
   taskbar = createTaskbarController(mainWindow, {
     icons: Object.fromEntries(['light', 'dark'].map(theme => [theme, Object.fromEntries(
       ['previous', 'play', 'pause', 'next'].map(name =>
@@ -202,6 +232,35 @@ async function createWindow() {
   mainWindow.on('unmaximize', sendWindowState);
   mainWindow.on('restore', sendWindowState);
   let restoringStage = false;
+  const ownsListeningPlayback = () => appMode === 'listen' && Boolean(sourceRequestId);
+  const playbackPolicy = () => {
+    if (sourceView && !sourceView.webContents.isDestroyed()) {
+      sourceView.webContents.send('source:playback-policy', { requestId: sourceRequestId, active: ownsListeningPlayback() });
+    }
+  };
+  const trustedSource = event => sourceView && !sourceView.webContents.isDestroyed()
+    && event.sender === sourceView.webContents && event.senderFrame === sourceView.webContents.mainFrame
+    && Boolean(videoIdentity(event.senderFrame.url));
+  ipcMain.on('source:media-ready', event => { if (trustedSource(event)) playbackPolicy(); });
+  ipcMain.on('source:media-gesture', (event, state) => {
+    if (trustedSource(event) && ownsListeningPlayback() && state?.requestId === sourceRequestId
+        && state.url === event.senderFrame.url) sourceGestureUntil = Date.now() + 1500;
+  });
+  ipcMain.on('source:media-ended', (event, state) => {
+    if (!trustedSource(event) || !ownsListeningPlayback() || state?.requestId !== sourceRequestId
+        || state.url !== event.senderFrame.url || sourceEndedRequest === sourceRequestId) return;
+    sourceEndedRequest = sourceRequestId;
+    sourceGestureUntil = 0;
+    send('source:ended', { requestId: sourceRequestId, url: videoIdentity(state.url) });
+    void readSource();
+  });
+  ipcMain.on('source:media-playing', (event, state) => {
+    if (trustedSource(event) && ownsListeningPlayback() && state?.requestId === sourceRequestId
+        && state.url === event.senderFrame.url && sourceEndedRequest === sourceRequestId) {
+      sourceEndedRequest = '';
+      void readSource();
+    }
+  });
   const restoreStage = async (nativeExited = false) => {
     const id = ++presentationRequest;
     restoringStage = true;
@@ -224,6 +283,7 @@ async function createWindow() {
   };
   mainWindow.on('resize', sourceLayout.apply);
   mainWindow.on('restore', sourceLayout.apply);
+  mainWindow.on('restore', () => setTimeout(() => { if (!mainWindow.isDestroyed()) sourceLayout.apply(); }, 100));
   mainWindow.on('leave-full-screen', () => {
     if (sourceLayout.mode === 'screen') void restoreStage(true);
   });
@@ -283,6 +343,8 @@ async function createWindow() {
   handle('source:mode', mode => {
     if (!['karaoke', 'listen'].includes(mode)) throw new Error('无效的应用模式');
     appMode = mode;
+    sourceGestureUntil = 0;
+    playbackPolicy();
     if (mode === 'karaoke') browser.hide();
   });
   handle('source:browse', async query => {
@@ -308,12 +370,15 @@ async function createWindow() {
     sourceRequestedUrl = canonical;
     sourceResolvedUrl = '';
     sourceResolvedRevision = -1;
+    sourceEndedRequest = '';
+    sourceGestureUntil = 0;
     sourceRevision++;
-    const openingRequestId = sourceRequestId;
+    const openingSequence = ++sourceOpenSequence;
     mediaFrame = undefined;
     if (!sourceView) {
       sourceView = new WebContentsView({
-        webPreferences: { session: session.defaultSession, contextIsolation: true, sandbox: true, nodeIntegration: false, backgroundThrottling: false, disableHtmlFullscreenWindowResize: true },
+        webPreferences: { session: session.defaultSession, preload: path.join(__dirname, 'source-preload.cjs'),
+          contextIsolation: true, sandbox: true, nodeIntegration: false, backgroundThrottling: false, disableHtmlFullscreenWindowResize: true },
       });
       sourceView.setBackgroundColor('#ffffff');
       sourceView.setVisible(false);
@@ -332,14 +397,19 @@ async function createWindow() {
       wc.on('will-navigate', (event, next) => {
         const url = event.url || next;
         if (!allowedSource(url)) { event.preventDefault(); return; }
-        if (appMode === 'listen') { event.preventDefault(); void browser.open(url); }
+        if (appMode === 'listen') {
+          event.preventDefault();
+          if (!ownsListeningPlayback() || Date.now() < sourceGestureUntil) void browser.open(url);
+        }
       });
       wc.on('will-redirect', (event, next) => {
         if (!allowedSource(next)) event.preventDefault();
       });
       wc.setWindowOpenHandler(({ url: next }) => {
         if (allowedSource(next)) {
-          if (appMode === 'listen') void browser.open(next);
+          if (appMode === 'listen') {
+            if (!ownsListeningPlayback() || Date.now() < sourceGestureUntil) void browser.open(next);
+          }
           else void wc.loadURL(next).catch(() => {});
         }
         return { action: 'deny' };
@@ -369,14 +439,10 @@ async function createWindow() {
       timer = setInterval(readSource, 350);
     }
     send('source:reset');
-    try { await sourceView.webContents.loadURL(url); }
-    catch (error) {
-      if (sourceRequestId !== openingRequestId || error.code === 'ERR_ABORTED') return false;
-      throw error;
-    }
-    if (sourceRequestId !== openingRequestId) return false;
+    if (!await loadSourcePage(sourceView.webContents, url, () => sourceOpenSequence === openingSequence)) return false;
     sourceResolvedUrl = smoke && devUrl ? canonical : libraryTools.canonicalVideoUrl(sourceView.webContents.getURL());
     sourceResolvedRevision = sourceRevision;
+    playbackPolicy();
     return true;
   });
 
@@ -389,10 +455,10 @@ async function createWindow() {
     if (!['page', 'stage', 'screen'].includes(mode)) throw new Error('无效的显示模式');
     if (browser.active && mode !== 'page' && revealPlayback !== true) return sourceLayout.mode;
     if (mode === 'stage' && sourceLayout.mode === 'screen') return restoreStage();
+    if (browser.active && (revealPlayback === true || mode !== 'page')) browser.hide();
     const id = ++presentationRequest;
     restoringStage = false;
     if (mode === 'page') { sourceLayout.exit(); return sourceLayout.mode; }
-    if (browser.active) browser.hide();
     if (!sourceView || sourceView.webContents.isDestroyed() || !mediaFrame) throw new Error('请先选择一个视频');
     const wc = sourceView.webContents;
     try {
@@ -433,11 +499,14 @@ async function createWindow() {
   });
   handle('library:load', () => libraryStore.load());
   handle('library:save', (library) => libraryStore.save(library));
+  handle('workspace:load', () => workspaceStore.load());
+  handle('workspace:save', (state) => workspaceStore.save(state));
   videoMetadata = createVideoMetadataService(libraryTools);
   handle('library:metadata', url => videoMetadata.get(url));
   handle('source:control', async (action, value, requestId) => {
     if (!['toggle', 'play', 'restart', 'pause', 'seek', 'volume', 'loop'].includes(action) || !mediaFrame) return false;
     if (typeof requestId === 'string' && sourceRequestId !== requestId) return false;
+    if (['restart', 'play', 'toggle'].includes(action)) sourceEndedRequest = '';
     return mediaFrame.executeJavaScript(controlMedia(action, value), true);
   });
   handle('capture:arm', async () => {
@@ -478,13 +547,15 @@ async function createWindow() {
       buttons: ['返回保存', '放弃并关闭'], defaultId: 0, cancelId: 0, noLink: true,
     }) !== 1) return;
     closing = true;
+    clearTimeout(windowSaveTimer);
+    saveWindow();
     clearInterval(timer);
     clearTimeout(cookieFlushTimer);
     ses.cookies.removeListener('changed', persistCookies);
     void (async () => {
       try {
         const results = await Promise.allSettled([
-          recentStore.flush(), audioSettingsStore.flush(), appearanceStore.flush(), libraryStore.flush(), ses.cookies.flushStore(),
+          recentStore.flush(), audioSettingsStore.flush(), appearanceStore.flush(), libraryStore.flush(), workspaceStore.flush(), windowStore.flush(), ses.cookies.flushStore(),
         ]);
         if (results.some(result => result.status === 'rejected')) console.error('Some application data could not be flushed.');
         ses.flushStorageData();
@@ -503,6 +574,8 @@ async function createWindow() {
 if (instanceLock) app.whenReady().then(async () => {
   tools = await import('../shared/bilibili.mjs');
   libraryTools = await import('../shared/library.mjs');
+  const { normalizeWorkspace } = await import('../shared/listening.mjs');
+  workspaceStore = createWorkspaceStore(path.join(appDataPath, 'workspace.json'), normalizeWorkspace);
   await createWindow();
 }).catch((error) => { console.error(error); app.quit(); });
 app.on('window-all-closed', () => app.quit());

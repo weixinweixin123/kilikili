@@ -13,6 +13,7 @@ main:fullscreen { box-sizing: border-box; width: 100%; height: 100%; padding: 40
 <button id="exit-fullscreen" onclick="document.exitFullscreen()">Exit fullscreen</button>
 <a id="browse" href="/test-browse.html">搜索其他歌曲</a>
 <a id="browse-new" target="_blank" href="/test-browse.html?new=1">新窗口搜索</a>
+<a id="manual-video" href="/test-source.html?video=https%3A%2F%2Fwww.bilibili.com%2Fvideo%2Fav204%2F">手动选择歌曲丁</a>
 </main>
 <script>
 const sampleRate = 48000;
@@ -31,5 +32,22 @@ document.querySelector('audio').src = URL.createObjectURL(new Blob([data], { typ
 if (new URLSearchParams(location.search).has('video')) {
   document.querySelector('audio').addEventListener('loadedmetadata', event => { event.target.currentTime = 8; }, { once: true });
 }
+// Model platform handlers that advance immediately, before a state poll.
+window.autoplayAttempts = 0;
+window.fixtureAutoplay = '';
+window.configureAutoplay = mode => { window.fixtureAutoplay = mode; };
+window.addEventListener('ended', event => {
+  if (event.target !== document.querySelector('audio') || !window.fixtureAutoplay) return;
+  window.autoplayAttempts++;
+  const recommended = new URL('/test-source.html', location.href);
+  recommended.searchParams.set('video', 'https://www.bilibili.com/video/av999/');
+  if (window.fixtureAutoplay === 'navigate') location.assign(recommended);
+  else {
+    if (window.fixtureAutoplay === 'spa') history.pushState({}, '', recommended);
+    document.querySelector('h1').textContent = 'Platform recommendation';
+    event.target.currentTime = 0;
+    void event.target.play();
+  }
+}, true);
 </script>
 </html>

@@ -47,6 +47,13 @@ test('appearance bridge exposes initial theme and narrow persistence commands', 
   await bridge.saveTheme('light');
   assert.deepEqual(calls, [['appearance:load'], ['appearance:save', 'light']]);
 });
+test('workspace bridge exposes only workspace load and save commands', async () => {
+  const { bridge, calls } = fixture();
+  const state = { version: 1, mode: 'listen', queue: null };
+  await bridge.loadWorkspace();
+  await bridge.saveWorkspace(state);
+  assert.deepEqual(calls, [['workspace:load'], ['workspace:save', state]]);
+});
 test('video metadata and restart playback use narrow named bridge commands', async () => {
   const { bridge, calls } = fixture();
   await bridge.videoMetadata('BV1xx411c7mD');
@@ -78,6 +85,16 @@ test('browsing bridge has dedicated commands and strips internal event objects',
   assert.deepEqual(selections, ['https://www.bilibili.com/video/av1/']);
   offState(); offSelection();
   assert.equal(listeners.size, 0);
+});
+test('source completion listeners hide IPC events and unsubscribe', () => {
+  const { bridge, listeners } = fixture();
+  const states = [];
+  const off = bridge.onEnded(state => states.push(state));
+  const state = { requestId: 'track', url: 'https://www.bilibili.com/video/av101/' };
+  listeners.get('source:ended')({ private: true }, state);
+  assert.deepEqual(states, [state]);
+  off();
+  assert.equal(listeners.has('source:ended'), false);
 });
 
 test('taskbar bridge restricts actions and unsubscribes without exposing native IPC events', () => {

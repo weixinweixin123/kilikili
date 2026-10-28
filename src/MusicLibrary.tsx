@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from 'react';
-import { ArrowDown, ArrowUp, Check, GripVertical, Heart, ListMusic, ListPlus, MoreHorizontal, Pencil, Play, Plus, Search, Trash2, Video, X } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { ArrowDown, ArrowUp, Check, CheckCheck, Heart, ListMusic, ListPlus, MoreHorizontal, Pencil, Play, Plus, Search, SkipForward, Trash2, Video, X } from 'lucide-react';
+import { ActionMenu } from './ActionMenu';
 import { formatTime } from '../shared/bilibili.mjs';
 import type { Playlist, VideoTrack } from '../shared/library.mjs';
 
@@ -41,16 +42,22 @@ interface ViewProps {
   onRemove(url: string): void;
   onMove(index: number, direction: number): void;
   onReorder(from: string, target: string, after: boolean): void;
+  onPlayNext(track: VideoTrack): void;
 }
-export function PlaylistView({ playlist, ready, loadError, activeUrl, playing, onPlay, onDialog, onRemove, onMove, onReorder }: ViewProps) {
+export function PlaylistView({ playlist, ready, loadError, activeUrl, playing, onPlay, onDialog, onRemove, onMove, onReorder, onPlayNext }: ViewProps) {
   const [filter, setFilter] = useState('');
   const [selection, setSelection] = useState(new Set<string>());
   const [dragging, setDragging] = useState('');
   const [drop, setDrop] = useState<{ url: string; after: boolean } | null>(null);
   const drag = useRef<{ playlistId: string; url: string } | null>(null);
-  const selectAll = useRef<HTMLInputElement>(null);
+  const dragBlocked = useRef(false);
+  const selectionAnchor = useRef('');
+  const [focusedUrl, setFocusedUrl] = useState('');
+  const [menu, setMenu] = useState<{ url: string; x: number; y: number } | null>(null);
+  const closeMenu = useCallback(() => setMenu(null), []);
   function clearDrag() { drag.current = null; setDragging(''); setDrop(null); }
-  useEffect(() => { setFilter(''); setSelection(new Set()); clearDrag(); }, [playlist.id]);
+  function clearSelection() { setSelection(new Set()); selectionAnchor.current = ''; }
+  useEffect(() => { setFilter(''); setSelection(new Set()); selectionAnchor.current = ''; setFocusedUrl(''); clearDrag(); setMenu(null); }, [playlist.id]);
   useEffect(() => {
     const valid = new Set(playlist.tracks.map(track => track.url));
     setSelection(previous => [...previous].every(url => valid.has(url)) ? previous : new Set([...previous].filter(url => valid.has(url))));
@@ -60,14 +67,34 @@ export function PlaylistView({ playlist, ready, loadError, activeUrl, playing, o
     `${track.title} ${track.artist}`.toLocaleLowerCase().includes(filter.trim().toLocaleLowerCase()));
   const total = playlist.tracks.reduce((sum, track) => sum + track.duration, 0);
   const selected = playlist.tracks.filter(track => selection.has(track.url));
-  const allVisibleSelected = tracks.length > 0 && tracks.every(({ track }) => selection.has(track.url));
-  useEffect(() => {
-    if (selectAll.current) selectAll.current.indeterminate = !allVisibleSelected && tracks.some(({ track }) => selection.has(track.url));
-  }, [allVisibleSelected, tracks, selection]);
-  function toggleSelection(url: string) {
-    setSelection(previous => { const next = new Set(previous); if (next.has(url)) next.delete(url); else next.add(url); return next; });
+  const tabStop = tracks.some(({ track }) => track.url === focusedUrl) ? focusedUrl : tracks[0]?.track.url;
+  function selectTrack(url: string, modifiers: { shiftKey?: boolean; ctrlKey?: boolean; metaKey?: boolean } = {}) {
+    if (!ready) return;
+    const additive = modifiers.ctrlKey || modifiers.metaKey;
+    const anchor = tracks.findIndex(({ track }) => track.url === selectionAnchor.current);
+    const target = tracks.findIndex(({ track }) => track.url === url);
+    if (modifiers.shiftKey && anchor >= 0 && target >= 0) {
+      const range = tracks.slice(Math.min(anchor, target), Math.max(anchor, target) + 1).map(({ track }) => track.url);
+      setSelection(previous => new Set(additive ? [...previous, ...range] : range));
+    } else {
+      selectionAnchor.current = url;
+      setSelection(previous => {
+        if (!additive) return new Set([url]);
+        const next = new Set(previous);
+        if (next.has(url)) next.delete(url); else next.add(url);
+        return next;
+      });
+    }
   }
-  return <section className="playlist-page" aria-label="歌单内容">
+  function selectVisible() {
+    if (ready) setSelection(previous => new Set([...previous, ...tracks.map(({ track }) => track.url)]));
+  }
+  const menuIndex = playlist.tracks.findIndex(track => track.url === menu?.url);
+  const menuTrack = playlist.tracks[menuIndex];
+  const menuHasSelection = selected.length > 1 && selection.has(menuTrack?.url);
+  return <section className="playlist-page" aria-label="歌单内容" onClick={event => {
+    if (event.target === event.currentTarget) clearSelection();
+  }}>
     <header className="playlist-header">
       <div className={`playlist-cover ${playlist.id === 'favorites' ? 'favorites-cover' : ''}`}>
         {cover ? <img src={cover} alt="" referrerPolicy="no-referrer" /> : playlist.id === 'favorites' ? <Heart size={44} strokeWidth={1.3} /> : <ListMusic size={44} strokeWidth={1.3} />}
@@ -85,24 +112,34 @@ export function PlaylistView({ playlist, ready, loadError, activeUrl, playing, o
         </div>
       </div>
     </header>
-    <div className="playlist-list-heading"><h2>视频列表 <span>{playlist.tracks.length}</span></h2>
+    <div className="playlist-list-heading">
+      {selected.length > 0 ? <div className="track-selection-bar" role="region" aria-label="批量操作">
+        <span>已选 {selected.length} 首</span>
+        <button className="icon-button" disabled={!ready} aria-label="将所选歌曲加入歌单" title="加入歌单" onClick={() => onDialog({ type: 'collect-many', tracks: selected, selectedId: playlist.id })}><ListPlus size={16} /></button>
+        <button className="icon-button" aria-label="取消选择" title="取消选择" onClick={clearSelection}><X size={16} /></button>
+      </div> : <h2>视频列表 <span>{playlist.tracks.length}</span></h2>}
       <label className="playlist-filter"><Search size={14} /><input aria-label="搜索歌单" value={filter} onChange={event => setFilter(event.target.value)} placeholder="搜索歌单" maxLength={200} /></label>
     </div>
-    {selected.length > 0 && <div className="track-selection-bar" role="region" aria-label="批量操作">
-      <span>已选 {selected.length} 首</span>
-      <button className="command" disabled={!ready} onClick={() => onDialog({ type: 'collect-many', tracks: selected, selectedId: playlist.id })}><ListPlus size={15} />加入歌单</button>
-      <button className="icon-button" aria-label="取消选择" title="取消选择" onClick={() => setSelection(new Set())}><X size={16} /></button>
-    </div>}
-    <table className="track-table"><thead><tr>
-      <th className="track-check"><input ref={selectAll} type="checkbox" aria-label="全选当前列表" checked={allVisibleSelected} disabled={!tracks.length || !ready} onChange={() => setSelection(previous => {
-        const next = new Set(previous);
-        for (const { track } of tracks) { if (allVisibleSelected) next.delete(track.url); else next.add(track.url); }
-        return next;
-      })} /></th>
-      <th className="track-drag-cell"><span className="visually-hidden">排序</span></th>
+    <table className="track-table" role="grid" aria-label="歌曲列表" aria-multiselectable="true" onKeyDown={event => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'a') { event.preventDefault(); selectVisible(); }
+      if (event.key === 'Escape' && !event.defaultPrevented) { event.preventDefault(); clearSelection(); }
+    }}><thead><tr>
       <th className="track-number">#</th><th>标题</th><th className="track-artist">UP主 / 歌手</th><th className="track-duration">时长</th><th className="track-menu-cell"><span className="visually-hidden">操作</span></th></tr></thead>
       <tbody>{tracks.map(({ track, index }) => <tr key={track.url} data-track-url={track.url}
+        tabIndex={track.url === tabStop ? 0 : -1} aria-selected={selection.has(track.url)} aria-label={track.title} draggable={ready}
         className={[track.url === activeUrl ? 'current' : '', selection.has(track.url) ? 'selected-track' : '', dragging === track.url ? 'dragging-track' : '', drop?.url === track.url ? (drop.after ? 'drop-after' : 'drop-before') : ''].filter(Boolean).join(' ')}
+        onFocus={() => setFocusedUrl(track.url)}
+        onPointerDown={event => { dragBlocked.current = Boolean((event.target as HTMLElement).closest('button, input')); }}
+        onClick={event => {
+          if ((event.target as HTMLElement).closest('button, input')) return;
+          event.currentTarget.focus({ preventScroll: true });
+          if (event.detail < 2) selectTrack(track.url, event);
+        }} onDragStart={event => {
+          if (dragBlocked.current) { event.preventDefault(); return; }
+          drag.current = { playlistId: playlist.id, url: track.url }; setDragging(track.url);
+          event.dataTransfer.effectAllowed = 'move'; event.dataTransfer.setData('application/x-kilikili-track', track.url);
+          event.dataTransfer.setDragImage(event.currentTarget, 20, 20);
+        }} onDragEnd={clearDrag}
         onDragOver={event => {
           if (!drag.current || drag.current.playlistId !== playlist.id || drag.current.url === track.url) return;
           event.preventDefault(); event.dataTransfer.dropEffect = 'move';
@@ -113,32 +150,60 @@ export function PlaylistView({ playlist, ready, loadError, activeUrl, playing, o
           event.preventDefault();
           const rect = event.currentTarget.getBoundingClientRect();
           onReorder(drag.current.url, track.url, event.clientY > rect.top + rect.height / 2); clearDrag();
+        }} onContextMenu={event => {
+          if (!ready) return;
+          if (!selection.has(track.url)) selectTrack(track.url);
+          event.currentTarget.focus({ preventScroll: true });
+          event.preventDefault(); setMenu({ url: track.url, x: event.clientX, y: event.clientY });
+        }} onKeyDown={event => {
+          if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
+            event.preventDefault(); const rect = event.currentTarget.getBoundingClientRect();
+            setMenu({ url: track.url, x: rect.right - 190, y: rect.top });
+          }
+          if (event.target !== event.currentTarget) return;
+          if (event.key === 'Enter') { event.preventDefault(); if (ready) onPlay(index); }
+          if (event.key === ' ') { event.preventDefault(); selectTrack(track.url, event); }
+          if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
+            event.preventDefault();
+            const position = tracks.findIndex(item => item.track.url === track.url);
+            const next = event.key === 'Home' ? 0 : event.key === 'End' ? tracks.length - 1
+              : Math.max(0, Math.min(tracks.length - 1, position + (event.key === 'ArrowDown' ? 1 : -1)));
+            const row = event.currentTarget.parentElement?.children[next] as HTMLElement | undefined;
+            row?.focus();
+            if ((!event.ctrlKey && !event.metaKey) || event.shiftKey) selectTrack(tracks[next].track.url, event);
+          }
         }} onDoubleClick={event => {
-          if (!(event.target as HTMLElement).closest('button, details, input')) onPlay(index);
+          if (ready && !(event.target as HTMLElement).closest('button, input')) onPlay(index);
         }}>
-        <td className="track-check"><input type="checkbox" aria-label={`选择：${track.title}`} checked={selection.has(track.url)} disabled={!ready} onChange={() => toggleSelection(track.url)} /></td>
-        <td className="track-drag-cell"><button className="track-drag" aria-label={`拖动排序：${track.title}`} title="拖动排序" draggable={ready} onDragStart={event => {
-          drag.current = { playlistId: playlist.id, url: track.url }; setDragging(track.url);
-          event.dataTransfer.effectAllowed = 'move'; event.dataTransfer.setData('application/x-kilikili-track', track.url);
-          event.dataTransfer.setDragImage(event.currentTarget.closest('tr')!, 20, 20);
-        }} onDragEnd={clearDrag}><GripVertical size={14} /></button></td>
-        <td className="track-number"><button aria-label={`播放第 ${index + 1} 个视频`} title="播放" onClick={() => onPlay(index)}><span>{track.url === activeUrl && playing ? <span className="playing-bars"><i /><i /><i /></span> : String(index + 1).padStart(2, '0')}</span><Play size={13} /></button></td>
-        <td><button className="track-title" title={track.title} onClick={() => onPlay(index)}>{track.cover && <img draggable={false} src={track.cover} alt="" referrerPolicy="no-referrer" loading="lazy" />}<span>{track.title}</span></button></td>
+        <td className="track-number"><button aria-label={`播放第 ${index + 1} 个视频`} title="播放" onClick={event => { if (event.detail < 2) onPlay(index); }}><span>{track.url === activeUrl && playing ? <span className="playing-bars"><i /><i /><i /></span> : String(index + 1).padStart(2, '0')}</span><Play size={13} /></button></td>
+        <td><div className="track-title" title={track.title}>{track.cover && <img draggable={false} src={track.cover} alt="" referrerPolicy="no-referrer" loading="lazy" />}<span>{track.title}</span></div></td>
         <td className="track-artist"><button className="track-artist-edit" title={track.artist || '编辑 UP主 / 歌手'} aria-label={`编辑 UP主 / 歌手：${track.title}`} onClick={() => onDialog({ type: 'rename-artist', playlist, track })}>{track.artist || '-'}<Pencil size={11} /></button></td>
         <td className="track-duration">{track.duration ? formatTime(track.duration) : '--:--'}</td>
-        <td className="track-menu-cell"><details className="track-menu"><summary title="视频操作" aria-label={`视频操作：${track.title}`}><MoreHorizontal size={17} /></summary>
-          <div role="menu">
-            <button role="menuitem" onClick={event => { event.currentTarget.closest('details')?.removeAttribute('open'); onDialog({ type: 'rename-track', playlist, track }); }}><Pencil size={14} />重命名歌曲</button>
-            <button role="menuitem" onClick={event => { event.currentTarget.closest('details')?.removeAttribute('open'); onDialog({ type: 'rename-artist', playlist, track }); }}><Pencil size={14} />编辑 UP主 / 歌手</button>
-            <button role="menuitem" onClick={event => { event.currentTarget.closest('details')?.removeAttribute('open'); onDialog({ type: 'collect', track, selectedId: playlist.id }); }}><ListPlus size={14} />加入其他歌单</button>
-            <button role="menuitem" disabled={index === 0} onClick={event => { event.currentTarget.closest('details')?.removeAttribute('open'); onMove(index, -1); }}><ArrowUp size={14} />上移</button>
-            <button role="menuitem" disabled={index === playlist.tracks.length - 1} onClick={event => { event.currentTarget.closest('details')?.removeAttribute('open'); onMove(index, 1); }}><ArrowDown size={14} />下移</button>
-            <button role="menuitem" className="danger-text" onClick={() => onRemove(track.url)}><Trash2 size={14} />从歌单移除</button>
-          </div>
-        </details></td>
+        <td className="track-menu-cell"><div className="track-actions">
+          <button className="icon-button track-quick" title="播放" aria-label={`快捷播放：${track.title}`} disabled={!ready} onClick={() => onPlay(index)}><Play size={15} /></button>
+          <button className="icon-button track-quick" title="下一首播放" aria-label={`下一首播放：${track.title}`} disabled={!ready} onClick={() => onPlayNext(track)}><SkipForward size={15} /></button>
+          <button className="icon-button" title="视频操作" aria-label={`视频操作：${track.title}`} aria-haspopup="menu" aria-expanded={menu?.url === track.url} disabled={!ready} onClick={event => {
+            const rect = event.currentTarget.getBoundingClientRect();
+            setMenu({ url: track.url, x: rect.right - 190, y: rect.bottom + 4 });
+          }}><MoreHorizontal size={17} /></button>
+        </div></td>
       </tr>)}</tbody>
     </table>
     {!tracks.length && <div className="playlist-empty"><Video size={36} strokeWidth={1.2} /><p role={loadError ? 'alert' : undefined}>{loadError || (!ready ? '正在读取歌单' : filter ? '没有匹配的视频' : '暂无视频')}</p></div>}
+    {menu && menuTrack && <ActionMenu position={menu} onClose={closeMenu} actions={[
+      { label: '播放', icon: Play, run: () => onPlay(menuIndex) },
+      { label: '下一首播放', icon: SkipForward, run: () => onPlayNext(menuTrack) },
+      { label: menuHasSelection ? '将所选歌曲加入歌单' : '加入其他歌单', icon: ListPlus,
+        run: () => onDialog(menuHasSelection ? { type: 'collect-many', tracks: selected, selectedId: playlist.id }
+          : { type: 'collect', track: menuTrack, selectedId: playlist.id }) },
+      { label: '重命名歌曲', icon: Pencil, run: () => onDialog({ type: 'rename-track', playlist, track: menuTrack }) },
+      { label: '编辑 UP主 / 歌手', icon: Pencil, run: () => onDialog({ type: 'rename-artist', playlist, track: menuTrack }) },
+      { label: '上移', icon: ArrowUp, disabled: menuIndex === 0, run: () => onMove(menuIndex, -1) },
+      { label: '下移', icon: ArrowDown, disabled: menuIndex === playlist.tracks.length - 1, run: () => onMove(menuIndex, 1) },
+      { label: '全选当前列表', icon: CheckCheck, run: selectVisible },
+      ...(selected.length ? [{ label: '取消选择', icon: X, run: clearSelection }] : []),
+      { label: '从歌单移除', icon: Trash2, danger: true, run: () => onRemove(menuTrack.url) },
+    ]} />}
   </section>;
 }
 

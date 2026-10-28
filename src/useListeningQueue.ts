@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { canonicalVideoUrl, nextTrackIndex, resolvedVideoUrl } from '../shared/library.mjs';
+import { canonicalVideoUrl, nextTrackIndex, resolvedVideoUrl, refreshTrackMetadata } from '../shared/library.mjs';
 import type { Playlist, VideoTrack } from '../shared/library.mjs';
+import { enqueueNext, normalizeQueue, reorderQueue, replaceQueueTracks } from '../shared/listening.mjs';
+import type { ListeningQueue } from '../shared/listening.mjs';
 import type { SourceState } from './types';
 
 export type PlayMode = 'order' | 'loop' | 'single' | 'shuffle';
-interface Queue { playlistId: string; tracks: VideoTrack[]; index: number; past: number[]; }
+type Queue = ListeningQueue;
 interface Pending { token: string; expectedUrl: string; attempts: number; inFlight: boolean; timer: ReturnType<typeof setTimeout>; }
 interface Options {
   active: boolean;
@@ -28,6 +30,7 @@ export function useListeningQueue(options: Options) {
   const pending = useRef<Pending | null>(null);
   const armed = useRef(false);
   const activeToken = useRef('');
+  const stoppedToken = useRef('');
   const callbacks = useRef(options);
   callbacks.current = options;
   const mode = useRef(playMode);
@@ -40,6 +43,7 @@ export function useListeningQueue(options: Options) {
   }, []);
   const cancel = useCallback((stopPlayback = false) => {
     const hadQueue = current.current !== null;
+    if (stopPlayback) stoppedToken.current = activeToken.current;
     clearPending();
     armed.current = false;
     activeToken.current = '';
@@ -47,20 +51,31 @@ export function useListeningQueue(options: Options) {
     setQueue(null);
     if (stopPlayback && hadQueue) void bridge?.control('pause').catch(() => {});
   }, [clearPending]);
+  const suspend = useCallback(() => {
+    clearPending();
+    armed.current = false;
+    activeToken.current = '';
+  }, [clearPending]);
+  const update = useCallback((next: Queue | null) => {
+    current.current = next;
+    setQueue(next);
+  }, []);
 
   useEffect(() => {
     try { localStorage.setItem('shengban:play-mode', playMode); } catch { /* Optional playback preference. */ }
   }, [playMode]);
-  useEffect(() => { if (!options.active) cancel(true); }, [options.active, cancel]);
+  useEffect(() => { if (!options.active) suspend(); }, [options.active, suspend]);
   useEffect(() => () => { if (pending.current) clearTimeout(pending.current.timer); }, []);
 
   const start = useCallback((next: Queue) => {
+    if (!next.tracks[next.index]) return;
     clearPending();
     current.current = next;
     setQueue(next);
     armed.current = false;
     if (!bridge) { callbacks.current.inform('视频播放需要 Windows 桌面版'); return; }
     const token = crypto.randomUUID();
+    stoppedToken.current = '';
     activeToken.current = token;
     const task: Pending = {
       token, expectedUrl: canonicalVideoUrl(next.tracks[next.index].url), attempts: 0, inFlight: false,
@@ -91,14 +106,29 @@ export function useListeningQueue(options: Options) {
     const previous = current.current;
     if (!previous) return;
     const past = [...previous.past];
+    const scheduled = previous.tracks.findIndex(track => track.url === previous.nextUrl);
     const index = direction < 0 && past.length ? past.pop()!
+      : direction > 0 && scheduled >= 0 && !(automatic && mode.current === 'single') ? scheduled
       : nextTrackIndex(previous.tracks, previous.index, mode.current, { direction, automatic });
     if (index < 0) { armed.current = false; return; }
     if (direction > 0 && index !== previous.index) past.push(previous.index);
-    start({ ...previous, index, past: past.slice(-500) });
+    start({ ...previous, index, past: past.slice(-500), nextUrl: index === scheduled ? undefined : previous.nextUrl });
   }, [start]);
 
+  useEffect(() => bridge?.onEnded(state => {
+    const previous = current.current;
+    if (!callbacks.current.active || !previous || pending.current || !armed.current
+        || state.requestId !== activeToken.current
+        || canonicalVideoUrl(state.url) !== previous.tracks[previous.index]?.url) return;
+    armed.current = false;
+    advance(1, true);
+  }), [advance]);
+
   useEffect(() => {
+    if (stoppedToken.current && options.source.requestId === stoppedToken.current && options.source.available && !options.source.paused) {
+      void bridge?.control('pause', undefined, stoppedToken.current).catch(() => {});
+      return;
+    }
     if (!options.active || !current.current || !bridge) return;
     const source = options.source;
     const task = pending.current;
@@ -128,7 +158,8 @@ export function useListeningQueue(options: Options) {
           const previous = current.current;
           if (previous) {
             const tracks = [...previous.tracks];
-            tracks[previous.index] = { ...tracks[previous.index], url: canonicalVideoUrl(source.url) };
+            const metadata = { ...tracks[previous.index], ...source, url: canonicalVideoUrl(source.url) } as VideoTrack;
+            tracks[previous.index] = refreshTrackMetadata(tracks[previous.index], metadata);
             current.current = { ...previous, tracks };
             setQueue(current.current);
           }
@@ -159,5 +190,37 @@ export function useListeningQueue(options: Options) {
     if (!playlist.tracks[index]) return;
     start({ playlistId: playlist.id, tracks: [...playlist.tracks], index, past: [] });
   }
-  return { queue, loading, playMode, setPlayMode, cancel, play, next: () => advance(1), previous: () => advance(-1) };
+  function playAt(index: number) {
+    const previous = current.current;
+    if (previous?.tracks[index]) start({ ...previous, index, past: [...previous.past, previous.index].slice(-500), nextUrl: undefined });
+  }
+  function addNext(track: VideoTrack) {
+    try {
+      update(enqueueNext(current.current, track) as Queue);
+      callbacks.current.inform('已设为下一首播放');
+    } catch (error) { callbacks.current.inform(error instanceof Error ? error.message : '添加失败'); }
+  }
+  function remove(url: string) {
+    const previous = current.current;
+    if (!previous) return;
+    const selected = previous.tracks[previous.index]?.url === url;
+    const wasRunning = Boolean(activeToken.current);
+    const next = replaceQueueTracks(previous, previous.tracks.filter(track => track.url !== url));
+    if (!selected) { update(next); return; }
+    if (!next && wasRunning) stoppedToken.current = activeToken.current;
+    suspend();
+    if (next && wasRunning) start(next);
+    else {
+      update(next);
+      if (wasRunning) void bridge?.control('pause').catch(() => {});
+    }
+  }
+  const ownsSource = Boolean(queue && activeToken.current && options.source.available
+    && options.source.requestId === activeToken.current
+    && canonicalVideoUrl(options.source.url) === queue.tracks[queue.index]?.url);
+  return { queue, loading, playMode, setPlayMode, cancel, suspend, play, playAt, addNext, remove, ownsSource,
+    restore: (value: Queue | null) => { suspend(); update(normalizeQueue(value)); },
+    resume: () => { if (current.current) start(current.current); },
+    reorder: (from: string, target: string, after: boolean) => { if (current.current) update(reorderQueue(current.current, from, target, after)); },
+    next: () => advance(1), previous: () => advance(-1) };
 }

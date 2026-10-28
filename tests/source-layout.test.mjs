@@ -48,6 +48,18 @@ test('first fullscreen stays inside stage and keeps native window unchanged', ()
   layout.update({ ...bounds, width: 800, height: 450 }, true);
   assert.deepEqual(state.bounds, { ...bounds, width: 800, height: 450 });
 });
+test('minimized zero-sized native content does not erase the visible view geometry', () => {
+  const { layout, state } = fixture();
+  const bounds = { x: 220, y: 54, width: 800, height: 600 };
+  layout.update(bounds, true);
+  state.size = [0, 0];
+  layout.apply();
+  assert.deepEqual(state.bounds, bounds);
+  state.size = [1200, 800];
+  layout.apply();
+  assert.deepEqual(state.bounds, bounds);
+  assert.equal(state.visible, true);
+});
 
 test('screen downgrades to stage without exiting HTML fullscreen', () => {
   const { layout, state } = fixture();

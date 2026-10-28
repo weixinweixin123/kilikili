@@ -8,6 +8,7 @@ function createSourceLayout(host, getView, onChange = () => {}) {
     if (!view) return;
     if (host.isDestroyed()) return;
     const [width, height] = host.getContentSize();
+    if (width <= 0 || height <= 0) return;
     const clamp = (value, max) => Math.max(0, Math.min(max, Math.round(Number(value) || 0)));
     const x = clamp(normal.x, width), y = clamp(normal.y, height);
     const bounds = mode === 'screen' ? { x: 0, y: 0, width, height } : {

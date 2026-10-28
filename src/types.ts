@@ -1,4 +1,14 @@
 import type { MusicLibrary, VideoTrack } from '../shared/library.mjs';
+import type { ListeningQueue } from '../shared/listening.mjs';
+
+export interface WorkspaceState {
+  version: number;
+  mode: 'karaoke' | 'listen';
+  listenPage: 'playlist' | 'video';
+  selectedPlaylistId: string;
+  playMode: 'order' | 'loop' | 'single' | 'shuffle';
+  queue: ListeningQueue | null;
+}
 
 export interface SourceState {
   loaded?: boolean;
@@ -23,6 +33,7 @@ export interface SourceState {
 }
 
 export interface RecentTrack { title: string; url: string; }
+export interface SourceCompletion { requestId: string; url: string; }
 export interface BrowserState { active: boolean; loading?: boolean; url?: string; error?: string; }
 export interface AudioSettings { volume: number; muted: boolean; }
 export type Presentation = 'page' | 'stage' | 'screen';
@@ -57,6 +68,8 @@ export interface DesktopBridge {
   saveAudioSettings(settings: AudioSettings): Promise<AudioSettings>;
   loadLibrary(): Promise<MusicLibrary | null>;
   saveLibrary(library: MusicLibrary): Promise<MusicLibrary>;
+  loadWorkspace(): Promise<WorkspaceState>;
+  saveWorkspace(state: WorkspaceState): Promise<WorkspaceState>;
   videoMetadata(url: string): Promise<VideoTrack | null>;
   onPresentation(callback: (mode: Presentation) => void): () => void;
   armCapture(): Promise<boolean>;
@@ -73,6 +86,7 @@ export interface DesktopBridge {
   updateTaskbar(state: TaskbarState): void;
   onTaskbarAction(callback: (action: TaskbarAction) => void): () => void;
   onState(callback: (state: SourceState) => void): () => void;
+  onEnded(callback: (state: SourceCompletion) => void): () => void;
   onReset(callback: () => void): () => void;
 }
 declare global {
