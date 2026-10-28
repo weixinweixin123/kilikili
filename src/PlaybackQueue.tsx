@@ -3,10 +3,10 @@ import { ListMusic, Play, SkipForward, X } from 'lucide-react';
 import type { ListeningQueue } from '../shared/listening.mjs';
 import { formatTime } from '../shared/bilibili.mjs';
 
-export function PlaybackQueue({ queue, playing, onPlay, onNext, onRemove, onReorder, onClose }: {
+export function PlaybackQueue({ queue, playing, onPlay, onNext, onRemove, onReorder, onClose, disabled = false }: {
   queue: ListeningQueue | null; playing: boolean; onPlay(index: number): void;
   onNext(index: number): void; onRemove(url: string): void;
-  onReorder(from: string, target: string, after: boolean): void; onClose(): void;
+  onReorder(from: string, target: string, after: boolean): void; onClose(): void; disabled?: boolean;
 }) {
   const drag = useRef('');
   const dragBlocked = useRef(false);
@@ -24,7 +24,7 @@ export function PlaybackQueue({ queue, playing, onPlay, onNext, onRemove, onReor
   return <aside className="queue-panel" aria-label="当前播放队列" ref={panel}>
     <header className="queue-heading"><div><h2>播放队列 <span>{queue?.tracks.length || 0}</span></h2></div>
       <button className="icon-button" title="关闭播放队列" aria-label="关闭播放队列" onClick={onClose}><X size={18} /></button></header>
-    <div className="queue-list">{queue?.tracks.map((track, index) => <div key={track.url} data-queue-url={track.url} draggable
+    <div className="queue-list" inert={disabled ? true : undefined}>{queue?.tracks.map((track, index) => <div key={track.url} data-queue-url={track.url} draggable
       className={['queue-track', queue.index === index ? 'current' : '', dragging === track.url ? 'dragging-track' : '',
         drop?.url === track.url ? drop.after ? 'drop-after' : 'drop-before' : ''].join(' ')}
       onPointerDown={event => { dragBlocked.current = Boolean((event.target as HTMLElement).closest('.icon-button')); }}

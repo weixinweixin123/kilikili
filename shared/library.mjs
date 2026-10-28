@@ -3,7 +3,7 @@ import { isBilibiliUrl } from './bilibili.mjs';
 export const MAX_PLAYLISTS = 100;
 export const MAX_PLAYLIST_TRACKS = 500;
 
-/** @typedef {{url: string, title: string, artist: string, duration: number, cover: string, customTitle?: boolean, customArtist?: boolean}} VideoTrack */
+/** @typedef {{url: string, title: string, artist: string, duration: number, cover: string, kind?: 'local', localPath?: string, customTitle?: boolean, customArtist?: boolean}} VideoTrack */
 /** @typedef {{id: string, name: string, tracks: VideoTrack[]}} Playlist */
 /** @typedef {{version: 1, playlists: Playlist[]}} MusicLibrary */
 
@@ -21,6 +21,18 @@ export function canonicalVideoUrl(input) {
     const suffix = Number.isSafeInteger(page) && page > 1 && page <= 10000 ? `?p=${page}` : '';
     return `https://www.bilibili.com/video/${match[1]}/${suffix}`;
   } catch { return ''; }
+}
+
+export function canonicalTrackUrl(input) {
+  const video = canonicalVideoUrl(input);
+  if (video) return video;
+  if (typeof input !== 'string') return '';
+  const match = input.trim().match(/^kilikili-local:([a-zA-Z0-9_-]{1,80})$/);
+  return match ? `kilikili-local:${match[1]}` : '';
+}
+
+export function trackIdentity(input) {
+  return canonicalTrackUrl(typeof input === 'string' ? input : input?.url);
 }
 
 /** @param {{url?: string, requestedUrl?: string, resolvedUrl?: string}} source */
@@ -43,14 +55,17 @@ export function videoCover(input) {
 
 /** @param {any} value @returns {VideoTrack | null} */
 export function normalizeTrack(value) {
-  const url = canonicalVideoUrl(value?.url);
+  const url = canonicalTrackUrl(value?.url);
   if (!url) return null;
+  const local = url.startsWith('kilikili-local:');
+  if (local && (value?.kind !== 'local' || typeof value.localPath !== 'string' || !value.localPath.trim() || value.localPath.length > 4096)) return null;
   const title = typeof value.title === 'string' ? value.title.trim().slice(0, 300) : '';
   return {
     url, title: title || new URL(url).pathname.split('/')[2],
     artist: typeof value.artist === 'string' ? value.artist.trim().slice(0, 100) : '',
     duration: Number.isFinite(value.duration) && value.duration > 0 ? Math.min(value.duration, 86400) : 0,
     cover: videoCover(value.cover),
+    ...(local ? { kind: 'local', localPath: value.localPath.trim() } : {}),
     ...(value.customTitle === true ? { customTitle: true } : {}),
     ...(value.customArtist === true ? { customArtist: true } : {}),
   };
@@ -84,7 +99,7 @@ export function appendUniqueTracks(tracks, values) {
   const added = [];
   for (const value of values) {
     const track = normalizeTrack(value);
-    if (!track) throw new Error('包含无效的 B站视频链接');
+    if (!track) throw new Error('包含无效的视频链接或本地歌曲');
     if (seen.has(track.url)) continue;
     seen.add(track.url);
     added.push(track);

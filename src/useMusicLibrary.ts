@@ -49,7 +49,7 @@ export function useMusicLibrary(source: SourceState, inform: (message: string) =
   useEffect(() => {
     if (!ready || !bridge?.videoMetadata) return;
     for (const playlist of library.playlists) for (const track of playlist.tracks) {
-      if (track.artist || track.customArtist || metadataAttempted.current.has(track.url)) continue;
+      if (track.kind === 'local' || track.artist || track.customArtist || metadataAttempted.current.has(track.url)) continue;
       metadataAttempted.current.add(track.url);
       metadataTail.current = metadataTail.current.then(async () => {
         if (!mounted.current) return;
@@ -127,13 +127,22 @@ export function useMusicLibrary(source: SourceState, inform: (message: string) =
       playlist.id === id ? { ...playlist, tracks: playlist.tracks.map(track =>
         track.url === url ? { ...track, artist: artist.trim().slice(0, 100), customArtist: true } : track) } : playlist) }));
   }
-  function addMany(id: string, values: VideoTrack[]) {
+  async function addMany(id: string, values: VideoTrack[]) {
     if (!ready) throw new Error('歌单尚未读取完成');
     const playlist = library.playlists.find(item => item.id === id);
     if (!playlist) throw new Error('歌单不存在，请重新选择');
     const result = appendUniqueTracks(playlist.tracks, values);
-    setLibrary(previous => ({ ...previous, playlists: previous.playlists.map(item =>
-      item.id === id ? { ...item, tracks: appendUniqueTracks(item.tracks, values).tracks } : item) }));
+    const next: MusicLibrary = { ...library, playlists: library.playlists.map(item =>
+      item.id === id ? { ...item, tracks: result.tracks } : item) };
+    if (bridge) {
+      const saved = await bridge.saveLibrary(next);
+      storedLibrary.current = saved;
+      setLibrary(saved);
+    } else {
+      try { localStorage.setItem('shengban:library', JSON.stringify(next)); }
+      catch { throw new Error('歌单保存失败，浏览器存储空间不足'); }
+      setLibrary(next);
+    }
     inform(`已加入 ${result.added} 首${result.skipped ? `，跳过 ${result.skipped} 首重复歌曲` : ''}`);
   }
   function add(id: string, value: Partial<VideoTrack>) {

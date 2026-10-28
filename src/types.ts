@@ -53,6 +53,8 @@ export interface DesktopBridge {
   loadTheme(): Promise<Theme>;
   saveTheme(theme: Theme): Promise<Theme>;
   open(query: string, accompaniment: boolean, requestId?: string): Promise<boolean>;
+  openLocal(path: string, title: string, identity: string, requestId?: string): Promise<boolean>;
+  importAudio(): Promise<VideoTrack[]>;
   browse(query: string): Promise<boolean>;
   setMode(mode: 'karaoke' | 'listen'): Promise<void>;
   onBrowserState(callback: (state: BrowserState) => void): () => void;
@@ -78,6 +80,7 @@ export interface DesktopBridge {
   disarmMicrophone(): Promise<void>;
   recordingGuard(dirty: boolean): void;
   saveRecording(bytes: Uint8Array, title: string): Promise<string | null>;
+  saveAudioExport(bytes: Uint8Array, title: string): Promise<string | null>;
   minimizeWindow(): Promise<void>;
   toggleMaximizeWindow(): Promise<void>;
   closeWindow(): Promise<void>;

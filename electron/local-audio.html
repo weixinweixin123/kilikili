@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>本地歌曲</title>
+<body>
+<audio id="audio" preload="auto"></audio>
+<script>
+const params = new URLSearchParams(location.search);
+const id = params.get('id');
+const source = params.get('src');
+if (/^[a-zA-Z0-9_-]{1,80}$/.test(id || '') && source?.startsWith('file:///')) {
+  const audio = document.querySelector('audio');
+  document.title = params.get('title') || '本地歌曲';
+  audio.src = source;
+  audio.load();
+}
+</script>
+</body>
+</html>

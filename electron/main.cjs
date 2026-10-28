@@ -1,6 +1,7 @@
 const { app, BrowserWindow, WebContentsView, session, ipcMain, dialog, nativeTheme, nativeImage, screen } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs/promises');
+const { createHash } = require('node:crypto');
 const { pathToFileURL } = require('node:url');
 const { readMedia, controlMedia, requestPlayerFullscreen } = require('./media.cjs');
 const { createSourceLayout } = require('./source-layout.cjs');
@@ -34,6 +35,7 @@ let sourceResolvedUrl = '';
 let sourceResolvedRevision = -1;
 let sourceEndedRequest = '';
 let sourceGestureUntil = 0;
+let localSourceIdentity = '';
 const smoke = process.argv.includes('--smoke-test');
 const devUrl = process.env.VITE_DEV_SERVER_URL;
 const appUrl = devUrl || pathToFileURL(path.join(__dirname, '../dist/index.html')).href;
@@ -41,6 +43,10 @@ let tools, libraryTools, workspaceStore;
 let videoMetadata;
 let currentTheme;
 let appMode = 'karaoke';
+const localAudioFiles = new Map();
+function localAudioId(filePath) {
+  return createHash('sha256').update(path.resolve(filePath).toLowerCase()).digest('hex').slice(0, 32);
+}
 
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 if (process.platform === 'win32') app.setAppUserModelId('local.shengban.karaoke');
@@ -84,6 +90,7 @@ function send(channel, payload) {
 }
 
 function allowedSource(url) {
+  if (playbackIdentity(url) === localSourceIdentity && localSourceIdentity) return true;
   if (tools.isBilibiliUrl(url)) return true;
   if (!smoke || !devUrl) return false;
   try { return new URL(url).origin === new URL(devUrl).origin && ['/test-source.html', '/test-browse.html'].includes(new URL(url).pathname); }
@@ -100,6 +107,35 @@ function videoIdentity(url) {
   return libraryTools.canonicalVideoUrl(url);
 }
 
+function playbackIdentity(url) {
+  try {
+    const page = new URL(url);
+    const localPage = new URL(pathToFileURL(path.join(__dirname, 'local-audio.html')).href);
+    if (localSourceIdentity && page.pathname === localPage.pathname &&
+        page.searchParams.get('id') === localSourceIdentity.slice('kilikili-local:'.length)) return localSourceIdentity;
+  } catch { /* Only registered local playback pages receive a local identity. */ }
+  return videoIdentity(url);
+}
+
+async function controlLocal(identity, action, value) {
+  if (identity !== localSourceIdentity || !sourceView || sourceView.webContents.isDestroyed()
+      || !['toggle', 'play', 'restart', 'pause', 'seek', 'volume', 'loop'].includes(action)) return false;
+  const current = await sourceView.webContents.executeJavaScript(`(() => {
+    const audio = document.querySelector('audio');
+    return audio ? { duration: audio.duration } : null;
+  })()`);
+  if (!current) return false;
+  const number = Number(value);
+  if (action === 'pause') await sourceView.webContents.executeJavaScript('document.querySelector("audio").pause()');
+  if (action === 'play') return sourceView.webContents.executeJavaScript('document.querySelector("audio").play().then(() => true).catch(() => false)');
+  if (action === 'toggle') return sourceView.webContents.executeJavaScript('(() => { const audio = document.querySelector("audio"); return audio.paused ? audio.play().then(() => true).catch(() => false) : (audio.pause(), true); })()');
+  if (action === 'seek') await sourceView.webContents.executeJavaScript(`document.querySelector("audio").currentTime = Math.max(0, Math.min(${Number.isFinite(number) ? number : 0}, document.querySelector("audio").duration))`);
+  if (action === 'volume') await sourceView.webContents.executeJavaScript(`document.querySelector("audio").volume = Math.max(0, Math.min(1, ${Number.isFinite(number) ? number : 0}))`);
+  if (action === 'loop') await sourceView.webContents.executeJavaScript(`document.querySelector("audio").loop = ${Boolean(value)}`);
+  if (action === 'restart') return sourceView.webContents.executeJavaScript('(() => { const audio = document.querySelector("audio"); audio.pause(); audio.currentTime = 0; return audio.play().then(() => true).catch(() => false); })()');
+  return true;
+}
+
 async function readSource() {
   if (polling || !sourceView || sourceView.webContents.isDestroyed() || closing) return;
   polling = true;
@@ -108,7 +144,8 @@ async function readSource() {
   try {
     const pageUrl = sourceView.webContents.getURL();
     const fixture = smoke && devUrl && new URL(pageUrl).pathname === '/test-source.html';
-    if (!new URL(pageUrl).pathname.startsWith('/video/') && !fixture) {
+    const localPage = localSourceIdentity && pageUrl.startsWith(pathToFileURL(path.join(__dirname, 'local-audio.html')).href);
+    if (!new URL(pageUrl).pathname.startsWith('/video/') && !fixture && !localPage) {
       mediaFrame = undefined;
       send('source:state', { loaded: true, available: false, pageTitle: sourceView.webContents.getTitle(), url: pageUrl, requestId, navigation: revision });
       return;
@@ -128,7 +165,7 @@ async function readSource() {
     }
     if (revision !== sourceRevision || requestId !== sourceRequestId || pageUrl !== sourceView.webContents.getURL()) return;
     mediaFrame = found?.frame;
-    const publicUrl = fixture ? libraryTools.canonicalVideoUrl(new URL(pageUrl).searchParams.get('video')) : pageUrl;
+    const publicUrl = localPage ? localSourceIdentity : fixture ? libraryTools.canonicalVideoUrl(new URL(pageUrl).searchParams.get('video')) : pageUrl;
     send('source:state', {
       loaded: true,
       available: Boolean(found),
@@ -240,7 +277,7 @@ async function createWindow() {
   };
   const trustedSource = event => sourceView && !sourceView.webContents.isDestroyed()
     && event.sender === sourceView.webContents && event.senderFrame === sourceView.webContents.mainFrame
-    && Boolean(videoIdentity(event.senderFrame.url));
+    && Boolean(playbackIdentity(event.senderFrame.url));
   ipcMain.on('source:media-ready', event => { if (trustedSource(event)) playbackPolicy(); });
   ipcMain.on('source:media-gesture', (event, state) => {
     if (trustedSource(event) && ownsListeningPlayback() && state?.requestId === sourceRequestId
@@ -251,7 +288,7 @@ async function createWindow() {
         || state.url !== event.senderFrame.url || sourceEndedRequest === sourceRequestId) return;
     sourceEndedRequest = sourceRequestId;
     sourceGestureUntil = 0;
-    send('source:ended', { requestId: sourceRequestId, url: videoIdentity(state.url) });
+    send('source:ended', { requestId: sourceRequestId, url: playbackIdentity(state.url) });
     void readSource();
   });
   ipcMain.on('source:media-playing', (event, state) => {
@@ -295,6 +332,71 @@ async function createWindow() {
     restoringStage = false;
     if (sourceLayout.mode === 'screen') void restoreStage();
     else sourceLayout.exit();
+  };
+  const ensureSourceView = () => {
+    if (sourceView) return sourceView;
+    sourceView = new WebContentsView({
+      webPreferences: { session: session.defaultSession, preload: path.join(__dirname, 'source-preload.cjs'),
+        contextIsolation: true, sandbox: true, nodeIntegration: false, backgroundThrottling: false, disableHtmlFullscreenWindowResize: true },
+    });
+    sourceView.setBackgroundColor('#ffffff');
+    sourceView.setVisible(false);
+    mainWindow.contentView.addChildView(sourceView);
+    sourceLayout.apply();
+    const wc = sourceView.webContents;
+    wc.on('did-finish-load', sourceLayout.apply);
+    wc.on('enter-html-full-screen', () => { if (!browser.active) { sourceLayout.enter(); wc.focus(); } });
+    wc.on('leave-html-full-screen', () => {
+      if (restoringStage) return;
+      if (sourceLayout.mode === 'screen') void restoreStage();
+      else sourceLayout.leave();
+    });
+    wc.on('before-input-event', exitOnEscape);
+    wc.setUserAgent(wc.getUserAgent().replace(/\s(?:Electron|shengban)\/\S+/gi, ''));
+    wc.on('will-navigate', (event, next) => {
+      const url = event.url || next;
+      if (!allowedSource(url)) { event.preventDefault(); return; }
+      if (appMode === 'listen') {
+        event.preventDefault();
+        if (!ownsListeningPlayback() || Date.now() < sourceGestureUntil) void browser.open(url);
+      }
+    });
+    wc.on('will-redirect', (event, next) => {
+      if (!allowedSource(next)) event.preventDefault();
+    });
+    wc.setWindowOpenHandler(({ url: next }) => {
+      if (allowedSource(next)) {
+        if (appMode === 'listen') {
+          if (!ownsListeningPlayback() || Date.now() < sourceGestureUntil) void browser.open(next);
+        }
+        else void wc.loadURL(next).catch(() => {});
+      }
+      return { action: 'deny' };
+    });
+    wc.on('did-start-navigation', (_event, _url, inPlace, isMainFrame) => {
+      if (isMainFrame) { sourceRevision++; mediaFrame = undefined; }
+      if (isMainFrame && !inPlace) {
+        presentationRequest++;
+        restoringStage = false;
+        sourceLayout.exit();
+        armedUntil = 0;
+        mediaFrame = undefined;
+        send('source:reset');
+      }
+    });
+    wc.on('did-fail-load', (_event, code, description, _url, isMainFrame) => {
+      if (isMainFrame && code !== -3) send('source:state', { error: `B站页面加载失败（${description}），请重试`, available: false, requestId: sourceRequestId, navigation: sourceRevision });
+    });
+    wc.on('render-process-gone', () => {
+      presentationRequest++;
+      restoringStage = false;
+      sourceLayout.exit();
+      mediaFrame = undefined;
+      send('source:reset');
+      send('source:state', { error: 'B站页面已退出，请重新搜索', available: false });
+    });
+    timer = setInterval(readSource, 350);
+    return sourceView;
   };
   mainWindow.webContents.on('before-input-event', exitOnEscape);
   const ses = session.defaultSession;
@@ -359,6 +461,7 @@ async function createWindow() {
   });
 
   handle('source:open', async (query, accompaniment, requestId) => {
+    localSourceIdentity = '';
     const canonical = libraryTools.canonicalVideoUrl(query);
     let url = tools.sourceUrl(query, accompaniment);
     if (smoke && devUrl && (query === '__test__' || canonical)) {
@@ -375,75 +478,69 @@ async function createWindow() {
     sourceRevision++;
     const openingSequence = ++sourceOpenSequence;
     mediaFrame = undefined;
-    if (!sourceView) {
-      sourceView = new WebContentsView({
-        webPreferences: { session: session.defaultSession, preload: path.join(__dirname, 'source-preload.cjs'),
-          contextIsolation: true, sandbox: true, nodeIntegration: false, backgroundThrottling: false, disableHtmlFullscreenWindowResize: true },
-      });
-      sourceView.setBackgroundColor('#ffffff');
-      sourceView.setVisible(false);
-      mainWindow.contentView.addChildView(sourceView);
-      sourceLayout.apply();
-      const wc = sourceView.webContents;
-      wc.on('did-finish-load', sourceLayout.apply);
-      wc.on('enter-html-full-screen', () => { if (!browser.active) { sourceLayout.enter(); wc.focus(); } });
-      wc.on('leave-html-full-screen', () => {
-        if (restoringStage) return;
-        if (sourceLayout.mode === 'screen') void restoreStage();
-        else sourceLayout.leave();
-      });
-      wc.on('before-input-event', exitOnEscape);
-      wc.setUserAgent(wc.getUserAgent().replace(/\s(?:Electron|shengban)\/\S+/gi, ''));
-      wc.on('will-navigate', (event, next) => {
-        const url = event.url || next;
-        if (!allowedSource(url)) { event.preventDefault(); return; }
-        if (appMode === 'listen') {
-          event.preventDefault();
-          if (!ownsListeningPlayback() || Date.now() < sourceGestureUntil) void browser.open(url);
-        }
-      });
-      wc.on('will-redirect', (event, next) => {
-        if (!allowedSource(next)) event.preventDefault();
-      });
-      wc.setWindowOpenHandler(({ url: next }) => {
-        if (allowedSource(next)) {
-          if (appMode === 'listen') {
-            if (!ownsListeningPlayback() || Date.now() < sourceGestureUntil) void browser.open(next);
-          }
-          else void wc.loadURL(next).catch(() => {});
-        }
-        return { action: 'deny' };
-      });
-      wc.on('did-start-navigation', (_event, _url, inPlace, isMainFrame) => {
-        if (isMainFrame) { sourceRevision++; mediaFrame = undefined; }
-        if (isMainFrame && !inPlace) {
-          presentationRequest++;
-          restoringStage = false;
-          sourceLayout.exit();
-          armedUntil = 0;
-          mediaFrame = undefined;
-          send('source:reset');
-        }
-      });
-      wc.on('did-fail-load', (_event, code, description, _url, isMainFrame) => {
-        if (isMainFrame && code !== -3) send('source:state', { error: `B站页面加载失败（${description}），请重试`, available: false, requestId: sourceRequestId, navigation: sourceRevision });
-      });
-      wc.on('render-process-gone', () => {
-        presentationRequest++;
-        restoringStage = false;
-        sourceLayout.exit();
-        mediaFrame = undefined;
-        send('source:reset');
-        send('source:state', { error: 'B站页面已退出，请重新搜索', available: false });
-      });
-      timer = setInterval(readSource, 350);
-    }
+    ensureSourceView();
     send('source:reset');
     if (!await loadSourcePage(sourceView.webContents, url, () => sourceOpenSequence === openingSequence)) return false;
     sourceResolvedUrl = smoke && devUrl ? canonical : libraryTools.canonicalVideoUrl(sourceView.webContents.getURL());
     sourceResolvedRevision = sourceRevision;
     playbackPolicy();
     return true;
+  });
+  handle('library:load', async () => {
+    const library = await libraryStore.load();
+    for (const track of library?.playlists.flatMap(item => item.tracks) || []) {
+      if (track.kind === 'local') localAudioFiles.set(track.url, track.localPath);
+    }
+    return library;
+  });
+  handle('library:import-audio', async () => {
+    const result = await dialog.showOpenDialog(mainWindow, {
+      title: '导入本地歌曲',
+      properties: ['openFile', 'multiSelections'],
+      filters: [{ name: '音频文件', extensions: ['mp3', 'wav', 'm4a', 'aac', 'ogg', 'opus', 'flac'] }],
+    });
+    if (result.canceled) return [];
+    return result.filePaths.map(filePath => {
+      const id = localAudioId(filePath);
+      const track = { url: `kilikili-local:${id}`, kind: 'local', localPath: filePath,
+        title: path.basename(filePath, path.extname(filePath)).slice(0, 300), artist: '', duration: 0, cover: '' };
+      localAudioFiles.set(track.url, filePath);
+      return track;
+    });
+  });
+  handle('source:open-local', async (filePath, title, identity, requestId) => {
+    const resolvedPath = path.resolve(String(filePath || ''));
+    const extension = path.extname(resolvedPath).slice(1).toLowerCase();
+    if (!['mp3', 'wav', 'm4a', 'aac', 'ogg', 'opus', 'flac'].includes(extension)) throw new Error('不支持的本地音频格式');
+    const stat = await fs.stat(resolvedPath);
+    if (!stat.isFile()) throw new Error('本地歌曲文件不存在');
+    const authorizedPath = typeof identity === 'string' && localAudioFiles.get(identity);
+    if (!authorizedPath || path.resolve(authorizedPath).toLowerCase() !== resolvedPath.toLowerCase()
+        || identity !== `kilikili-local:${localAudioId(resolvedPath)}`) throw new Error('本地歌曲未导入或文件路径已更改，请重新导入');
+    sourceRequestId = typeof requestId === 'string' ? requestId.slice(0, 100) : '';
+    localSourceIdentity = identity;
+    sourceRequestedUrl = localSourceIdentity;
+    sourceResolvedUrl = '';
+    sourceResolvedRevision = -1;
+    sourceEndedRequest = '';
+    sourceGestureUntil = 0;
+    sourceRevision++;
+    const openingSequence = ++sourceOpenSequence;
+    mediaFrame = undefined;
+    ensureSourceView();
+    const player = pathToFileURL(path.join(__dirname, 'local-audio.html'));
+    player.searchParams.set('id', localSourceIdentity.slice('kilikili-local:'.length));
+    player.searchParams.set('src', pathToFileURL(resolvedPath).href);
+    player.searchParams.set('title', String(title || path.basename(resolvedPath)).slice(0, 300));
+    send('source:reset');
+    if (!await loadSourcePage(sourceView.webContents, player.href, () => sourceOpenSequence === openingSequence)) return false;
+    sourceResolvedUrl = localSourceIdentity;
+    sourceResolvedRevision = sourceRevision;
+    playbackPolicy();
+    return true;
+  });
+  handle('source:control-local', async (identity, action, value) => {
+    return controlLocal(identity, action, value);
   });
 
   ipcMain.on('source:layout', (event, bounds, visible) => {
@@ -497,16 +594,23 @@ async function createWindow() {
     mainWindow.setBackgroundColor(theme === 'dark' ? '#1c1c1f' : '#ffffff');
     return theme;
   });
-  handle('library:load', () => libraryStore.load());
-  handle('library:save', (library) => libraryStore.save(library));
+  handle('library:save', async (library) => {
+    const saved = await libraryStore.save(library);
+    for (const track of saved.playlists.flatMap(item => item.tracks)) {
+      if (track.kind === 'local') localAudioFiles.set(track.url, track.localPath);
+    }
+    return saved;
+  });
   handle('workspace:load', () => workspaceStore.load());
   handle('workspace:save', (state) => workspaceStore.save(state));
   videoMetadata = createVideoMetadataService(libraryTools);
   handle('library:metadata', url => videoMetadata.get(url));
   handle('source:control', async (action, value, requestId) => {
-    if (!['toggle', 'play', 'restart', 'pause', 'seek', 'volume', 'loop'].includes(action) || !mediaFrame) return false;
+    if (!['toggle', 'play', 'restart', 'pause', 'seek', 'volume', 'loop'].includes(action)) return false;
     if (typeof requestId === 'string' && sourceRequestId !== requestId) return false;
     if (['restart', 'play', 'toggle'].includes(action)) sourceEndedRequest = '';
+    if (localSourceIdentity) return controlLocal(localSourceIdentity, action, value);
+    if (!mediaFrame) return false;
     return mediaFrame.executeJavaScript(controlMedia(action, value), true);
   });
   handle('capture:arm', async () => {
@@ -536,6 +640,15 @@ async function createWindow() {
       });
     } finally { savingRecording = false; }
   });
+  handle('audio-export:save', async (bytes, title) => exportRecording({
+    bytes, title,
+    choosePath: defaultPath => dialog.showSaveDialog(mainWindow, {
+      title: '导出歌曲音频',
+      defaultPath: path.join(app.getPath('music'), defaultPath),
+      filters: [{ name: 'WAV 音频', extensions: ['wav'] }],
+    }),
+    writeFile: fs.writeFile,
+  }));
 
   mainWindow.on('close', (event) => {
     if (closing) return;

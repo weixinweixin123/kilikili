@@ -5,6 +5,8 @@ contextBridge.exposeInMainWorld('shengban', {
   loadTheme: () => ipcRenderer.invoke('appearance:load'),
   saveTheme: (theme) => ipcRenderer.invoke('appearance:save', theme),
   open: (query, accompaniment, requestId) => ipcRenderer.invoke('source:open', query, accompaniment, requestId),
+  openLocal: (filePath, title, identity, requestId) => ipcRenderer.invoke('source:open-local', filePath, title, identity, requestId),
+  importAudio: () => ipcRenderer.invoke('library:import-audio'),
   browse: (query) => ipcRenderer.invoke('source:browse', query),
   setMode: (mode) => ipcRenderer.invoke('source:mode', mode),
   onBrowserState: (callback) => {
@@ -42,6 +44,7 @@ contextBridge.exposeInMainWorld('shengban', {
   disarmMicrophone: () => ipcRenderer.invoke('microphone:disarm'),
   recordingGuard: (dirty) => ipcRenderer.send('recording:guard', dirty),
   saveRecording: (bytes, title) => ipcRenderer.invoke('recording:save', bytes, title),
+  saveAudioExport: (bytes, title) => ipcRenderer.invoke('audio-export:save', bytes, title),
   minimizeWindow: () => ipcRenderer.invoke('window:minimize'),
   toggleMaximizeWindow: () => ipcRenderer.invoke('window:toggle-maximize'),
   closeWindow: () => ipcRenderer.invoke('window:close'),

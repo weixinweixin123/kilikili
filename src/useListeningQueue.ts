@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { canonicalVideoUrl, nextTrackIndex, resolvedVideoUrl, refreshTrackMetadata } from '../shared/library.mjs';
+import { canonicalVideoUrl, nextTrackIndex, resolvedVideoUrl, refreshTrackMetadata, trackIdentity } from '../shared/library.mjs';
 import type { Playlist, VideoTrack } from '../shared/library.mjs';
 import { enqueueNext, normalizeQueue, reorderQueue, replaceQueueTracks } from '../shared/listening.mjs';
 import type { ListeningQueue } from '../shared/listening.mjs';
@@ -31,6 +31,7 @@ export function useListeningQueue(options: Options) {
   const armed = useRef(false);
   const activeToken = useRef('');
   const stoppedToken = useRef('');
+  const completionHeld = useRef(false);
   const callbacks = useRef(options);
   callbacks.current = options;
   const mode = useRef(playMode);
@@ -68,7 +69,7 @@ export function useListeningQueue(options: Options) {
   useEffect(() => () => { if (pending.current) clearTimeout(pending.current.timer); }, []);
 
   const start = useCallback((next: Queue) => {
-    if (!next.tracks[next.index]) return;
+    if (completionHeld.current || !next.tracks[next.index]) return;
     clearPending();
     current.current = next;
     setQueue(next);
@@ -78,7 +79,7 @@ export function useListeningQueue(options: Options) {
     stoppedToken.current = '';
     activeToken.current = token;
     const task: Pending = {
-      token, expectedUrl: canonicalVideoUrl(next.tracks[next.index].url), attempts: 0, inFlight: false,
+      token, expectedUrl: trackIdentity(next.tracks[next.index]), attempts: 0, inFlight: false,
       timer: setTimeout(() => {
         if (pending.current !== task) return;
         clearPending();
@@ -103,6 +104,7 @@ export function useListeningQueue(options: Options) {
   }, [clearPending]);
 
   const advance = useCallback((direction = 1, automatic = false) => {
+    if (completionHeld.current) return;
     const previous = current.current;
     if (!previous) return;
     const past = [...previous.past];
@@ -117,9 +119,9 @@ export function useListeningQueue(options: Options) {
 
   useEffect(() => bridge?.onEnded(state => {
     const previous = current.current;
-    if (!callbacks.current.active || !previous || pending.current || !armed.current
+    if (!callbacks.current.active || completionHeld.current || !previous || pending.current || !armed.current
         || state.requestId !== activeToken.current
-        || canonicalVideoUrl(state.url) !== previous.tracks[previous.index]?.url) return;
+        || trackIdentity(state.url) !== previous.tracks[previous.index]?.url) return;
     armed.current = false;
     advance(1, true);
   }), [advance]);
@@ -139,7 +141,8 @@ export function useListeningQueue(options: Options) {
         callbacks.current.showVideo();
         return;
       }
-      if (!source.available || !resolvedVideoUrl(source, task.expectedUrl) || task.inFlight) return;
+      if (!source.available || (trackIdentity(source.url) !== task.expectedUrl &&
+          !resolvedVideoUrl(source, task.expectedUrl)) || task.inFlight) return;
       task.inFlight = true;
       void (async () => {
         try {
@@ -158,7 +161,7 @@ export function useListeningQueue(options: Options) {
           const previous = current.current;
           if (previous) {
             const tracks = [...previous.tracks];
-            const metadata = { ...tracks[previous.index], ...source, url: canonicalVideoUrl(source.url) } as VideoTrack;
+            const metadata = { ...tracks[previous.index], ...source, url: trackIdentity(source.url) } as VideoTrack;
             tracks[previous.index] = refreshTrackMetadata(tracks[previous.index], metadata);
             current.current = { ...previous, tracks };
             setQueue(current.current);
@@ -178,9 +181,9 @@ export function useListeningQueue(options: Options) {
     if (source.requestId !== activeToken.current) return;
     if (!source.available) return;
     const expected = current.current.tracks[current.current.index]?.url;
-    if (canonicalVideoUrl(source.url) !== expected) { cancel(); return; }
+    if (trackIdentity(source.url) !== expected) { cancel(); return; }
     if (!source.ended && !source.paused) armed.current = true;
-    if (source.ended && armed.current) {
+    if (source.ended && armed.current && !completionHeld.current) {
       armed.current = false;
       advance(1, true);
     }
@@ -191,6 +194,7 @@ export function useListeningQueue(options: Options) {
     start({ playlistId: playlist.id, tracks: [...playlist.tracks], index, past: [] });
   }
   function playAt(index: number) {
+    if (completionHeld.current) return;
     const previous = current.current;
     if (previous?.tracks[index]) start({ ...previous, index, past: [...previous.past, previous.index].slice(-500), nextUrl: undefined });
   }
@@ -201,6 +205,7 @@ export function useListeningQueue(options: Options) {
     } catch (error) { callbacks.current.inform(error instanceof Error ? error.message : '添加失败'); }
   }
   function remove(url: string) {
+    if (completionHeld.current) return;
     const previous = current.current;
     if (!previous) return;
     const selected = previous.tracks[previous.index]?.url === url;
@@ -217,10 +222,11 @@ export function useListeningQueue(options: Options) {
   }
   const ownsSource = Boolean(queue && activeToken.current && options.source.available
     && options.source.requestId === activeToken.current
-    && canonicalVideoUrl(options.source.url) === queue.tracks[queue.index]?.url);
+    && trackIdentity(options.source.url) === queue.tracks[queue.index]?.url);
   return { queue, loading, playMode, setPlayMode, cancel, suspend, play, playAt, addNext, remove, ownsSource,
+    holdCompletion: (held: boolean) => { completionHeld.current = held; },
     restore: (value: Queue | null) => { suspend(); update(normalizeQueue(value)); },
     resume: () => { if (current.current) start(current.current); },
-    reorder: (from: string, target: string, after: boolean) => { if (current.current) update(reorderQueue(current.current, from, target, after)); },
+    reorder: (from: string, target: string, after: boolean) => { if (current.current && !completionHeld.current) update(reorderQueue(current.current, from, target, after)); },
     next: () => advance(1), previous: () => advance(-1) };
 }

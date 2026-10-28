@@ -4,9 +4,15 @@ import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const { recordingFilename, recordingBytes, exportRecording, allowMicrophone } = require('../electron/recording.cjs');
 import { encodeWav } from '../src/mixing.mjs';
+import { MAX_EXPORT_BYTES, MAX_EXPORT_SECONDS } from '../src/audio-export.mjs';
 const bytes = new Uint8Array(await encodeWav({
   numberOfChannels: 1, length: 1, sampleRate: 44100, getChannelData: () => new Float32Array([0.5]),
 }).arrayBuffer());
+
+test('Bilibili audio export has bounded duration and memory size', () => {
+  assert.equal(MAX_EXPORT_SECONDS, 600);
+  assert.equal(MAX_EXPORT_BYTES, 120 * 1024 * 1024);
+});
 
 test('recording filenames sanitize Windows path characters and retain WAV extension', () => {
   const filename = recordingFilename('歌名:/\\?*<>|"', new Date('2026-10-25T12:00:00Z'));

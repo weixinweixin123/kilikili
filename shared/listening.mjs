@@ -1,4 +1,4 @@
-import { MAX_PLAYLIST_TRACKS, normalizeTrack, reorderTracks } from './library.mjs';
+import { MAX_PLAYLIST_TRACKS, normalizeTrack, reorderTracks, trackIdentity } from './library.mjs';
 
 /** @typedef {{playlistId: string, tracks: import('./library.mjs').VideoTrack[], index: number, past: number[], nextUrl?: string}} ListeningQueue */
 
@@ -23,7 +23,7 @@ export function normalizeQueue(value) {
       const nextIndex = tracks.findIndex(track => track.url === url);
       return nextIndex < 0 ? [] : [nextIndex];
     }) : [],
-    ...(seen.has(value.nextUrl) ? { nextUrl: value.nextUrl } : {}),
+    ...(seen.has(trackIdentity(value.nextUrl)) ? { nextUrl: trackIdentity(value.nextUrl) } : {}),
   };
 }
 
@@ -33,14 +33,14 @@ export function normalizeQueue(value) {
 export function replaceQueueTracks(queue, tracks) {
   if (!tracks.length) return null;
   const selected = queue.tracks[queue.index]?.url;
-  const found = tracks.findIndex(track => track.url === selected);
+  const found = tracks.findIndex(track => trackIdentity(track) === selected);
   return {
     ...queue, tracks, index: found < 0 ? Math.min(queue.index, tracks.length - 1) : found,
     past: queue.past.flatMap(index => {
-      const next = tracks.findIndex(track => track.url === queue.tracks[index]?.url);
+      const next = tracks.findIndex(track => trackIdentity(track) === queue.tracks[index]?.url);
       return next < 0 ? [] : [next];
     }),
-    nextUrl: tracks.some(track => track.url === queue.nextUrl) ? queue.nextUrl : undefined,
+    nextUrl: tracks.some(track => trackIdentity(track) === queue.nextUrl) ? queue.nextUrl : undefined,
   };
 }
 
@@ -57,7 +57,7 @@ export function enqueueNext(queue, track) {
   if (tracks.length >= MAX_PLAYLIST_TRACKS) throw new Error('播放队列已满，请先移除部分歌曲');
   const index = tracks.findIndex(item => item.url === queue.tracks[queue.index]?.url);
   tracks.splice(index + 1, 0, track);
-  return { ...replaceQueueTracks(queue, tracks), nextUrl: track.url };
+  return { ...replaceQueueTracks(queue, tracks), nextUrl: trackIdentity(track) };
 }
 
 /** @param {any} value */

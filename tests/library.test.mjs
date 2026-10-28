@@ -80,6 +80,21 @@ test('manual artist overrides including blank values survive refresh and persist
   }
 });
 
+test('imported local audio keeps its app identity and path across library normalization', () => {
+  const local = normalizeTrack({
+    url: 'kilikili-local:abc_123',
+    kind: 'local',
+    localPath: 'C:\\Users\\me\\Music\\song.wav',
+    title: '本地歌曲',
+  });
+  assert.deepEqual(
+    normalizeLibrary({ version: 1, playlists: [{ id: 'favorites', name: 'x', tracks: [local] }] }).playlists[0].tracks[0],
+    local,
+  );
+  assert.equal(normalizeTrack({ ...local, url: 'kilikili-local:abc_123', localPath: '' }), null);
+  assert.equal(normalizeTrack({ ...local, url: 'https://www.bilibili.com/video/av101/' }).kind, undefined);
+});
+
 test('drag ordering uses video identity and handles before after filtered targets and stale drops', () => {
   const tracks = [1, 2, 3, 4].map(id => normalizeTrack({ url: `https://www.bilibili.com/video/av${id}/` }));
   const order = list => list.map(item => item.url.match(/av(\d+)/)[1]).join('');
