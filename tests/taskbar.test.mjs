@@ -1,0 +1,108 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import { createRequire } from 'node:module';
+
+const { createTaskbarController, normalizeTaskbarState } = createRequire(import.meta.url)('../electron/taskbar.cjs');
+const { getTaskbarTheme } = createRequire(import.meta.url)('../electron/windows-theme.cjs');
+function fixture(platform = 'win32') {
+  const window = new EventEmitter();
+  const calls = [], actions = [];
+  let destroyed = false;
+  window.isDestroyed = () => destroyed;
+  window.setTitle = title => { window.title = title; };
+  window.setThumbnailToolTip = title => { window.tooltip = title; };
+  window.setThumbarButtons = buttons => { calls.push(buttons); return true; };
+  const icons = {
+    light: { previous: 'light-back', next: 'light-next', play: 'light-play', pause: 'light-pause' },
+    dark: { previous: 'dark-back', next: 'dark-next', play: 'dark-play', pause: 'dark-pause' },
+  };
+  const controller = createTaskbarController(window, { platform, icons, dispatch: action => actions.push(action) });
+  return { window, calls, actions, controller, destroy: () => { destroyed = true; } };
+}
+
+test('idle taskbar has disabled controls and playback state supplies title and pause button', () => {
+  const { window, calls, actions, controller } = fixture();
+  assert.equal(window.title, 'kilikili');
+  assert.ok(calls[0].every(button => button.flags.includes('disabled')));
+  controller.update({ title: '我的歌名', available: true, playing: true, canPrevious: true, canNext: true });
+  assert.equal(window.title, '我的歌名 - kilikili');
+  assert.equal(window.tooltip, window.title);
+  const buttons = calls.at(-1);
+  assert.equal(buttons[1].icon, 'light-pause');
+  assert.ok(buttons.every(button => button.flags.length === 0));
+  for (const button of buttons) button.click();
+  assert.deepEqual(actions, ['previous', 'toggle', 'next']);
+});
+
+test('native callbacks consult current locks, reset state and disposal rather than stale state', () => {
+  const { calls, actions, controller } = fixture();
+  controller.update({ available: true, canPrevious: true, canNext: true });
+  const oldButtons = calls.at(-1);
+  controller.update({ available: true, canPrevious: true, canNext: true, locked: true });
+  oldButtons.forEach(button => button.click());
+  controller.reset();
+  oldButtons.forEach(button => button.click());
+  assert.deepEqual(actions, []);
+  controller.update({ available: true });
+  controller.dispose();
+  calls.at(-1)[1].click();
+  assert.deepEqual(actions, []);
+});
+
+test('deduplicates timeline polling updates but refreshes after window show', () => {
+  const { window, calls, controller } = fixture();
+  controller.update({ title: 'One', available: true });
+  const count = calls.length;
+  controller.update({ title: 'One', available: true, ignoredTime: 20 });
+  assert.equal(calls.length, count);
+  window.emit('show');
+  assert.equal(calls.length, count + 1);
+  controller.update({ title: 'Renamed', available: true });
+  assert.equal(window.title, 'Renamed - kilikili');
+});
+
+test('normalizes untrusted payloads, is inert after destruction and skips Windows APIs elsewhere', () => {
+  assert.deepEqual(normalizeTaskbarState(null), {
+    title: '', playing: false, available: false, canPrevious: false, canNext: false, locked: false,
+  });
+  const normalized = normalizeTaskbarState({ title: 'a\nb\u0000', available: 'true' });
+  assert.equal(normalized.title, 'a b');
+  assert.equal(normalized.available, false);
+  const { window, calls, controller, destroy } = fixture('linux');
+  controller.update({ title: 'Track' });
+  assert.equal(window.title, 'Track - kilikili');
+  assert.equal(calls.length, 0);
+  destroy();
+  controller.update({ title: 'Ignored' });
+  assert.equal(window.title, 'Track - kilikili');
+});
+
+test('retries toolbar registration after Windows taskbar becomes ready', () => {
+  const { window, calls, controller } = fixture();
+  window.setThumbarButtons = buttons => { calls.push(buttons); return false; };
+  controller.update({ available: true });
+  const count = calls.length;
+  controller.update({ available: true });
+  assert.equal(calls.length, count + 1);
+});
+
+test('taskbar transport icons follow Windows appearance independently of playback state', () => {
+  const { calls, controller } = fixture();
+  controller.update({ available: true });
+  controller.setSystemTheme('dark');
+  assert.equal(calls.at(-1)[0].icon, 'dark-back');
+  assert.equal(calls.at(-1)[1].icon, 'dark-play');
+  controller.update({ available: true, playing: true });
+  assert.equal(calls.at(-1)[1].icon, 'dark-pause');
+  controller.setSystemTheme('light');
+  assert.equal(calls.at(-1)[0].icon, 'light-back');
+  assert.equal(calls.at(-1)[1].icon, 'light-pause');
+});
+
+test('reads system-integrated Windows theme independently from the app override', () => {
+  assert.equal(getTaskbarTheme({ shouldUseDarkColorsForSystemIntegratedUI: true }, { platform: 'win32' }), 'dark');
+  assert.equal(getTaskbarTheme({ shouldUseDarkColorsForSystemIntegratedUI: false }, { platform: 'win32' }), 'light');
+  assert.equal(getTaskbarTheme({ shouldUseDarkColors: true }, { platform: 'win32' }), 'light');
+  assert.equal(getTaskbarTheme({ shouldUseDarkColorsForSystemIntegratedUI: true }, { platform: 'linux' }), 'light');
+});

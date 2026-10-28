@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 154 54" fill="#fb7299">
+  <defs>
+    <g id="kili">
+      <path d="M2 7 12 3 16 48 7 51Z"/>
+      <path d="m13 32 13-13 7 5-11 12 13 9-9 5-13-11Z"/>
+      <path d="m36 21 7-2 3 28-7 2Zm-2-12 7-2 1 8-7 2Z"/>
+      <path d="m48 9 8-3 4 41-8 2Z"/>
+      <path d="m63 23 7-2 3 25-7 2Zm-2-11 7-2 1 8-7 2Z"/>
+    </g>
+  </defs>
+  <use href="#kili"/>
+  <use href="#kili" transform="translate(78 -2)"/>
+</svg>

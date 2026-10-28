@@ -60,6 +60,31 @@ test('recording transport uses idempotent play and pause independent of stale po
   assert.equal(await runInNewContext(controlMedia('play'), ctx), true);
   assert.equal(media.paused, false);
 });
+test('listening restart clears watched progress before and after playback begins', async () => {
+  const events = [];
+  const media = makeMedia({
+    currentTime: 130,
+    play() {
+      events.push(['play', this.currentTime]);
+      this.currentTime = 130;
+      this.paused = false;
+      return Promise.resolve();
+    },
+    pause() { events.push(['pause', this.currentTime]); this.paused = true; },
+  });
+  assert.equal(await runInNewContext(controlMedia('restart'), context([media])), true);
+  assert.deepEqual(events, [['pause', 130], ['play', 0]]);
+  assert.equal(media.currentTime, 0);
+  assert.equal(media.paused, false);
+});
+test('ordinary resume retains progress and restart reports unavailable or blocked playback', async () => {
+  const media = makeMedia({ currentTime: 80 });
+  assert.equal(await runInNewContext(controlMedia('play'), context([media])), true);
+  assert.equal(media.currentTime, 80);
+  assert.equal(await runInNewContext(controlMedia('restart'), context([])), false);
+  media.play = () => Promise.reject(new Error('blocked'));
+  assert.equal(await runInNewContext(controlMedia('restart'), context([media])), false);
+});
 test('presentation reuses current HTML fullscreen without toggling the player', async () => {
   const ctx = { document: { fullscreenElement: {}, querySelector: () => { throw new Error('must not toggle'); } } };
   assert.equal(await runInNewContext(requestPlayerFullscreen, ctx), true);

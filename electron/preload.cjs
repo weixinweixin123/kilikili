@@ -1,16 +1,34 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('shengban', {
-  open: (query, accompaniment) => ipcRenderer.invoke('source:open', query, accompaniment),
+  initialTheme: process.argv.includes('--kilikili-theme=dark') ? 'dark' : 'light',
+  loadTheme: () => ipcRenderer.invoke('appearance:load'),
+  saveTheme: (theme) => ipcRenderer.invoke('appearance:save', theme),
+  open: (query, accompaniment, requestId) => ipcRenderer.invoke('source:open', query, accompaniment, requestId),
+  browse: (query) => ipcRenderer.invoke('source:browse', query),
+  setMode: (mode) => ipcRenderer.invoke('source:mode', mode),
+  onBrowserState: (callback) => {
+    const listener = (_event, state) => callback(state);
+    ipcRenderer.on('browser:state', listener);
+    return () => ipcRenderer.removeListener('browser:state', listener);
+  },
+  onVideoSelected: (callback) => {
+    const listener = (_event, url) => callback(url);
+    ipcRenderer.on('source:selected', listener);
+    return () => ipcRenderer.removeListener('source:selected', listener);
+  },
   layout: (bounds, visible) => ipcRenderer.send('source:layout', bounds, visible),
   back: () => ipcRenderer.invoke('source:back'),
   reload: () => ipcRenderer.invoke('source:reload'),
-  control: (action, value) => ipcRenderer.invoke('source:control', action, value),
-  presentation: (mode) => ipcRenderer.invoke('source:presentation', mode),
+  control: (action, value, requestId) => ipcRenderer.invoke('source:control', action, value, requestId),
+  presentation: (mode, revealPlayback) => ipcRenderer.invoke('source:presentation', mode, revealPlayback),
   loadRecent: () => ipcRenderer.invoke('recent:load'),
   saveRecent: (tracks) => ipcRenderer.invoke('recent:save', tracks),
   loadAudioSettings: () => ipcRenderer.invoke('audio-settings:load'),
   saveAudioSettings: (settings) => ipcRenderer.invoke('audio-settings:save', settings),
+  loadLibrary: () => ipcRenderer.invoke('library:load'),
+  saveLibrary: (library) => ipcRenderer.invoke('library:save', library),
+  videoMetadata: (url) => ipcRenderer.invoke('library:metadata', url),
   onPresentation: (callback) => {
     const listener = (_event, mode) => callback(mode);
     ipcRenderer.on('source:presentation', listener);
@@ -22,6 +40,23 @@ contextBridge.exposeInMainWorld('shengban', {
   disarmMicrophone: () => ipcRenderer.invoke('microphone:disarm'),
   recordingGuard: (dirty) => ipcRenderer.send('recording:guard', dirty),
   saveRecording: (bytes, title) => ipcRenderer.invoke('recording:save', bytes, title),
+  minimizeWindow: () => ipcRenderer.invoke('window:minimize'),
+  toggleMaximizeWindow: () => ipcRenderer.invoke('window:toggle-maximize'),
+  closeWindow: () => ipcRenderer.invoke('window:close'),
+  isWindowMaximized: () => ipcRenderer.invoke('window:is-maximized'),
+  onWindowState: (callback) => {
+    const listener = (_event, maximized) => callback(maximized);
+    ipcRenderer.on('window:state', listener);
+    return () => ipcRenderer.removeListener('window:state', listener);
+  },
+  updateTaskbar: (state) => ipcRenderer.send('taskbar:state', state),
+  onTaskbarAction: (callback) => {
+    const listener = (_event, action) => {
+      if (['previous', 'toggle', 'next'].includes(action)) callback(action);
+    };
+    ipcRenderer.on('taskbar:action', listener);
+    return () => ipcRenderer.removeListener('taskbar:action', listener);
+  },
   onState: (callback) => {
     const listener = (_event, state) => callback(state);
     ipcRenderer.on('source:state', listener);

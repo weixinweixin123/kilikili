@@ -1,3 +1,5 @@
+import type { MusicLibrary, VideoTrack } from '../shared/library.mjs';
+
 export interface SourceState {
   loaded?: boolean;
   available: boolean;
@@ -13,23 +15,49 @@ export interface SourceState {
   rate?: number;
   url?: string;
   error?: string;
+  cover?: string;
+  requestId?: string;
+  navigation?: number;
+  requestedUrl?: string;
+  resolvedUrl?: string;
 }
 
 export interface RecentTrack { title: string; url: string; }
+export interface BrowserState { active: boolean; loading?: boolean; url?: string; error?: string; }
 export interface AudioSettings { volume: number; muted: boolean; }
 export type Presentation = 'page' | 'stage' | 'screen';
+export type Theme = 'light' | 'dark';
+export type TaskbarAction = 'previous' | 'toggle' | 'next';
+export interface TaskbarState {
+  title: string;
+  playing: boolean;
+  available: boolean;
+  canPrevious: boolean;
+  canNext: boolean;
+  locked: boolean;
+}
 
 export interface DesktopBridge {
-  open(query: string, accompaniment: boolean): Promise<boolean>;
+  initialTheme: Theme;
+  loadTheme(): Promise<Theme>;
+  saveTheme(theme: Theme): Promise<Theme>;
+  open(query: string, accompaniment: boolean, requestId?: string): Promise<boolean>;
+  browse(query: string): Promise<boolean>;
+  setMode(mode: 'karaoke' | 'listen'): Promise<void>;
+  onBrowserState(callback: (state: BrowserState) => void): () => void;
+  onVideoSelected(callback: (url: string) => void): () => void;
   layout(bounds: { x: number; y: number; width: number; height: number }, visible: boolean): void;
   back(): Promise<void>;
   reload(): Promise<void>;
-  control(action: 'toggle' | 'play' | 'pause' | 'seek' | 'volume' | 'loop', value?: number | boolean): Promise<boolean>;
-  presentation(mode: Presentation): Promise<Presentation>;
+  control(action: 'toggle' | 'play' | 'restart' | 'pause' | 'seek' | 'volume' | 'loop', value?: number | boolean, requestId?: string): Promise<boolean>;
+  presentation(mode: Presentation, revealPlayback?: boolean): Promise<Presentation>;
   loadRecent(): Promise<RecentTrack[] | null>;
   saveRecent(tracks: RecentTrack[]): Promise<RecentTrack[]>;
   loadAudioSettings(): Promise<AudioSettings>;
   saveAudioSettings(settings: AudioSettings): Promise<AudioSettings>;
+  loadLibrary(): Promise<MusicLibrary | null>;
+  saveLibrary(library: MusicLibrary): Promise<MusicLibrary>;
+  videoMetadata(url: string): Promise<VideoTrack | null>;
   onPresentation(callback: (mode: Presentation) => void): () => void;
   armCapture(): Promise<boolean>;
   disarmCapture(): Promise<void>;
@@ -37,10 +65,16 @@ export interface DesktopBridge {
   disarmMicrophone(): Promise<void>;
   recordingGuard(dirty: boolean): void;
   saveRecording(bytes: Uint8Array, title: string): Promise<string | null>;
+  minimizeWindow(): Promise<void>;
+  toggleMaximizeWindow(): Promise<void>;
+  closeWindow(): Promise<void>;
+  isWindowMaximized(): Promise<boolean>;
+  onWindowState(callback: (maximized: boolean) => void): () => void;
+  updateTaskbar(state: TaskbarState): void;
+  onTaskbarAction(callback: (action: TaskbarAction) => void): () => void;
   onState(callback: (state: SourceState) => void): () => void;
   onReset(callback: () => void): () => void;
 }
-
 declare global {
   interface Window { shengban?: DesktopBridge; }
 }

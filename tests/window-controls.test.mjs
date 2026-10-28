@@ -1,0 +1,94 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
+
+const preload = readFileSync(new URL('../electron/preload.cjs', import.meta.url), 'utf8');
+
+function fixture() {
+  let bridge;
+  const calls = [];
+  const listeners = new Map();
+  const ipcRenderer = {
+    send: (channel, ...args) => { calls.push([channel, ...args]); },
+    invoke: (channel, ...args) => {
+      calls.push([channel, ...args]);
+      return Promise.resolve(channel === 'window:is-maximized');
+    },
+    on: (channel, callback) => listeners.set(channel, callback),
+    removeListener: (channel, callback) => {
+      if (listeners.get(channel) === callback) listeners.delete(channel);
+    },
+  };
+  runInNewContext(preload, {
+    process: { argv: ['electron', '--kilikili-theme=dark'] },
+    require: () => ({ ipcRenderer, contextBridge: {
+      exposeInMainWorld: (_name, value) => { bridge = value; },
+    } }),
+  });
+  return { bridge, calls, listeners };
+}
+
+test('window controls expose only named commands and query initial maximized state', async () => {
+  const { bridge, calls } = fixture();
+  await bridge.minimizeWindow();
+  await bridge.toggleMaximizeWindow();
+  await bridge.closeWindow();
+  assert.equal(await bridge.isWindowMaximized(), true);
+  assert.deepEqual(calls, [
+    ['window:minimize'], ['window:toggle-maximize'], ['window:close'], ['window:is-maximized'],
+  ]);
+});
+
+test('appearance bridge exposes initial theme and narrow persistence commands', async () => {
+  const { bridge, calls } = fixture();
+  assert.equal(bridge.initialTheme, 'dark');
+  await bridge.loadTheme();
+  await bridge.saveTheme('light');
+  assert.deepEqual(calls, [['appearance:load'], ['appearance:save', 'light']]);
+});
+test('video metadata and restart playback use narrow named bridge commands', async () => {
+  const { bridge, calls } = fixture();
+  await bridge.videoMetadata('BV1xx411c7mD');
+  await bridge.control('restart', undefined, 'queue-token');
+  assert.deepEqual(calls, [['library:metadata', 'BV1xx411c7mD'], ['source:control', 'restart', undefined, 'queue-token']]);
+});
+
+test('window state listeners hide the IPC event and unsubscribe cleanly', () => {
+  const { bridge, listeners } = fixture();
+  const states = [];
+  const off = bridge.onWindowState((...args) => states.push(args));
+  listeners.get('window:state')({ sender: 'private' }, true);
+  listeners.get('window:state')({ sender: 'private' }, false);
+  assert.deepEqual(states, [[true], [false]]);
+  off();
+  assert.equal(listeners.has('window:state'), false);
+});
+test('browsing bridge has dedicated commands and strips internal event objects', async () => {
+  const { bridge, calls, listeners } = fixture();
+  await bridge.browse('下一首');
+  await bridge.setMode('listen');
+  assert.deepEqual(calls, [['source:browse', '下一首'], ['source:mode', 'listen']]);
+  const states = [], selections = [];
+  const offState = bridge.onBrowserState(state => states.push(state));
+  const offSelection = bridge.onVideoSelected(url => selections.push(url));
+  listeners.get('browser:state')({ private: true }, { active: true });
+  listeners.get('source:selected')({ private: true }, 'https://www.bilibili.com/video/av1/');
+  assert.deepEqual(states, [{ active: true }]);
+  assert.deepEqual(selections, ['https://www.bilibili.com/video/av1/']);
+  offState(); offSelection();
+  assert.equal(listeners.size, 0);
+});
+
+test('taskbar bridge restricts actions and unsubscribes without exposing native IPC events', () => {
+  const { bridge, calls, listeners } = fixture();
+  const actions = [];
+  const off = bridge.onTaskbarAction((...args) => actions.push(args));
+  const listener = listeners.get('taskbar:action');
+  for (const action of ['previous', 'toggle', 'next', 'other']) listener({ private: true }, action);
+  assert.deepEqual(actions, [['previous'], ['toggle'], ['next']]);
+  bridge.updateTaskbar({ available: false });
+  assert.equal(calls[0][0], 'taskbar:state');
+  off();
+  assert.equal(listeners.has('taskbar:action'), false);
+});

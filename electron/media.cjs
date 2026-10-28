@@ -21,9 +21,12 @@ exports.readMedia = `(() => {
   const media = ${mediaSelector};
   if (!media) return null;
   const metadata = navigator.mediaSession?.metadata;
+  const video = globalThis.__INITIAL_STATE__?.videoData;
+  const videoId = location.pathname?.split('/')[2];
+  const owner = video && videoId && (video.bvid === videoId || 'av' + video.aid === videoId) ? video.owner?.name : '';
   return {
     title: metadata?.title || document.querySelector('h1')?.textContent?.trim() || document.title,
-    artist: metadata?.artist || '',
+    artist: metadata?.artist || owner || document.querySelector('.up-info-container .up-name, .up-info--right .up-name')?.textContent?.trim() || '',
     time: media.currentTime,
     duration: media.duration,
     paused: media.paused,
@@ -31,6 +34,7 @@ exports.readMedia = `(() => {
     muted: media.muted,
     rate: media.playbackRate,
     ended: media.ended,
+    cover: metadata?.artwork?.[0]?.src || document.querySelector('meta[property="og:image"]')?.getAttribute?.('content') || '',
     url: location.href
   };
 })()`;
@@ -39,6 +43,15 @@ exports.controlMedia = (action, value) => `(() => {
   const media = ${mediaSelector};
   if (!media) return false;
   const action = ${JSON.stringify(action)};
+  if (action === 'restart') {
+    media.pause();
+    media.currentTime = 0;
+    return media.play().then(() => {
+      // The player may restore watched progress while play() is pending.
+      media.currentTime = 0;
+      return true;
+    }).catch(() => false);
+  }
   if (action === 'play') return media.play().then(() => true).catch(() => false);
   if (action === 'pause') media.pause();
   if (action === 'toggle') {

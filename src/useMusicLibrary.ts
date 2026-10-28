@@ -1,0 +1,169 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { appendUniqueTracks, canonicalVideoUrl, emptyLibrary, MAX_PLAYLISTS, MAX_PLAYLIST_TRACKS, normalizeLibrary, normalizeTrack, refreshTrackMetadata, reorderTracks, resolvedVideoUrl } from '../shared/library.mjs';
+import type { MusicLibrary, VideoTrack } from '../shared/library.mjs';
+import type { SourceState } from './types';
+
+const bridge = window.shengban;
+function readBrowserLibrary() {
+  try { return normalizeLibrary(JSON.parse(localStorage.getItem('shengban:library') || 'null')); }
+  catch { return emptyLibrary(); }
+}
+
+export function useMusicLibrary(source: SourceState, inform: (message: string) => void) {
+  const [library, setLibrary] = useState<MusicLibrary>(() => bridge ? emptyLibrary() : readBrowserLibrary());
+  const [ready, setReady] = useState(!bridge);
+  const [loadError, setLoadError] = useState('');
+  const [selectedId, setSelectedId] = useState('favorites');
+  const storedLibrary = useRef<MusicLibrary | null>(null);
+  const metadataAttempted = useRef(new Set<string>());
+  const metadataTail = useRef(Promise.resolve());
+  const mounted = useRef(false);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+
+  useEffect(() => {
+    if (!bridge) return;
+    let active = true;
+    bridge.loadLibrary().then(stored => {
+      if (!active) return;
+      storedLibrary.current = stored;
+      setLibrary(stored ?? readBrowserLibrary());
+      setReady(true);
+    }).catch((error) => {
+      if (!active) return;
+      const message = error instanceof Error ? error.message.replace(/^Error invoking remote method '[^']+': Error: /, '') : '歌单读取失败，原数据已保留';
+      setLoadError(message);
+      inform(message);
+    });
+    return () => { active = false; };
+  }, [inform]);
+
+  useEffect(() => {
+    if (!ready || storedLibrary.current === library) return;
+    if (bridge) void bridge.saveLibrary(library).then(() => { storedLibrary.current = library; }).catch(() => inform('歌单保存失败，请检查磁盘空间后重试'));
+    else {
+      try { localStorage.setItem('shengban:library', JSON.stringify(library)); }
+      catch { inform('歌单保存失败，浏览器存储空间不足'); }
+    }
+  }, [library, ready, inform]);
+
+  useEffect(() => {
+    if (!ready || !bridge?.videoMetadata) return;
+    for (const playlist of library.playlists) for (const track of playlist.tracks) {
+      if (track.artist || track.customArtist || metadataAttempted.current.has(track.url)) continue;
+      metadataAttempted.current.add(track.url);
+      metadataTail.current = metadataTail.current.then(async () => {
+        if (!mounted.current) return;
+        const metadata = await bridge.videoMetadata(track.url).catch(() => null);
+        if (!metadata || !mounted.current) return;
+        setLibrary(previous => ({ ...previous, playlists: previous.playlists.map(item => ({ ...item,
+          tracks: item.tracks.map(current => current.url === track.url ? refreshTrackMetadata(current, metadata) : current),
+        })) }));
+      });
+    }
+  }, [ready, library]);
+
+  useEffect(() => {
+    const url = canonicalVideoUrl(source.url);
+    if (!ready || !source.available || !url || !source.title) return;
+    const current = normalizeTrack({ ...source, url });
+    if (!current) return;
+    const alias = resolvedVideoUrl(source, source.requestedUrl) ? canonicalVideoUrl(source.requestedUrl) : '';
+    setLibrary(previous => {
+      let changed = false;
+      const playlists = previous.playlists.map(playlist => {
+        const urls = new Set<string>();
+        const tracks: VideoTrack[] = [];
+        for (const track of playlist.tracks) {
+          let next = track;
+          if (track.url === url || track.url === alias) {
+            next = refreshTrackMetadata(track, current);
+            if (JSON.stringify(next) !== JSON.stringify(track)) changed = true;
+          }
+          if (urls.has(next.url)) { changed = true; continue; }
+          urls.add(next.url);
+          tracks.push(next);
+        }
+        return { ...playlist, tracks };
+      });
+      return changed ? { version: 1, playlists } : previous;
+    });
+  }, [ready, source.available, source.url, source.title, source.artist, source.duration, source.cover, source.requestedUrl, source.resolvedUrl]);
+
+  const selected = library.playlists.find(playlist => playlist.id === selectedId) || library.playlists[0];
+
+  const create = useCallback((name: string) => {
+    if (!ready) throw new Error('歌单尚未读取完成');
+    if (library.playlists.length >= MAX_PLAYLISTS) throw new Error('歌单数量已达上限');
+    const value = name.trim().slice(0, 80);
+    if (!value) throw new Error('请输入歌单名称');
+    const id = crypto.randomUUID();
+    setLibrary(previous => ({ version: 1, playlists: [...previous.playlists, { id, name: value, tracks: [] }] }));
+    setSelectedId(id);
+  }, [ready, library.playlists.length]);
+
+  function rename(id: string, name: string) {
+    if (!name.trim()) throw new Error('请输入歌单名称');
+    setLibrary(previous => ({ version: 1, playlists: previous.playlists.map(playlist =>
+      playlist.id === id && id !== 'favorites' ? { ...playlist, name: name.trim().slice(0, 80) } : playlist) }));
+  }
+  function renameTrack(id: string, url: string, title: string) {
+    if (!ready) throw new Error('歌单尚未读取完成');
+    const value = title.trim().slice(0, 300);
+    if (!value) throw new Error('请输入歌曲名称');
+    if (!library.playlists.some(playlist => playlist.id === id && playlist.tracks.some(track => track.url === url))) throw new Error('歌曲不存在，请重新选择');
+    setLibrary(previous => ({ version: 1, playlists: previous.playlists.map(playlist =>
+      playlist.id === id ? { ...playlist, tracks: playlist.tracks.map(track =>
+        track.url === url ? { ...track, title: value, customTitle: true } : track) } : playlist) }));
+  }
+  function remove(id: string) {
+    if (id === 'favorites') return;
+    setLibrary(previous => ({ version: 1, playlists: previous.playlists.filter(playlist => playlist.id !== id) }));
+    if (selectedId === id) setSelectedId('favorites');
+  }
+  function renameArtist(id: string, url: string, artist: string) {
+    if (!ready) throw new Error('歌单尚未读取完成');
+    if (!library.playlists.some(playlist => playlist.id === id && playlist.tracks.some(track => track.url === url))) throw new Error('歌曲不存在，请重新选择');
+    setLibrary(previous => ({ ...previous, playlists: previous.playlists.map(playlist =>
+      playlist.id === id ? { ...playlist, tracks: playlist.tracks.map(track =>
+        track.url === url ? { ...track, artist: artist.trim().slice(0, 100), customArtist: true } : track) } : playlist) }));
+  }
+  function addMany(id: string, values: VideoTrack[]) {
+    if (!ready) throw new Error('歌单尚未读取完成');
+    const playlist = library.playlists.find(item => item.id === id);
+    if (!playlist) throw new Error('歌单不存在，请重新选择');
+    const result = appendUniqueTracks(playlist.tracks, values);
+    setLibrary(previous => ({ ...previous, playlists: previous.playlists.map(item =>
+      item.id === id ? { ...item, tracks: appendUniqueTracks(item.tracks, values).tracks } : item) }));
+    inform(`已加入 ${result.added} 首${result.skipped ? `，跳过 ${result.skipped} 首重复歌曲` : ''}`);
+  }
+  function add(id: string, value: Partial<VideoTrack>) {
+    if (!ready) throw new Error('歌单尚未读取完成');
+    const track = normalizeTrack(value);
+    if (!track) throw new Error('请输入 B站视频链接或 BV 号；短链接请先在 B站页面打开');
+    const playlist = library.playlists.find(item => item.id === id);
+    if (!playlist) throw new Error('歌单不存在，请重新选择');
+    if (playlist.tracks.some(item => item.url === track.url)) throw new Error('这个视频已经在歌单中了');
+    if (playlist.tracks.length >= MAX_PLAYLIST_TRACKS) throw new Error('这个歌单已满，请新建歌单');
+    setLibrary(previous => ({ version: 1, playlists: previous.playlists.map(item =>
+      item.id === id ? { ...item, tracks: [...item.tracks, track] } : item) }));
+    inform('已加入歌单');
+  }
+  function removeTrack(id: string, url: string) {
+    setLibrary(previous => ({ version: 1, playlists: previous.playlists.map(item =>
+      item.id === id ? { ...item, tracks: item.tracks.filter(track => track.url !== url) } : item) }));
+  }
+  function moveTrack(id: string, index: number, direction: number) {
+    setLibrary(previous => ({ version: 1, playlists: previous.playlists.map(item => {
+      const next = index + direction;
+      if (item.id !== id || next < 0 || next >= item.tracks.length) return item;
+      const tracks = [...item.tracks];
+      [tracks[index], tracks[next]] = [tracks[next], tracks[index]];
+      return { ...item, tracks };
+    }) }));
+  }
+  function reorder(id: string, from: string, target: string, after: boolean) {
+    setLibrary(previous => ({ ...previous, playlists: previous.playlists.map(item =>
+      item.id === id ? { ...item, tracks: reorderTracks(item.tracks, from, target, after) } : item) }));
+  }
+  return { library, ready, loadError, selected, select: setSelectedId, create, rename, renameTrack, renameArtist, remove, add, addMany, removeTrack, moveTrack, reorder };
+}

@@ -1,16 +1,25 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowLeft, AudioLines, Clock3, Info, LoaderCircle,
-  Maximize, Minus, Music2, PanelTop, Pause, Play, Plus,
-  RectangleHorizontal, RefreshCcw, Repeat1, RotateCcw, Search,
-  SkipBack, Volume2, VolumeX, X,
+  ArrowLeft, AudioLines, Clock3, Headphones, Heart, LoaderCircle, ListMusic, Repeat, Shuffle,
+  Copy, Maximize, Mic2, Minus, Music2, PanelTop, Pause, Play, Plus, Square,
+  RectangleHorizontal, RefreshCcw, Repeat1, RotateCcw, Search, Video,
+  SkipBack, SkipForward, Volume2, VolumeX, X, Moon, Sun,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { KaraokeAudio } from './audio';
 import { SingingRecorder } from './recorder.mjs';
 import { RecordingPanel } from './RecordingPanel';
+import { PlaylistDialog, PlaylistSidebar, PlaylistView, type LibraryDialog } from './MusicLibrary';
+import { useMusicLibrary } from './useMusicLibrary';
+import { useListeningQueue, type PlayMode } from './useListeningQueue';
+import { applyTheme } from './theme';
 import { formatTime, isBilibiliUrl, songQuery } from '../shared/bilibili.mjs';
-import type { Presentation, RecentTrack, SourceState } from './types';
+import { canonicalVideoUrl, normalizeTrack } from '../shared/library.mjs';
+import type { Playlist } from '../shared/library.mjs';
+import type { BrowserState, Presentation, RecentTrack, SourceState, Theme, TaskbarAction } from './types';
+
+type AppMode = 'karaoke' | 'listen';
+type ListenPage = 'playlist' | 'video';
 
 const bridge = window.shengban;
 const readRecent = (): RecentTrack[] => {
@@ -26,7 +35,9 @@ function IconButton({ icon: Icon, label, active, className = '', ...props }:
     title={label} aria-label={label} {...props}><Icon size={18} strokeWidth={1.7} /></button>;
 }
 
-export function App() {
+export function App({ initialNotice = '' }: { initialNotice?: string }) {
+  const [theme, setTheme] = useState<Theme>(() => document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light');
+  const [themeSaving, setThemeSaving] = useState(false);
   const engine = useMemo(() => new KaraokeAudio(), []);
   const recorder = useMemo(() => new SingingRecorder(), []);
   const [recordingActive, setRecordingActive] = useState(false);
@@ -34,6 +45,7 @@ export function App() {
   const [query, setQuery] = useState('');
   const [source, setSource] = useState<SourceState>({ available: false });
   const [sourceOpen, setSourceOpen] = useState(false);
+  const [browser, setBrowser] = useState<BrowserState>({ active: false });
   const [recent, setRecent] = useState<RecentTrack[]>(() => bridge ? [] : readRecent());
   const [recentReady, setRecentReady] = useState(!bridge);
   const [busy, setBusy] = useState(false);
@@ -48,22 +60,58 @@ export function App() {
   const [repeat, setRepeat] = useState(false);
   const [presentation, setPresentation] = useState<Presentation>('page');
   const [displayBusy, setDisplayBusy] = useState(false);
-  const [notice, setNotice] = useState('');
-  const [modal, setModal] = useState<'about' | null>(null);
+  const [windowMaximized, setWindowMaximized] = useState(false);
+  const [notice, setNotice] = useState(initialNotice);
+  const [appMode, setAppMode] = useState<AppMode>('karaoke');
+  const [listenPage, setListenPage] = useState<ListenPage>('playlist');
+  const [libraryDialog, setLibraryDialog] = useState<LibraryDialog | null>(null);
   const stageRef = useRef<HTMLDivElement>(null);
+  const listenStageRef = useRef<HTMLDivElement>(null);
+  const layoutState = useRef({ appMode, listenPage, sourceOpen, recordingOverlay, libraryDialog });
+  layoutState.current = { appMode, listenPage, sourceOpen, recordingOverlay, libraryDialog };
+  const preferVideo = useRef(true);
   const actionId = useRef(0);
   const duration = source.duration || 0;
   const title = source.title || '未选择视频';
   const displayTitle = source.title ? songQuery(title) || title : title;
 
   const inform = useCallback((message: string) => setNotice(message), []);
+  const closeLibraryDialog = useCallback(() => setLibraryDialog(null), []);
+  const library = useMusicLibrary(source, inform);
+  useEffect(() => { void bridge?.setMode(appMode).catch(error => inform(error instanceof Error ? error.message : '模式切换失败')); }, [appMode, inform]);
   const fail = (error: unknown) => inform(error instanceof Error ? error.message.replace(/^Error invoking remote method '[^']+': Error: /, '') : '操作失败，请重试');
+
+  async function toggleTheme() {
+    if (themeSaving) return;
+    const next = theme === 'dark' ? 'light' : 'dark';
+    setThemeSaving(true);
+    setTheme(next);
+    applyTheme(next);
+    try {
+      if (bridge) await bridge.saveTheme(next);
+      else localStorage.setItem('kilikili:theme', next);
+    } catch (error) {
+      setTheme(theme);
+      applyTheme(theme);
+      fail(error);
+    } finally { setThemeSaving(false); }
+  }
 
   useEffect(() => {
     if (!notice) return;
     const timer = setTimeout(() => setNotice(''), 6500);
     return () => clearTimeout(timer);
   }, [notice]);
+
+  useEffect(() => {
+    if (!bridge) return;
+    let active = true;
+    bridge.isWindowMaximized().then(maximized => {
+      if (active) setWindowMaximized(maximized);
+    }).catch(fail);
+    const off = bridge.onWindowState(setWindowMaximized);
+    return () => { active = false; off(); };
+  }, []);
 
   useEffect(() => {
     if (!bridge) return;
@@ -108,6 +156,64 @@ export function App() {
     }
   }, [recent, recentReady]);
 
+  const listening = useListeningQueue({
+    active: appMode === 'listen',
+    source,
+    open: async (track, requestId) => {
+      if (!bridge) return false;
+      actionId.current++;
+      engine.stop();
+      setProcessing(false); setPlaying(false); setTime(0);
+      setSourceOpen(true); setSource({ available: false }); setOpening(true); setBusy(false);
+      try { return await bridge.open(track.url, false, requestId); }
+      finally { setOpening(false); }
+    },
+    showVideo: () => setListenPage('video'),
+    inform,
+  });
+  const activePlaylist = library.library.playlists.find(playlist => playlist.id === listening.queue?.playlistId) || library.selected;
+  const selectBrowsedVideo = useRef<(url: string) => void>(() => {});
+  selectBrowsedVideo.current = url => {
+    const track = normalizeTrack({ url });
+    if (appMode !== 'listen' || !track || recordingActive) return;
+    setSourceOpen(true);
+    setListenPage('video');
+    listening.play({ id: 'browser', name: 'B站视频', tracks: [track] });
+  };
+  useEffect(() => {
+    const offBrowser = bridge?.onBrowserState(state => {
+      setBrowser(state);
+      if (state.error) inform(state.error);
+    });
+    const offSelected = bridge?.onVideoSelected(url => selectBrowsedVideo.current(url));
+    return () => { offBrowser?.(); offSelected?.(); };
+  }, [inform]);
+  const matchedTrack = activePlaylist.tracks.find(track => track.url === canonicalVideoUrl(source.url || ''));
+  const listeningTitle = (matchedTrack?.customTitle ? matchedTrack.title : source.title) || '未选择视频';
+  const taskbarTitle = source.available ? (appMode === 'listen' ? listeningTitle : displayTitle) : '';
+  const taskbarLocked = busy || opening || recordingActive || (appMode === 'listen' && listening.loading);
+  const taskbarCanSkip = appMode === 'listen' && Boolean(listening.queue?.tracks.length);
+  const taskbarAction = useRef<(action: TaskbarAction) => void>(() => {});
+
+  useEffect(() => {
+    taskbarAction.current = action => {
+      if (taskbarLocked) return;
+      if (action === 'toggle') {
+        if (source.available) void togglePlayback();
+      } else if (taskbarCanSkip) playQueueNext(action === 'previous' ? -1 : 1);
+    };
+  });
+  useEffect(() => bridge?.onTaskbarAction(action => taskbarAction.current(action)), []);
+  useEffect(() => {
+    bridge?.updateTaskbar({
+      title: taskbarTitle, playing, available: source.available,
+      canPrevious: taskbarCanSkip, canNext: taskbarCanSkip, locked: taskbarLocked,
+    });
+  }, [taskbarTitle, playing, source.available, taskbarCanSkip, taskbarLocked]);
+  useEffect(() => () => {
+    bridge?.updateTaskbar({ title: '', playing: false, available: false, canPrevious: false, canNext: false, locked: true });
+  }, []);
+
   useEffect(() => {
     engine.onError = (message) => { void recorder.stop(); setProcessing(false); setPlaying(false); inform(message); };
     const off = bridge?.onState((state) => {
@@ -148,10 +254,16 @@ export function App() {
   }, [audioSettingsReady, source.available, source.url, processing, volume, muted]);
 
   useEffect(() => {
-    if (source.available) void bridge?.control('loop', repeat).catch(fail);
+    if (source.available && appMode === 'karaoke') void bridge?.control('loop', repeat).catch(fail);
     // Source replacement needs the current repeat setting, not each timeline update.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [source.available, source.url, repeat]);
+  }, [source.available, source.url, repeat, appMode]);
+
+  useEffect(() => {
+    if (source.available && appMode === 'listen') {
+      void bridge?.control('loop', listening.playMode === 'single').catch(fail);
+    }
+  }, [source.available, source.url, appMode, listening.playMode]);
 
   useEffect(() => {
     if (!recentReady || !source.available || !source.title || !source.url || !isBilibiliUrl(source.url)) return;
@@ -165,38 +277,84 @@ export function App() {
   useEffect(() => {
     if (!bridge || !stageRef.current) return;
     const update = () => {
-      const rect = stageRef.current!.getBoundingClientRect();
+      const { appMode, listenPage, sourceOpen, recordingOverlay, libraryDialog } = layoutState.current;
+      const stage = appMode === 'listen' ? listenPage === 'video' ? listenStageRef.current : null : stageRef.current;
+      const rect = stage?.getBoundingClientRect() || new DOMRect();
       bridge.layout({ x: rect.x, y: rect.y, width: rect.width, height: rect.height },
-        sourceOpen && !modal && !recordingOverlay);
+        sourceOpen && !recordingOverlay && !libraryDialog && (appMode === 'karaoke' || listenPage === 'video'));
     };
     const observer = new ResizeObserver(update);
     observer.observe(stageRef.current);
+    if (listenStageRef.current) observer.observe(listenStageRef.current);
     window.addEventListener('resize', update);
     update();
-    return () => { observer.disconnect(); window.removeEventListener('resize', update); };
-  }, [sourceOpen, modal, recordingOverlay, source.loaded, opening]);
+    const frame = requestAnimationFrame(update);
+    return () => { cancelAnimationFrame(frame); observer.disconnect(); window.removeEventListener('resize', update); };
+  }, [sourceOpen, recordingOverlay, libraryDialog, source.loaded, opening, appMode, listenPage, browser.active]);
+
+  useEffect(() => {
+    if (!bridge || browser.active || !preferVideo.current || !sourceOpen || !source.available ||
+        (appMode === 'listen' && listenPage !== 'video')) return;
+    let active = true;
+    void bridge.presentation('stage').then(mode => { if (active) setPresentation(mode); }).catch(fail);
+    return () => { active = false; };
+  }, [sourceOpen, source.available, source.url, appMode, listenPage, browser.active]);
 
   async function changePresentation(next: Presentation) {
     if (displayBusy) return;
+    preferVideo.current = next !== 'page';
     setDisplayBusy(true);
     try {
-      if (bridge) setPresentation(await bridge.presentation(next));
+      if (appMode === 'listen' && listenPage !== 'video') {
+        setListenPage('video');
+        await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+      }
+      if (bridge) setPresentation(await bridge.presentation(next, true));
     } catch (error) { fail(error); }
     finally { setDisplayBusy(false); }
   }
 
-  async function openSource(text: string) {
+  async function openSource(text: string, accompaniment = true) {
     if (recordingActive) { inform('请先结束录音再切换歌曲'); return; }
     if (!bridge) { inform('B站播放和音频接入需要 Windows 桌面版'); return; }
     if (!text.trim()) { document.querySelector<HTMLInputElement>('#song-search')?.focus(); return; }
+    if (appMode === 'listen') {
+      setSourceOpen(true);
+      try { await bridge.browse(text); } catch (error) { fail(error); }
+      return;
+    }
     actionId.current++;
     engine.stop();
     setProcessing(false); setPlaying(false); setTime(0);
     setSourceOpen(true);
     setSource({ available: false }); setOpening(true); setBusy(false);
-    try { await bridge.open(text, true); }
+    try { await bridge.open(text, accompaniment); }
     catch (error) { fail(error); }
     finally { setOpening(false); }
+  }
+
+  function switchMode(next: AppMode) {
+    if (next === appMode) return;
+    if (recordingActive) { inform('请先结束录音再切换页面'); return; }
+    if (presentation !== 'page') void bridge?.presentation('page').catch(fail);
+    if (next === 'listen') {
+      setProcessing(false);
+      if (engine.processor) engine.stop();
+      if (source.available) void bridge?.control('volume', muted ? 0 : volume).catch(fail);
+    } else listening.cancel(true);
+    setPresentation('page');
+    setAppMode(next);
+  }
+
+  function playPlaylist(playlist: Playlist, index = 0) {
+    if (recordingActive || !library.ready) return;
+    if (engine.processor) engine.stop();
+    setProcessing(false);
+    listening.play(playlist, index);
+  }
+
+  function playQueueNext(direction: 1 | -1) {
+    if (direction < 0) listening.previous(); else listening.next();
   }
 
   async function togglePlayback() {
@@ -258,21 +416,9 @@ export function App() {
   }
 
   const pitchLabel = pitch === 0 ? '原调' : `${pitch > 0 ? '+' : ''}${pitch}`;
-  return <div className="app">
+  return <div className={`app ${appMode === 'listen' ? 'listen-mode' : ''}`}>
     <aside className="sidebar" aria-label="操作区">
-      <div className="brand-row">
-        <a className="brand" href="#" onClick={(e) => { e.preventDefault(); }}>
-          <AudioLines size={29} strokeWidth={2.2} /><span>声伴</span>
-        </a>
-        <IconButton icon={Info} label="关于声伴" onClick={() => setModal('about')} />
-      </div>
       <div className="sidebar-scroll">
-        <form className="search-bar" onSubmit={(e) => { e.preventDefault(); void openSource(query); }}>
-          <input id="song-search" aria-label="搜索B站伴奏" placeholder="歌名 / B站链接" value={query} onChange={(e) => setQuery(e.target.value)} maxLength={500} />
-          <button type="submit" className="search-submit" disabled={opening || recordingActive} aria-label="搜索" title="搜索">
-            {opening ? <LoaderCircle size={18} className="spin" /> : <Search size={18} />}
-          </button>
-        </form>
         <section className="pitch-section" aria-label="升降调">
           <div className="section-heading"><h2>升降调</h2><IconButton icon={RotateCcw} label="恢复原调" disabled={pitch === 0} onClick={() => changePitch(0)} /></div>
           <div className="pitch-stepper">
@@ -309,12 +455,60 @@ export function App() {
           </div>
         </section>
       </div>
-      <div className="source-tools">
-        <IconButton icon={ArrowLeft} label="B站返回上一页" disabled={!sourceOpen || recordingActive} onClick={() => void bridge?.back().catch(fail)} />
-        <IconButton icon={RefreshCcw} label="刷新B站页面" disabled={!sourceOpen || recordingActive} onClick={() => void bridge?.reload().catch(fail)} />
-        <span className="connection-dot" data-active={processing} title={processing ? '变调已连接' : '原声'} />
+    </aside>
+
+    <aside className="listen-sidebar" aria-label="听歌导航">
+      <div className="sidebar-scroll listen-sidebar-scroll">
+        <div className="listen-view-switch" role="group" aria-label="听歌视图" data-view={listenPage}>
+          <button className={listenPage === 'playlist' ? 'active' : ''} aria-pressed={listenPage === 'playlist'} onClick={() => setListenPage('playlist')}><ListMusic size={15} />歌单</button>
+          <button className={listenPage === 'video' ? 'active' : ''} aria-pressed={listenPage === 'video'} onClick={() => setListenPage('video')}><Video size={15} />视频</button>
+        </div>
+        <PlaylistSidebar playlists={library.library.playlists} selectedId={library.selected.id} ready={library.ready}
+          onSelect={id => { library.select(id); setListenPage('playlist'); }} onCreate={() => setLibraryDialog({ type: 'create' })} />
       </div>
     </aside>
+
+    <header className="workspace-toolbar" aria-label="B站导航">
+      <div className="toolbar-identity">
+        <div className="toolbar-brand" title="kilikili">
+          <img src={`${import.meta.env.BASE_URL}assets/kilikili-wordmark.svg`} alt="kilikili" />
+        </div>
+        <div className="mode-switch" role="group" aria-label="应用模式" data-mode={appMode}>
+          <button className={appMode === 'karaoke' ? 'active' : ''} aria-pressed={appMode === 'karaoke'} onClick={() => switchMode('karaoke')}><MicModeIcon />K歌</button>
+          <button className={appMode === 'listen' ? 'active' : ''} aria-pressed={appMode === 'listen'} onClick={() => switchMode('listen')}><Headphones size={15} />听歌</button>
+        </div>
+      </div>
+      <div className="source-tools">
+        <IconButton icon={ArrowLeft} label="B站返回上一页" disabled={!sourceOpen || recordingActive} onClick={() => {
+          if (appMode === 'listen') setListenPage('video');
+          void bridge?.back().catch(fail);
+        }} />
+        <IconButton icon={RefreshCcw} label="刷新B站页面" disabled={!sourceOpen || recordingActive} onClick={() => {
+          if (appMode === 'listen') setListenPage('video');
+          void bridge?.reload().catch(fail);
+        }} />
+      </div>
+      <form className="search-bar" onSubmit={event => {
+        event.preventDefault();
+        if (appMode === 'listen') setListenPage('video');
+        void openSource(query, appMode === 'karaoke');
+      }}>
+        <input id="song-search" aria-label={appMode === 'listen' ? '搜索B站视频' : '搜索B站伴奏'} placeholder={appMode === 'listen' ? '搜索视频 / B站链接' : '搜索伴奏 / B站链接'} value={query} onChange={event => setQuery(event.target.value)} maxLength={500} />
+        <button type="submit" className="search-submit" disabled={opening || recordingActive} aria-label="搜索" title="搜索">
+          {opening ? <LoaderCircle size={18} className="spin" /> : <Search size={18} />}
+        </button>
+      </form>
+      <span className="connection-dot" data-active={playing} title={playing ? '正在播放' : '未播放'} />
+      <div className="window-controls" role="group" aria-label="窗口控制">
+        <IconButton className="theme-toggle" icon={theme === 'dark' ? Sun : Moon}
+          label={theme === 'dark' ? '切换浅色模式' : '切换深色模式'} disabled={themeSaving} onClick={() => void toggleTheme()} />
+        <button type="button" aria-label="最小化" title="最小化" onClick={() => void bridge?.minimizeWindow().catch(fail)}><Minus size={15} strokeWidth={1.6} /></button>
+        <button type="button" aria-label={windowMaximized ? '还原' : '最大化'} title={windowMaximized ? '还原' : '最大化'} onClick={() => void bridge?.toggleMaximizeWindow().catch(fail)}>
+          {windowMaximized ? <Copy size={13} strokeWidth={1.6} /> : <Square size={14} strokeWidth={1.6} />}
+        </button>
+        <button type="button" className="window-close" aria-label="关闭窗口" title="关闭窗口" onClick={() => void bridge?.closeWindow().catch(fail)}><X size={17} strokeWidth={1.6} /></button>
+      </div>
+    </header>
 
     <main className="video-workspace" aria-label="视频区">
       <div className="stage" ref={stageRef}>
@@ -324,17 +518,45 @@ export function App() {
       </div>
     </main>
 
+    <main className="listen-workspace" aria-label="听歌区">
+      {listenPage === 'playlist'
+        ? <PlaylistView playlist={library.selected} ready={library.ready} loadError={library.loadError} activeUrl={canonicalVideoUrl(source.url || '')}
+          playing={playing} onPlay={index => playPlaylist(library.selected, index)}
+          onDialog={setLibraryDialog} onRemove={url => library.removeTrack(library.selected.id, url)}
+          onMove={(index, direction) => library.moveTrack(library.selected.id, index, direction)}
+          onReorder={(from, target, after) => library.reorder(library.selected.id, from, target, after)} />
+        : <section className="listen-video-page"><div className="stage" ref={listenStageRef}>
+            <div className="empty-stage">{opening ? <LoaderCircle className="spin" size={32} /> : <AudioLines size={58} strokeWidth={1.2} />}</div>
+          </div>
+        </section>}
+    </main>
+
     <footer className="transport">
-      <div className="now-playing"><span className={`track-art ${playing ? 'is-playing' : ''}`}><Music2 size={20} /></span>
-        <strong title={title}>{displayTitle}</strong>
+      <div className="now-playing"><span className={`track-art ${playing ? 'is-playing' : ''}`}>{appMode === 'listen' && source.cover ? <img src={source.cover} alt="" referrerPolicy="no-referrer" /> : <Music2 size={20} />}</span>
+        <strong title={appMode === 'listen' ? listeningTitle : title}>{appMode === 'listen' ? listeningTitle : displayTitle}</strong>
+        {appMode === 'listen' && <IconButton icon={Heart} label="收藏当前视频" className="collect-current" disabled={!source.available || !library.ready} onClick={() => setLibraryDialog({ type: 'collect', track: {
+          url: canonicalVideoUrl(source.url || ''), title: listeningTitle, customTitle: matchedTrack?.customTitle, artist: matchedTrack?.customArtist ? matchedTrack.artist : source.artist || matchedTrack?.artist || '', customArtist: matchedTrack?.customArtist, duration: source.duration || 0, cover: source.cover || '',
+        }, selectedId: library.selected.id })} />}
       </div>
       <div className="playback-buttons">
-        <IconButton icon={Repeat1} label={repeat ? '关闭单曲循环' : '单曲循环'} active={repeat} aria-pressed={repeat} disabled={recordingActive} onClick={() => setRepeat(!repeat)} />
-        <IconButton icon={SkipBack} label="从头播放" disabled={!duration || recordingActive} onClick={() => void seek(0)} />
-        <button className="play-button" title={playing ? '暂停' : '播放'} aria-label={playing ? '暂停' : '播放'} disabled={busy || recordingActive || !source.available} onClick={() => void togglePlayback()}>
-          {busy ? <LoaderCircle size={21} className="spin" /> : playing ? <Pause size={21} fill="currentColor" /> : <Play size={21} fill="currentColor" />}
+        {appMode === 'listen' ? <>
+          <button className={`icon-button ${listening.playMode !== 'order' ? 'active' : ''}`} aria-label={`播放模式：${({ order: '顺序播放', loop: '列表循环', single: '单曲循环', shuffle: '随机播放' } as const)[listening.playMode]}`} title={`播放模式：${({ order: '顺序播放', loop: '列表循环', single: '单曲循环', shuffle: '随机播放' } as const)[listening.playMode]}`} onClick={() => {
+            const modes: PlayMode[] = ['order', 'loop', 'single', 'shuffle'];
+            const next = modes[(modes.indexOf(listening.playMode) + 1) % modes.length];
+            listening.setPlayMode(next);
+            if (source.available) void bridge?.control('loop', next === 'single').catch(fail);
+          }}>{listening.playMode === 'shuffle' ? <Shuffle size={16} /> : listening.playMode === 'loop' ? <Repeat size={16} /> : listening.playMode === 'single' ? <Repeat1 size={16} /> : <ListMusic size={16} />}</button>
+          <IconButton icon={SkipBack} label="上一首" disabled={!listening.queue || listening.loading} onClick={() => playQueueNext(-1)} />
+        </> : <>
+          <IconButton icon={Repeat1} label={repeat ? '关闭单曲循环' : '单曲循环'} active={repeat} aria-pressed={repeat} disabled={recordingActive} onClick={() => setRepeat(!repeat)} />
+          <IconButton icon={SkipBack} label="从头播放" disabled={!duration || recordingActive} onClick={() => void seek(0)} />
+        </>}
+        <button className="play-button" title={playing ? '暂停' : '播放'} aria-label={playing ? '暂停' : '播放'} disabled={busy || recordingActive || !source.available || (appMode === 'listen' && listening.loading)} onClick={() => void togglePlayback()}>
+          {busy || (appMode === 'listen' && listening.loading) ? <LoaderCircle size={21} className="spin" /> : playing ? <Pause size={21} fill="currentColor" /> : <Play size={21} fill="currentColor" />}
         </button>
-        <IconButton icon={RotateCcw} label="后退10秒" disabled={!duration || recordingActive} onClick={() => void seek(Math.max(0, time - 10))} />
+        {appMode === 'listen'
+          ? <IconButton icon={SkipForward} label="下一首" disabled={!listening.queue || listening.loading} onClick={() => playQueueNext(1)} />
+          : <IconButton icon={RotateCcw} label="后退10秒" disabled={!duration || recordingActive} onClick={() => void seek(Math.max(0, time - 10))} />}
       </div>
       <div className="progress-row"><time>{formatTime(time)}</time><input aria-label="播放进度" type="range" min="0" max={duration || 1} step="0.1" value={Math.min(time, duration || 1)} disabled={!duration || recordingActive}
         style={{ '--progress': `${duration ? time / duration * 100 : 0}%` } as React.CSSProperties}
@@ -350,14 +572,9 @@ export function App() {
     </footer>
 
     {notice && <div className="toast" role="status"><span>{notice}</span><IconButton icon={X} label="关闭提示" onClick={() => setNotice('')} /></div>}
-    {modal && <div className="modal-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) setModal(null); }}>
-      <section className="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
-        <div className="modal-heading"><h2 id="modal-title">关于声伴</h2><IconButton icon={X} label="关闭" onClick={() => setModal(null)} /></div>
-        <div className="about-content">
-          <dl><dt>版本</dt><dd>0.1.0 · Windows</dd><dt>播放</dt><dd>B站官方网站</dd><dt>音频</dt><dd>SoundTouch · 本机处理</dd></dl>
-          <p>不下载视频、不采集系统声音。搜索词发送至 B站，播放权限以平台为准。</p>
-        </div>
-      </section>
-    </div>}
+    {libraryDialog && <PlaylistDialog dialog={libraryDialog} playlists={library.library.playlists} onClose={closeLibraryDialog}
+      onCreate={library.create} onRename={library.rename} onRenameTrack={library.renameTrack} onRenameArtist={library.renameArtist} onDelete={library.remove} onAdd={library.add} onAddMany={library.addMany} />}
   </div>;
 }
+
+function MicModeIcon() { return <Mic2 size={15} strokeWidth={1.8} />; }

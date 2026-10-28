@@ -1,8 +1,8 @@
 {
-  "name": "shengban",
+  "name": "kilikili",
   "version": "0.1.0",
   "private": true,
-  "description": "A Windows karaoke companion for Bilibili.",
+  "description": "A Windows karaoke and video music player for Bilibili.",
   "type": "module",
   "main": "electron/main.cjs",
   "scripts": {
@@ -11,7 +11,8 @@
     "start": "node scripts/launch.mjs",
     "build": "tsc -b && vite build",
     "test": "node --test tests/*.test.mjs",
-    "package:win": "npm run build && electron-builder --win --dir"
+    "package:win": "npm run build && electron-builder --win --dir",
+    "package:win:latest": "npm run build && electron-builder --win --dir --config.directories.output=release/latest"
   },
   "dependencies": {
     "@soundtouchjs/audio-worklet": "2.1.1",
@@ -31,10 +32,10 @@
   },
   "build": {
     "appId": "local.shengban.karaoke",
-    "productName": "声伴",
+    "productName": "kilikili",
     "directories": { "output": "release" },
-    "files": ["dist/**/*", "electron/**/*", "shared/**/*", "package.json", "THIRD_PARTY_NOTICES.md", "README.md"],
-    "win": { "target": "dir", "signAndEditExecutable": false },
+    "files": ["dist/**/*", "electron/**/*", "shared/**/*", "assets/**/*", "package.json", "THIRD_PARTY_NOTICES.md", "README.md"],
+    "win": { "target": "dir", "icon": "assets/kilikili.ico", "signAndEditExecutable": true, "signExecutable": false },
     "asar": true
   }
 }

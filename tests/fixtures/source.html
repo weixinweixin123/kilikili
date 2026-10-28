@@ -8,13 +8,15 @@ main:fullscreen { box-sizing: border-box; width: 100%; height: 100%; padding: 40
 </style>
 <main>
 <h1>Capture test · 440 Hz sine</h1>
-<audio controls loop></audio>
+<audio controls></audio>
 <button id="fullscreen" onclick="document.querySelector('main').requestFullscreen()">Fullscreen</button>
 <button id="exit-fullscreen" onclick="document.exitFullscreen()">Exit fullscreen</button>
+<a id="browse" href="/test-browse.html">搜索其他歌曲</a>
+<a id="browse-new" target="_blank" href="/test-browse.html?new=1">新窗口搜索</a>
 </main>
 <script>
 const sampleRate = 48000;
-const seconds = 20;
+const seconds = Math.max(1, Math.min(20, Number(new URLSearchParams(location.search).get('seconds')) || 20));
 const data = new ArrayBuffer(44 + sampleRate * seconds * 2);
 const view = new DataView(data);
 const write = (offset, text) => Array.from(text).forEach((char, i) => view.setUint8(offset + i, char.charCodeAt(0)));
@@ -25,5 +27,9 @@ view.setUint16(32, 2, true); view.setUint16(34, 16, true); write(36, 'data');
 view.setUint32(40, data.byteLength - 44, true);
 for (let i = 0; i < sampleRate * seconds; i++) view.setInt16(44 + i * 2, Math.sin(i / sampleRate * Math.PI * 880) * 8000, true);
 document.querySelector('audio').src = URL.createObjectURL(new Blob([data], { type: 'audio/wav' }));
+// Simulate the platform restoring watched progress on each playlist navigation.
+if (new URLSearchParams(location.search).has('video')) {
+  document.querySelector('audio').addEventListener('loadedmetadata', event => { event.target.currentTime = 8; }, { once: true });
+}
 </script>
 </html>

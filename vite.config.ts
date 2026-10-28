@@ -8,6 +8,10 @@ export default defineConfig({
     name: 'local-audio-test-fixture',
     apply: 'serve',
     configureServer(server) {
+      server.middlewares.use('/test-browse.html', (_req, res) => {
+        res.setHeader('Content-Type', 'text/html; charset=utf-8');
+        res.end(readFileSync(new URL('./tests/fixtures/browse.html', import.meta.url), 'utf8'));
+      });
       server.middlewares.use('/test-source.html', (_req, res) => {
         res.setHeader('Content-Type', 'text/html; charset=utf-8');
         res.end(readFileSync(new URL('./tests/fixtures/source.html', import.meta.url), 'utf8'));
