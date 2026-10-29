@@ -7,20 +7,20 @@ import {
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { KaraokeAudio } from './audio';
-import { createSourceAudioRecorder } from './audio-export.mjs';
 import { SingingRecorder } from './recorder.mjs';
 import { RecordingPanel } from './RecordingPanel';
-import { PlaylistDialog, PlaylistSidebar, PlaylistView, type LibraryDialog } from './MusicLibrary';
+import { PlaylistDialog, PlaylistSidebar, PlaylistView, TrashView, type LibraryDialog } from './MusicLibrary';
+import { PlaylistCleanupDialog } from './PlaylistCleanupDialog';
 import { useMusicLibrary } from './useMusicLibrary';
 import { useListeningQueue, type PlayMode } from './useListeningQueue';
 import { PlaybackQueue } from './PlaybackQueue';
 import { ActionMenu } from './ActionMenu';
 import { applyTheme } from './theme';
 import { formatTime, isBilibiliUrl, songQuery } from '../shared/bilibili.mjs';
-import { canonicalVideoUrl, normalizeTrack, trackIdentity } from '../shared/library.mjs';
+import { canonicalVideoUrl, normalizeTrack, trackIdentity, videoCover, TRASH_PLAYLIST_ID } from '../shared/library.mjs';
 import type { Playlist, VideoTrack } from '../shared/library.mjs';
 import { normalizeWorkspace } from '../shared/listening.mjs';
-import type { BrowserState, Presentation, RecentTrack, SourceState, Theme, TaskbarAction, WorkspaceState } from './types';
+import type { AudioDownloadProgress, BrowserState, Presentation, RecentTrack, SourceState, Theme, TaskbarAction, WorkspaceState } from './types';
 
 type AppMode = 'karaoke' | 'listen';
 type ListenPage = 'playlist' | 'video';
@@ -70,8 +70,14 @@ export function App({ initialNotice = '' }: { initialNotice?: string }) {
   const [listenPage, setListenPage] = useState<ListenPage>('playlist');
   const [libraryDialog, setLibraryDialog] = useState<LibraryDialog | null>(null);
   const [queueOpen, setQueueOpen] = useState(false);
-  const [audioExport, setAudioExport] = useState<{ title: string; elapsed: number } | null>(null);
-  const exportAbort = useRef<AbortController | null>(null);
+  const [audioExport, setAudioExport] = useState<(AudioDownloadProgress & { title: string; canceling?: boolean }) | null>(null);
+  const exportId = useRef('');
+  useEffect(() => {
+    const off = bridge?.onAudioDownloadProgress(progress => {
+      setAudioExport(current => current?.id === progress.id ? { ...current, ...progress } : current);
+    });
+    return () => { off?.(); if (exportId.current) void bridge?.cancelAudioDownload(exportId.current); };
+  }, []);
   const [footerMenu, setFooterMenu] = useState<{ x: number; y: number } | null>(null);
   const [workspaceReady, setWorkspaceReady] = useState(false);
   const [workspaceLoaded, setWorkspaceLoaded] = useState(false);
@@ -90,6 +96,18 @@ export function App({ initialNotice = '' }: { initialNotice?: string }) {
   const closeFooterMenu = useCallback(() => setFooterMenu(null), []);
   const closeQueue = useCallback(() => setQueueOpen(false), []);
   const library = useMusicLibrary(source, inform);
+  const [sourceArtwork, setSourceArtwork] = useState<{ url: string; cover: string } | null>(null);
+  const sourceVideoUrl = canonicalVideoUrl(source.url);
+  const storedCover = library.library.playlists.flatMap(item => item.tracks).find(track => track.url === sourceVideoUrl && track.cover)?.cover;
+  const sourceCover = videoCover(source.cover) || storedCover || (sourceArtwork?.url === sourceVideoUrl ? sourceArtwork.cover : '') || '';
+  useEffect(() => {
+    if (!bridge || !source.available || !sourceVideoUrl || sourceCover) return;
+    let active = true;
+    void bridge.videoMetadata(sourceVideoUrl).then(metadata => {
+      if (active && metadata?.cover) setSourceArtwork({ url: sourceVideoUrl, cover: metadata.cover });
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [source.available, sourceVideoUrl, sourceCover]);
   useEffect(() => { void bridge?.setMode(appMode).catch(error => inform(error instanceof Error ? error.message : '模式切换失败')); }, [appMode, inform]);
   const fail = (error: unknown) => inform(error instanceof Error ? error.message.replace(/^Error invoking remote method '[^']+': Error: /, '') : '操作失败，请重试');
 
@@ -188,6 +206,9 @@ export function App({ initialNotice = '' }: { initialNotice?: string }) {
     inform,
   });
   useEffect(() => {
+    if (library.ready) listening.syncEdits(library.library);
+  }, [library.ready, library.library, listening.queue, listening.syncEdits]);
+  useEffect(() => {
     if (!library.ready && !library.loadError) return;
     let active = true;
     const load = bridge ? bridge.loadWorkspace() : Promise.resolve().then(() =>
@@ -196,7 +217,7 @@ export function App({ initialNotice = '' }: { initialNotice?: string }) {
       if (!active) return;
       setAppMode(state.mode);
       setListenPage(state.listenPage);
-      library.select(library.library.playlists.some(item => item.id === state.selectedPlaylistId) ? state.selectedPlaylistId : 'favorites');
+      library.select(state.selectedPlaylistId === TRASH_PLAYLIST_ID || library.library.playlists.some(item => item.id === state.selectedPlaylistId) ? state.selectedPlaylistId : 'favorites');
       listening.restore(state.queue);
       listening.setPlayMode(state.playMode);
       setWorkspaceReady(true);
@@ -218,7 +239,7 @@ export function App({ initialNotice = '' }: { initialNotice?: string }) {
   const selectBrowsedVideo = useRef<(url: string) => void>(() => {});
   selectBrowsedVideo.current = url => {
     const track = normalizeTrack({ url });
-    if (appMode !== 'listen' || !track || recordingActive || audioExport) return;
+    if (appMode !== 'listen' || !track || recordingActive) return;
     setSourceOpen(true);
     setListenPage('video');
     listening.play({ id: 'browser', name: 'B站视频', tracks: [track] });
@@ -244,7 +265,8 @@ export function App({ initialNotice = '' }: { initialNotice?: string }) {
   const listeningTitle = listeningTrack?.title || '未选择视频';
   const favorite = Boolean(listeningTrack && library.library.playlists.find(item => item.id === 'favorites')?.tracks.some(track => track.url === listeningTrack.url));
   const taskbarTitle = source.available ? (appMode === 'listen' ? listeningTitle : displayTitle) : '';
-  const taskbarLocked = busy || opening || recordingActive || Boolean(audioExport) || (appMode === 'listen' && listening.loading);
+  const taskbarCover = source.available ? appMode === 'listen' ? sourceCover || listeningTrack?.cover || '' : sourceCover : '';
+  const taskbarLocked = busy || opening || recordingActive || (appMode === 'listen' && listening.loading);
   const taskbarCanSkip = appMode === 'listen' && Boolean(listening.queue?.tracks.length);
   const taskbarAction = useRef<(action: TaskbarAction) => void>(() => {});
 
@@ -259,10 +281,10 @@ export function App({ initialNotice = '' }: { initialNotice?: string }) {
   useEffect(() => bridge?.onTaskbarAction(action => taskbarAction.current(action)), []);
   useEffect(() => {
     bridge?.updateTaskbar({
-      title: taskbarTitle, playing, available: source.available,
+      title: taskbarTitle, cover: taskbarCover, playing, available: source.available,
       canPrevious: taskbarCanSkip, canNext: taskbarCanSkip, locked: taskbarLocked,
     });
-  }, [taskbarTitle, playing, source.available, taskbarCanSkip, taskbarLocked]);
+  }, [taskbarTitle, taskbarCover, playing, source.available, taskbarCanSkip, taskbarLocked]);
   useEffect(() => () => {
     bridge?.updateTaskbar({ title: '', playing: false, available: false, canPrevious: false, canNext: false, locked: true });
   }, []);
@@ -278,7 +300,6 @@ export function App({ initialNotice = '' }: { initialNotice?: string }) {
     });
     const offReset = bridge?.onReset(() => {
       actionId.current++;
-      exportAbort.current?.abort();
       void recorder.stop();
       engine.stop();
       setProcessing(false);
@@ -389,7 +410,6 @@ export function App({ initialNotice = '' }: { initialNotice?: string }) {
 
   function switchMode(next: AppMode) {
     if (next === appMode) return;
-    if (audioExport) { inform('请先完成或取消音频导出'); return; }
     if (recordingActive) { inform('请先结束录音再切换页面'); return; }
     if (presentation !== 'page') void bridge?.presentation('page').catch(fail);
     if (next === 'listen') {
@@ -407,20 +427,18 @@ export function App({ initialNotice = '' }: { initialNotice?: string }) {
   }
 
   function playPlaylist(playlist: Playlist, index = 0) {
-    if (recordingActive || audioExport || !library.ready) return;
+    if (recordingActive || !library.ready) return;
     if (engine.processor) engine.stop();
     setProcessing(false);
     listening.play(playlist, index);
   }
 
   function playQueueNext(direction: 1 | -1) {
-    if (audioExport) return;
     if (direction < 0) listening.previous(); else listening.next();
   }
 
   async function togglePlayback() {
     if (busy || recordingActive) return;
-    if (audioExport) { inform('音频导出期间不能暂停歌曲'); return; }
     if (appMode === 'listen' && listening.queue && !listening.ownsSource) { listening.resume(); return; }
     if (!source.available) { inform('请先在 B站画面里选择一个伴奏视频'); return; }
     try { if (!await bridge!.control('toggle')) inform('播放未成功，请在 B站画面中点击播放'); }
@@ -470,7 +488,7 @@ export function App({ initialNotice = '' }: { initialNotice?: string }) {
   }
 
   async function seek(value: number) {
-    if (recordingActive || audioExport) return;
+    if (recordingActive) return;
     try { await bridge?.control('seek', value); } catch (error) { fail(error); }
   }
 
@@ -480,96 +498,33 @@ export function App({ initialNotice = '' }: { initialNotice?: string }) {
   function collectCurrent() {
     if (listeningTrack) setLibraryDialog({ type: 'collect', track: listeningTrack, selectedId: library.selected.id });
   }
-  function playNext(track: VideoTrack) { if (!audioExport) listening.addNext(track); }
+  function playNext(track: VideoTrack) { listening.addNext(track); }
   async function importLocalSongs() {
-    if (!bridge || !library.ready || audioExport) return;
+    if (!bridge || !library.ready) return;
     const playlistId = library.selected.id;
     try {
       const tracks = await bridge.importAudio();
       if (tracks.length) await library.addMany(playlistId, tracks);
     } catch (error) { fail(error); }
   }
-  async function exportCurrentSong() {
-    if (!bridge || !listeningTrack || listeningTrack.kind === 'local' || !source.available || audioExport) return;
-    const token = source.requestId || '';
-    const identity = trackIdentity(source.url);
-    if (!token || !identity || identity !== listeningTrack.url) { inform('当前 B 站歌曲尚未就绪'); return; }
-    const before = { time: source.time || 0, playing: !source.paused, loop: listening.playMode === 'single' };
-    const controller = new AbortController();
-    exportAbort.current = controller;
-    const previousPresentation = presentation;
-    let endedCompleted = false;
-    let recorder: Awaited<ReturnType<typeof createSourceAudioRecorder>> | undefined;
-    let endedOff = () => {};
-    let cancelWait = () => {};
-    listening.holdCompletion(true);
-    setAudioExport({ title: listeningTrack.title, elapsed: 0 });
+  async function exportSong(track: VideoTrack) {
+    if (!bridge) { inform('下载音频需要 Windows 桌面版'); return; }
+    if (track.kind === 'local' || exportId.current) return;
+    const id = crypto.randomUUID();
+    exportId.current = id;
+    setAudioExport({ id, title: track.title, phase: 'resolving', received: 0, total: 0 });
     try {
-      if (previousPresentation !== 'page') await bridge.presentation('page').catch(() => {});
-      await bridge.control('loop', false, token);
-      if (!await bridge.control('volume', 1, token)) throw new Error('无法调整 B 站歌曲音量');
-      await bridge.control('pause', undefined, token);
-      recorder = await createSourceAudioRecorder({ signal: controller.signal, armCapture: () => bridge.armCapture(),
-        disarmCapture: () => bridge.disarmCapture(), onProgress: (elapsed: number) => setAudioExport(current => current ? { ...current, elapsed } : current) });
-      const ended = new Promise<void>((resolve, reject) => {
-        const cleanup = () => {
-          window.clearTimeout(timeout);
-          controller.signal.removeEventListener('abort', abort);
-          endedOff();
-          endedOff = () => {};
-          cancelWait = () => {};
-        };
-        const timeout = window.setTimeout(() => {
-          cleanup();
-          reject(new Error('等待歌曲结束超时，导出已取消'));
-        }, 601_000);
-        const abort = () => {
-          cleanup();
-          reject(new DOMException('导出已取消', 'AbortError'));
-        };
-        cancelWait = cleanup;
-        controller.signal.addEventListener('abort', abort, { once: true });
-        endedOff = bridge.onEnded(state => {
-          if (state.requestId !== token || trackIdentity(state.url) !== identity) return;
-          cleanup();
-          endedCompleted = true;
-          recorder?.stop();
-          resolve();
-        });
-      });
-      await bridge.control('seek', 0, token);
-      if (!await bridge.control('play', undefined, token)) throw new Error('B站未能开始播放，请在视频画面中启动歌曲');
-      await Promise.race([ended, recorder.failed]);
-      const wav = await recorder.finish();
-      const saved = await bridge.saveAudioExport(new Uint8Array(await wav.arrayBuffer()), listeningTrack.title);
-      if (saved) inform(`音频已导出：${saved}`);
-      else inform('已取消保存音频');
-    } catch (error) {
-      if (error instanceof DOMException && error.name === 'AbortError') inform('音频导出已取消');
-      else fail(error);
-    } finally {
-      cancelWait();
-      endedOff();
-      await recorder?.cancel();
-      const sameTrack = listening.queue?.tracks[listening.queue.index]?.url === identity;
-      if (sameTrack && !endedCompleted) await bridge.control('seek', before.time, token).catch(() => {});
-      if (sameTrack) {
-        await bridge.control('volume', muted ? 0 : volume, token).catch(() => {});
-        await bridge.control('loop', before.loop, token).catch(() => {});
-        await bridge.control(endedCompleted || !before.playing ? 'pause' : 'play', undefined, token).catch(() => {});
-      }
-      if (previousPresentation !== 'page' && source.available) {
-        await bridge.presentation(previousPresentation, true).then(setPresentation).catch(() => {});
-      }
-      if (exportAbort.current === controller) {
-        exportAbort.current = null;
-      }
-      listening.holdCompletion(false);
-      setAudioExport(null);
+      const result = await bridge.downloadAudio({ id, url: track.url, title: track.title });
+      inform(result.canceled ? '音频导出已取消' : `音频已导出：${result.filePath}`);
+    } catch (error) { fail(error); }
+    finally {
+      if (exportId.current === id) { exportId.current = ''; setAudioExport(null); }
     }
   }
   function cancelAudioExport() {
-    exportAbort.current?.abort();
+    if (!exportId.current) return;
+    setAudioExport(current => current ? { ...current, canceling: true } : current);
+    void bridge?.cancelAudioDownload(exportId.current).catch(fail);
   }
   async function revealPlayback() {
     if (!source.available || listening.loading) return;
@@ -625,7 +580,10 @@ export function App({ initialNotice = '' }: { initialNotice?: string }) {
           <button className={listenPage === 'playlist' ? 'active' : ''} aria-pressed={listenPage === 'playlist'} onClick={() => setListenPage('playlist')}><ListMusic size={15} />歌单</button>
           <button className={listenPage === 'video' ? 'active' : ''} aria-pressed={listenPage === 'video'} onClick={() => setListenPage('video')}><Video size={15} />视频</button>
         </div>
-        <PlaylistSidebar playlists={library.library.playlists} selectedId={library.selected.id} ready={library.ready}
+        <PlaylistSidebar playlists={library.library.playlists} selectedId={library.selected.id} ready={library.ready} trashCount={library.library.trash.length}
+          onReorder={library.reorderLists}
+          onAddTracks={(id, tracks) => library.addMany(id, tracks).catch(fail)}
+          onTrashTracks={(id, urls) => { try { library.removeTracks(id, urls); } catch (error) { fail(error); } }}
           onSelect={id => { library.select(id); setListenPage('playlist'); }} onCreate={() => setLibraryDialog({ type: 'create' })} />
       </div>
     </aside>
@@ -636,16 +594,16 @@ export function App({ initialNotice = '' }: { initialNotice?: string }) {
           <img src={`${import.meta.env.BASE_URL}assets/kilikili-wordmark.svg`} alt="kilikili" />
         </div>
         <div className="mode-switch" role="group" aria-label="应用模式" data-mode={appMode}>
-          <button className={appMode === 'karaoke' ? 'active' : ''} disabled={!workspaceLoaded || Boolean(audioExport)} aria-pressed={appMode === 'karaoke'} onClick={() => switchMode('karaoke')}><MicModeIcon />K歌</button>
-          <button className={appMode === 'listen' ? 'active' : ''} disabled={!workspaceLoaded || Boolean(audioExport)} aria-pressed={appMode === 'listen'} onClick={() => switchMode('listen')}><Headphones size={15} />听歌</button>
+          <button className={appMode === 'karaoke' ? 'active' : ''} disabled={!workspaceLoaded} aria-pressed={appMode === 'karaoke'} onClick={() => switchMode('karaoke')}><MicModeIcon />K歌</button>
+          <button className={appMode === 'listen' ? 'active' : ''} disabled={!workspaceLoaded} aria-pressed={appMode === 'listen'} onClick={() => switchMode('listen')}><Headphones size={15} />听歌</button>
         </div>
       </div>
       <div className="source-tools">
-        <IconButton icon={ArrowLeft} label="B站返回上一页" disabled={!sourceOpen || recordingActive || Boolean(audioExport)} onClick={() => {
+        <IconButton icon={ArrowLeft} label="B站返回上一页" disabled={!sourceOpen || recordingActive} onClick={() => {
           if (appMode === 'listen') setListenPage('video');
           void bridge?.back().catch(fail);
         }} />
-        <IconButton icon={RefreshCcw} label="刷新B站页面" disabled={!sourceOpen || recordingActive || Boolean(audioExport)} onClick={() => {
+        <IconButton icon={RefreshCcw} label="刷新B站页面" disabled={!sourceOpen || recordingActive} onClick={() => {
           if (appMode === 'listen') setListenPage('video');
           void bridge?.reload().catch(fail);
         }} />
@@ -655,8 +613,8 @@ export function App({ initialNotice = '' }: { initialNotice?: string }) {
         if (appMode === 'listen') setListenPage('video');
         void openSource(query, appMode === 'karaoke');
       }}>
-        <input id="song-search" aria-label={appMode === 'listen' ? '搜索B站视频' : '搜索B站伴奏'} placeholder={appMode === 'listen' ? '搜索视频 / B站链接' : '搜索伴奏 / B站链接'} value={query} onChange={event => setQuery(event.target.value)} maxLength={500} disabled={Boolean(audioExport)} />
-        <button type="submit" className="search-submit" disabled={opening || recordingActive || Boolean(audioExport)} aria-label="搜索" title="搜索">
+        <input id="song-search" aria-label={appMode === 'listen' ? '搜索B站视频' : '搜索B站伴奏'} placeholder={appMode === 'listen' ? '搜索视频 / B站链接' : '搜索伴奏 / B站链接'} value={query} onChange={event => setQuery(event.target.value)} maxLength={500} />
+        <button type="submit" className="search-submit" disabled={opening || recordingActive} aria-label="搜索" title="搜索">
           {opening ? <LoaderCircle size={18} className="spin" /> : <Search size={18} />}
         </button>
       </form>
@@ -680,12 +638,16 @@ export function App({ initialNotice = '' }: { initialNotice?: string }) {
       </div>
     </main>
 
-    <main className="listen-workspace" aria-label="听歌区" inert={audioExport ? true : undefined}>
+    <main className="listen-workspace" aria-label="听歌区">
       {listenPage === 'playlist'
-        ? <PlaylistView playlist={library.selected} ready={library.ready} loadError={library.loadError} activeUrl={listeningTrack?.url || ''}
+        ? library.selected.id === TRASH_PLAYLIST_ID
+          ? <TrashView entries={library.library.trash} playlists={library.library.playlists} ready={library.ready} loadError={library.loadError}
+            onRestore={ids => { try { library.restore(ids); } catch (error) { fail(error); } }} />
+          : <PlaylistView playlist={library.selected} ready={library.ready} loadError={library.loadError} activeUrl={listeningTrack?.url || ''}
           playing={playing} onPlay={index => playPlaylist(library.selected, index)}
           onImport={() => void importLocalSongs()}
-          onDialog={setLibraryDialog} onRemove={url => library.removeTrack(library.selected.id, url)}
+          onExport={track => void exportSong(track)} exporting={Boolean(audioExport)}
+          onDialog={setLibraryDialog} onRemove={urls => { try { library.removeTracks(library.selected.id, urls); } catch (error) { fail(error); } }}
           onMove={(index, direction) => library.moveTrack(library.selected.id, index, direction)}
           onPlayNext={playNext}
           onReorder={(from, target, after) => library.reorder(library.selected.id, from, target, after)} />
@@ -694,16 +656,22 @@ export function App({ initialNotice = '' }: { initialNotice?: string }) {
           </div>
         </section>}
     </main>
-    {queueOpen && appMode === 'listen' && <PlaybackQueue queue={listening.queue} playing={playing} disabled={Boolean(audioExport)}
+    {queueOpen && appMode === 'listen' && <PlaybackQueue queue={listening.queue} playing={playing} disabled={false}
       onPlay={listening.playAt} onNext={index => { const track = listening.queue?.tracks[index]; if (track) playNext(track); }}
       onRemove={listening.remove} onReorder={listening.reorder} onClose={closeQueue} />}
 
     <footer className="transport">
       <div className="now-playing">
-        {appMode === 'listen' ? <button className={`track-art ${playing ? 'is-playing' : ''}`} aria-label="返回正在播放的视频" title="返回正在播放的视频"
-          disabled={!source.available || listening.loading} onClick={() => void revealPlayback()}>
+        {appMode === 'listen' ? <button className={`track-art ${playing ? 'is-playing' : ''}`}
+          aria-label={listenPage === 'video' ? '返回歌单' : '返回正在播放的视频'} title={listenPage === 'video' ? '返回歌单' : '返回正在播放的视频'}
+          disabled={listening.loading || displayBusy || (listenPage !== 'video' && !source.available)} onClick={() => {
+            if (listenPage === 'video') { setQueueOpen(false); setListenPage('playlist'); }
+            else void revealPlayback();
+          }}>
           {listeningTrack?.cover ? <img src={listeningTrack.cover} alt="" referrerPolicy="no-referrer" /> : <Music2 size={20} />}
-        </button> : <span className={`track-art ${playing ? 'is-playing' : ''}`}><Music2 size={20} /></span>}
+        </button> : <span className={`track-art ${playing ? 'is-playing' : ''}`}>
+          {sourceCover ? <img src={sourceCover} alt="当前视频封面" referrerPolicy="no-referrer" /> : <Music2 size={20} />}
+        </span>}
         <div className="now-playing-text"><strong title={appMode === 'listen' ? listeningTitle : title}>{appMode === 'listen' ? listeningTitle : displayTitle}</strong>
           {appMode === 'listen' && listeningTrack?.artist && <small title={listeningTrack.artist}>{listeningTrack.artist}</small>}</div>
         {appMode === 'listen' && <>
@@ -714,11 +682,6 @@ export function App({ initialNotice = '' }: { initialNotice?: string }) {
           }} />
         </>}
       </div>
-      {audioExport && <div className="audio-export-status" role="status">
-        <span>正在录制：{audioExport.title} · {formatTime(audioExport.elapsed)} / 10:00</span>
-        <progress max={600} value={Math.min(600, audioExport.elapsed)} />
-        <button className="icon-button" title="取消音频导出" aria-label="取消音频导出" onClick={cancelAudioExport}><X size={16} /></button>
-      </div>}
       <div className="playback-buttons">
         {appMode === 'listen' ? <>
           <button className={`icon-button ${listening.playMode !== 'order' ? 'active' : ''}`} aria-label={`播放模式：${({ order: '顺序播放', loop: '列表循环', single: '单曲循环', shuffle: '随机播放' } as const)[listening.playMode]}`} title={`播放模式：${({ order: '顺序播放', loop: '列表循环', single: '单曲循环', shuffle: '随机播放' } as const)[listening.playMode]}`} onClick={() => {
@@ -726,41 +689,53 @@ export function App({ initialNotice = '' }: { initialNotice?: string }) {
             const next = modes[(modes.indexOf(listening.playMode) + 1) % modes.length];
             listening.setPlayMode(next);
             if (source.available) void bridge?.control('loop', next === 'single').catch(fail);
-          }} disabled={Boolean(audioExport)}>{listening.playMode === 'shuffle' ? <Shuffle size={16} /> : listening.playMode === 'loop' ? <Repeat size={16} /> : listening.playMode === 'single' ? <Repeat1 size={16} /> : <ListMusic size={16} />}</button>
-          <IconButton icon={SkipBack} label="上一首" disabled={!listening.queue || listening.loading || Boolean(audioExport)} onClick={() => playQueueNext(-1)} />
+          }}>{listening.playMode === 'shuffle' ? <Shuffle size={16} /> : listening.playMode === 'loop' ? <Repeat size={16} /> : listening.playMode === 'single' ? <Repeat1 size={16} /> : <ListMusic size={16} />}</button>
+          <IconButton icon={SkipBack} label="上一首" disabled={!listening.queue || listening.loading} onClick={() => playQueueNext(-1)} />
         </> : <>
           <IconButton icon={Repeat1} label={repeat ? '关闭单曲循环' : '单曲循环'} active={repeat} aria-pressed={repeat} disabled={recordingActive} onClick={() => setRepeat(!repeat)} />
           <IconButton icon={SkipBack} label="从头播放" disabled={!duration || recordingActive} onClick={() => void seek(0)} />
         </>}
-        <button className="play-button" title={playing ? '暂停' : '播放'} aria-label={playing ? '暂停' : '播放'} disabled={busy || recordingActive || Boolean(audioExport) || (!source.available && !(appMode === 'listen' && listening.queue)) || (appMode === 'listen' && listening.loading)} onClick={() => void togglePlayback()}>
+        <button className="play-button" title={playing ? '暂停' : '播放'} aria-label={playing ? '暂停' : '播放'} disabled={busy || recordingActive || (!source.available && !(appMode === 'listen' && listening.queue)) || (appMode === 'listen' && listening.loading)} onClick={() => void togglePlayback()}>
           {busy || (appMode === 'listen' && listening.loading) ? <LoaderCircle size={21} className="spin" /> : playing ? <Pause size={21} fill="currentColor" /> : <Play size={21} fill="currentColor" />}
         </button>
         {appMode === 'listen'
-          ? <IconButton icon={SkipForward} label="下一首" disabled={!listening.queue || listening.loading || Boolean(audioExport)} onClick={() => playQueueNext(1)} />
+          ? <IconButton icon={SkipForward} label="下一首" disabled={!listening.queue || listening.loading} onClick={() => playQueueNext(1)} />
           : <IconButton icon={RotateCcw} label="后退10秒" disabled={!duration || recordingActive} onClick={() => void seek(Math.max(0, time - 10))} />}
       </div>
-      <div className="progress-row"><time>{formatTime(time)}</time><input aria-label="播放进度" type="range" min="0" max={duration || 1} step="0.1" value={Math.min(time, duration || 1)} disabled={!duration || recordingActive || Boolean(audioExport)}
+      <div className="progress-row"><time>{formatTime(time)}</time><input aria-label="播放进度" type="range" min="0" max={duration || 1} step="0.1" value={Math.min(time, duration || 1)} disabled={!duration || recordingActive}
         style={{ '--progress': `${duration ? time / duration * 100 : 0}%` } as React.CSSProperties}
         onChange={(e) => void seek(Number(e.target.value))} /><time>{formatTime(duration || (appMode === 'listen' ? listeningTrack?.duration : 0) || 0)}</time></div>
-      <div className="volume-controls"><IconButton icon={muted ? VolumeX : Volume2} label={muted ? '取消静音' : '静音'} disabled={!audioSettingsReady || Boolean(audioExport)} onClick={() => changeVolume(volume, !muted)} />
-        <input aria-label="音量" type="range" min="0" max="1" step="0.01" value={muted ? 0 : volume} disabled={!audioSettingsReady || Boolean(audioExport)} onChange={(e) => changeVolume(Number(e.target.value))} />
+      <div className="volume-controls"><IconButton icon={muted ? VolumeX : Volume2} label={muted ? '取消静音' : '静音'} disabled={!audioSettingsReady} onClick={() => changeVolume(volume, !muted)} />
+        <input aria-label="音量" type="range" min="0" max="1" step="0.01" value={muted ? 0 : volume} disabled={!audioSettingsReady} onChange={(e) => changeVolume(Number(e.target.value))} />
       </div>
       <div className="display-modes" role="group" aria-label="显示模式">
         {appMode === 'listen' && <IconButton icon={ListMusic} label="播放队列" active={queueOpen} aria-pressed={queueOpen} aria-expanded={queueOpen} onClick={() => setQueueOpen(!queueOpen)} />}
-        <IconButton icon={PanelTop} label="网页模式" active={presentation === 'page'} aria-pressed={presentation === 'page'} disabled={displayBusy || !sourceOpen || Boolean(audioExport)} onClick={() => void changePresentation('page')} />
-        <IconButton icon={RectangleHorizontal} label="视频铺满（保留操作区）" active={presentation === 'stage'} aria-pressed={presentation === 'stage'} disabled={displayBusy || !source.available || Boolean(audioExport)} onClick={() => void changePresentation('stage')} />
-        <IconButton icon={Maximize} label="屏幕全屏" active={presentation === 'screen'} aria-pressed={presentation === 'screen'} disabled={displayBusy || !source.available || Boolean(audioExport)} onClick={() => void changePresentation('screen')} />
+        <IconButton icon={PanelTop} label="网页模式" active={presentation === 'page'} aria-pressed={presentation === 'page'} disabled={displayBusy || !sourceOpen} onClick={() => void changePresentation('page')} />
+        <IconButton icon={RectangleHorizontal} label="视频铺满（保留操作区）" active={presentation === 'stage'} aria-pressed={presentation === 'stage'} disabled={displayBusy || !source.available} onClick={() => void changePresentation('stage')} />
+        <IconButton icon={Maximize} label="屏幕全屏" active={presentation === 'screen'} aria-pressed={presentation === 'screen'} disabled={displayBusy || !source.available} onClick={() => void changePresentation('screen')} />
       </div>
     </footer>
 
+    {audioExport && <div className="audio-export-status" role="status">
+      <Download size={16} />
+      <div className="audio-export-detail">
+        <strong title={audioExport.title}>{audioExport.title}</strong>
+        <span>{audioExport.canceling ? '正在取消' : audioExport.phase === 'resolving' ? '正在获取音轨' : audioExport.phase === 'choosing' ? '请选择保存位置' :
+          audioExport.phase === 'saving' ? '正在保存' : `正在下载 · ${audioExport.total > 0 ? `${Math.min(100, Math.floor(audioExport.received / audioExport.total * 100))}% · ` : ''}${(audioExport.received / 1048576).toFixed(1)} MB`}</span>
+        <progress aria-label="音频下载进度" max={audioExport.total || 1} value={audioExport.total ? audioExport.received : undefined} />
+      </div>
+      <button className="icon-button" title="取消音频导出" aria-label="取消音频导出" disabled={audioExport.canceling || audioExport.phase === 'saving'} onClick={cancelAudioExport}><X size={16} /></button>
+    </div>}
     {notice && <div className="toast" role="status"><span>{notice}</span><IconButton icon={X} label="关闭提示" onClick={() => setNotice('')} /></div>}
-    {libraryDialog && <PlaylistDialog dialog={libraryDialog} playlists={library.library.playlists} onClose={closeLibraryDialog}
-      onCreate={library.create} onRename={library.rename} onRenameTrack={library.renameTrack} onRenameArtist={library.renameArtist} onDelete={library.remove} onAdd={library.add} onAddMany={library.addMany} />}
+    {libraryDialog && (libraryDialog.type === 'cleanup'
+      ? <PlaylistCleanupDialog playlist={libraryDialog.playlist} onClose={closeLibraryDialog} onConfirm={library.removeTracks} />
+      : <PlaylistDialog dialog={libraryDialog} playlists={library.library.playlists} onClose={closeLibraryDialog}
+        onCreate={library.create} onRename={library.rename} onRenameTrack={library.renameTrack} onRenameArtist={library.renameArtist} onDelete={library.remove} onAdd={library.add} onAddMany={library.addMany} />)}
     {footerMenu && listeningTrack && <ActionMenu position={footerMenu} onClose={closeFooterMenu} actions={[
       { label: '加入其他歌单', icon: ListPlus, run: collectCurrent },
       ...(listeningTrack.kind !== 'local' ? [
-        { label: '导出歌曲音频', icon: Download, disabled: !source.available || Boolean(audioExport), run: () => void exportCurrentSong() },
-        { label: '返回正在播放的视频', icon: Video, disabled: !source.available || Boolean(audioExport), run: () => void revealPlayback() },
+        { label: '导出歌曲音频', icon: Download, disabled: Boolean(audioExport), run: () => void exportSong(listeningTrack) },
+        { label: '返回正在播放的视频', icon: Video, disabled: !source.available, run: () => void revealPlayback() },
       ] : []),
     ]} />}
   </div>;

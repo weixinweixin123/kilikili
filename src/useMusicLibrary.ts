@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { appendUniqueTracks, canonicalVideoUrl, emptyLibrary, MAX_PLAYLISTS, MAX_PLAYLIST_TRACKS, normalizeLibrary, normalizeTrack, refreshTrackMetadata, reorderTracks, resolvedVideoUrl } from '../shared/library.mjs';
+import { appendUniqueTracks, canonicalVideoUrl, editLibraryTrack, editTrackFields, emptyLibrary, inheritTrackEdits, libraryTrackEdits, MAX_PLAYLISTS, MAX_PLAYLIST_TRACKS, normalizeLibrary, normalizeTrack, refreshTrackMetadata, reorderPlaylists, reorderTracks, resolvedVideoUrl, restoreTrash, trashTracks, TRASH_PLAYLIST_ID } from '../shared/library.mjs';
 import type { MusicLibrary, VideoTrack } from '../shared/library.mjs';
 import type { SourceState } from './types';
 
@@ -14,6 +14,8 @@ export function useMusicLibrary(source: SourceState, inform: (message: string) =
   const [ready, setReady] = useState(!bridge);
   const [loadError, setLoadError] = useState('');
   const [selectedId, setSelectedId] = useState('favorites');
+  const currentLibrary = useRef(library);
+  currentLibrary.current = library;
   const storedLibrary = useRef<MusicLibrary | null>(null);
   const metadataAttempted = useRef(new Set<string>());
   const metadataTail = useRef(Promise.resolve());
@@ -85,11 +87,12 @@ export function useMusicLibrary(source: SourceState, inform: (message: string) =
         }
         return { ...playlist, tracks };
       });
-      return changed ? { version: 1, playlists } : previous;
+      return changed ? { ...previous, playlists } : previous;
     });
   }, [ready, source.available, source.url, source.title, source.artist, source.duration, source.cover, source.requestedUrl, source.resolvedUrl]);
 
-  const selected = library.playlists.find(playlist => playlist.id === selectedId) || library.playlists[0];
+  const selected = selectedId === TRASH_PLAYLIST_ID ? { id: TRASH_PLAYLIST_ID, name: '回收站', tracks: [] }
+    : library.playlists.find(playlist => playlist.id === selectedId) || library.playlists[0];
 
   const create = useCallback((name: string) => {
     if (!ready) throw new Error('歌单尚未读取完成');
@@ -97,47 +100,52 @@ export function useMusicLibrary(source: SourceState, inform: (message: string) =
     const value = name.trim().slice(0, 80);
     if (!value) throw new Error('请输入歌单名称');
     const id = crypto.randomUUID();
-    setLibrary(previous => ({ version: 1, playlists: [...previous.playlists, { id, name: value, tracks: [] }] }));
+    setLibrary(previous => ({ ...previous, playlists: [...previous.playlists, { id, name: value, tracks: [] }] }));
     setSelectedId(id);
   }, [ready, library.playlists.length]);
 
   function rename(id: string, name: string) {
     if (!name.trim()) throw new Error('请输入歌单名称');
-    setLibrary(previous => ({ version: 1, playlists: previous.playlists.map(playlist =>
+    setLibrary(previous => ({ ...previous, playlists: previous.playlists.map(playlist =>
       playlist.id === id && id !== 'favorites' ? { ...playlist, name: name.trim().slice(0, 80) } : playlist) }));
   }
-  function renameTrack(id: string, url: string, title: string) {
+  async function renameTrack(id: string, url: string, title: string) {
     if (!ready) throw new Error('歌单尚未读取完成');
     const value = title.trim().slice(0, 300);
     if (!value) throw new Error('请输入歌曲名称');
     if (!library.playlists.some(playlist => playlist.id === id && playlist.tracks.some(track => track.url === url))) throw new Error('歌曲不存在，请重新选择');
-    setLibrary(previous => ({ version: 1, playlists: previous.playlists.map(playlist =>
-      playlist.id === id ? { ...playlist, tracks: playlist.tracks.map(track =>
-        track.url === url ? { ...track, title: value, customTitle: true } : track) } : playlist) }));
+    const metadata = canonicalVideoUrl(url) ? await bridge?.videoMetadata(url).catch(() => null) : null;
+    setLibrary(previous => editLibraryTrack(previous, url, { title: value }, metadata?.aliases));
   }
   function remove(id: string) {
     if (id === 'favorites') return;
-    setLibrary(previous => ({ version: 1, playlists: previous.playlists.filter(playlist => playlist.id !== id) }));
+    if (!ready) throw new Error('歌单尚未读取完成');
+    const playlist = library.playlists.find(item => item.id === id);
+    if (!playlist) return;
+    const next = trashTracks(library, id, playlist.tracks.map(track => track.url));
+    setLibrary({ ...next, playlists: next.playlists.filter(playlist => playlist.id !== id) });
     if (selectedId === id) setSelectedId('favorites');
   }
-  function renameArtist(id: string, url: string, artist: string) {
+  async function renameArtist(id: string, url: string, artist: string) {
     if (!ready) throw new Error('歌单尚未读取完成');
     if (!library.playlists.some(playlist => playlist.id === id && playlist.tracks.some(track => track.url === url))) throw new Error('歌曲不存在，请重新选择');
-    setLibrary(previous => ({ ...previous, playlists: previous.playlists.map(playlist =>
-      playlist.id === id ? { ...playlist, tracks: playlist.tracks.map(track =>
-        track.url === url ? { ...track, artist: artist.trim().slice(0, 100), customArtist: true } : track) } : playlist) }));
+    const metadata = canonicalVideoUrl(url) ? await bridge?.videoMetadata(url).catch(() => null) : null;
+    setLibrary(previous => editLibraryTrack(previous, url, { artist }, metadata?.aliases));
   }
   async function addMany(id: string, values: VideoTrack[]) {
     if (!ready) throw new Error('歌单尚未读取完成');
     const playlist = library.playlists.find(item => item.id === id);
     if (!playlist) throw new Error('歌单不存在，请重新选择');
-    const result = appendUniqueTracks(playlist.tracks, values);
+    const edits = libraryTrackEdits(library);
+    const result = appendUniqueTracks(playlist.tracks, values.map(track =>
+      edits.has(track.url) ? editTrackFields(track, edits.get(track.url)!) : track));
     const next: MusicLibrary = { ...library, playlists: library.playlists.map(item =>
       item.id === id ? { ...item, tracks: result.tracks } : item) };
     if (bridge) {
+      // Publish first so later edits cannot be replaced by this save's older response.
+      setLibrary(next);
       const saved = await bridge.saveLibrary(next);
       storedLibrary.current = saved;
-      setLibrary(saved);
     } else {
       try { localStorage.setItem('shengban:library', JSON.stringify(next)); }
       catch { throw new Error('歌单保存失败，浏览器存储空间不足'); }
@@ -147,34 +155,50 @@ export function useMusicLibrary(source: SourceState, inform: (message: string) =
   }
   function add(id: string, value: Partial<VideoTrack>) {
     if (!ready) throw new Error('歌单尚未读取完成');
-    const track = normalizeTrack(value);
+    const normalized = normalizeTrack(value);
+    const track = normalized ? inheritTrackEdits(library, normalized) : null;
     if (!track) throw new Error('请输入 B站视频链接或 BV 号；短链接请先在 B站页面打开');
     const playlist = library.playlists.find(item => item.id === id);
     if (!playlist) throw new Error('歌单不存在，请重新选择');
     if (playlist.tracks.some(item => item.url === track.url)) throw new Error('这个视频已经在歌单中了');
     if (playlist.tracks.length >= MAX_PLAYLIST_TRACKS) throw new Error('这个歌单已满，请新建歌单');
-    setLibrary(previous => ({ version: 1, playlists: previous.playlists.map(item =>
+    setLibrary(previous => ({ ...previous, playlists: previous.playlists.map(item =>
       item.id === id ? { ...item, tracks: [...item.tracks, track] } : item) }));
     inform('已加入歌单');
   }
-  function removeTrack(id: string, url: string) {
-    setLibrary(previous => ({ version: 1, playlists: previous.playlists.map(item =>
-      item.id === id ? { ...item, tracks: item.tracks.filter(track => track.url !== url) } : item) }));
+  function removeTracks(id: string, urls: string[]) {
+    if (!ready) throw new Error('歌单尚未读取完成');
+    const latest = currentLibrary.current;
+    const next = trashTracks(latest, id, urls);
+    currentLibrary.current = next;
+    setLibrary(next);
+    inform(`已将 ${next.trash.length - latest.trash.length} 首歌曲移入回收站`);
+  }
+  function restore(ids: string[]) {
+    if (!ready) throw new Error('歌单尚未读取完成');
+    const next = restoreTrash(library, ids);
+    setLibrary(next);
+    inform(`已将 ${library.trash.length - next.trash.length} 首歌曲恢复到原歌单`);
   }
   function toggleFavorite(value: VideoTrack) {
     if (!ready) return;
-    const track = normalizeTrack(value);
+    const normalized = normalizeTrack(value);
+    const track = normalized ? inheritTrackEdits(library, normalized) : null;
     if (!track) return;
     const favorites = library.playlists.find(item => item.id === 'favorites')!;
     const exists = favorites.tracks.some(item => item.url === track.url);
     if (!exists && favorites.tracks.length >= MAX_PLAYLIST_TRACKS) { inform('我喜欢的已满，请加入其他歌单'); return; }
+    if (exists) {
+      try { removeTracks('favorites', [track.url]); } catch (error) { inform(error instanceof Error ? error.message : '移入回收站失败'); }
+      return;
+    }
     setLibrary(previous => ({ ...previous, playlists: previous.playlists.map(item => item.id === 'favorites'
       ? { ...item, tracks: item.tracks.some(current => current.url === track.url)
         ? item.tracks.filter(current => current.url !== track.url) : [...item.tracks, track] } : item) }));
-    inform(exists ? '已取消喜欢' : '已加入我喜欢的');
+    inform('已加入我喜欢的');
   }
   function moveTrack(id: string, index: number, direction: number) {
-    setLibrary(previous => ({ version: 1, playlists: previous.playlists.map(item => {
+    setLibrary(previous => ({ ...previous, playlists: previous.playlists.map(item => {
       const next = index + direction;
       if (item.id !== id || next < 0 || next >= item.tracks.length) return item;
       const tracks = [...item.tracks];
@@ -186,5 +210,9 @@ export function useMusicLibrary(source: SourceState, inform: (message: string) =
     setLibrary(previous => ({ ...previous, playlists: previous.playlists.map(item =>
       item.id === id ? { ...item, tracks: reorderTracks(item.tracks, from, target, after) } : item) }));
   }
-  return { library, ready, loadError, selected, select: setSelectedId, create, rename, renameTrack, renameArtist, remove, add, addMany, removeTrack, moveTrack, reorder, toggleFavorite };
+  function reorderLists(from: string, target: string, after: boolean) {
+    if (!ready) return;
+    setLibrary(previous => ({ ...previous, playlists: reorderPlaylists(previous.playlists, from, target, after) }));
+  }
+  return { library, ready, loadError, selected, select: setSelectedId, create, rename, renameTrack, renameArtist, remove, add, addMany, removeTracks, restore, moveTrack, reorder, reorderLists, toggleFavorite };
 }

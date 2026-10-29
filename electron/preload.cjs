@@ -33,6 +33,7 @@ contextBridge.exposeInMainWorld('shengban', {
   loadWorkspace: () => ipcRenderer.invoke('workspace:load'),
   saveWorkspace: (state) => ipcRenderer.invoke('workspace:save', state),
   videoMetadata: (url) => ipcRenderer.invoke('library:metadata', url),
+  checkVideo: (url) => ipcRenderer.invoke('library:check-video', url),
   onPresentation: (callback) => {
     const listener = (_event, mode) => callback(mode);
     ipcRenderer.on('source:presentation', listener);
@@ -44,7 +45,13 @@ contextBridge.exposeInMainWorld('shengban', {
   disarmMicrophone: () => ipcRenderer.invoke('microphone:disarm'),
   recordingGuard: (dirty) => ipcRenderer.send('recording:guard', dirty),
   saveRecording: (bytes, title) => ipcRenderer.invoke('recording:save', bytes, title),
-  saveAudioExport: (bytes, title) => ipcRenderer.invoke('audio-export:save', bytes, title),
+  downloadAudio: (input) => ipcRenderer.invoke('audio-download:start', input),
+  cancelAudioDownload: (id) => ipcRenderer.invoke('audio-download:cancel', id),
+  onAudioDownloadProgress: (callback) => {
+    const listener = (_event, state) => callback(state);
+    ipcRenderer.on('audio-download:progress', listener);
+    return () => ipcRenderer.removeListener('audio-download:progress', listener);
+  },
   minimizeWindow: () => ipcRenderer.invoke('window:minimize'),
   toggleMaximizeWindow: () => ipcRenderer.invoke('window:toggle-maximize'),
   closeWindow: () => ipcRenderer.invoke('window:close'),

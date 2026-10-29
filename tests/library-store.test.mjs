@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs/promises';
 import { createRequire } from 'node:module';
-import { emptyLibrary } from '../shared/library.mjs';
+import { emptyLibrary, trashTracks, restoreTrash } from '../shared/library.mjs';
 
 const { createLibraryStore } = createRequire(import.meta.url)('../electron/library-store.cjs');
 test('playlists persist across store recreation, updates and deletion', async () => {
@@ -117,5 +117,52 @@ test('an unreadable primary file is never replaced by a valid backup', async () 
     await fs.writeFile(`${file}.bak`, JSON.stringify(emptyLibrary()));
     await assert.rejects(createLibraryStore(file).load());
     assert.equal((await fs.stat(file)).isDirectory(), true);
+  } finally { await fs.rm(directory, { recursive: true, force: true }); }
+});
+
+test('trash survives disk recreation, unrelated edits and recovery from backup', async () => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'kilikili-trash-'));
+  try {
+    const file = path.join(directory, 'library.json');
+    const store = createLibraryStore(file);
+    const old = { version: 1, playlists: [{ id: 'favorites', name: '我喜欢的', tracks: [
+      { url: 'https://www.bilibili.com/video/av123/', title: 'Song', artist: 'Custom artist', customArtist: true },
+    ] }] };
+    await fs.writeFile(file, JSON.stringify(old));
+    const original = await store.load();
+    assert.deepEqual(original.trash, []);
+    const moved = trashTracks(original, 'favorites', [old.playlists[0].tracks[0].url]);
+    await store.save(moved);
+    const loaded = await createLibraryStore(file).load();
+    assert.deepEqual(loaded, moved);
+    await store.save({ ...loaded, playlists: [...loaded.playlists, { id: 'new', name: '新歌单', tracks: [] }] });
+    await fs.writeFile(file, '{broken');
+    const backup = await createLibraryStore(file).load();
+    assert.deepEqual(backup, moved);
+    const restored = restoreTrash(backup, backup.trash.map(entry => entry.id));
+    await store.save(restored);
+    assert.deepEqual(await createLibraryStore(file).load(), original);
+  } finally { await fs.rm(directory, { recursive: true, force: true }); }
+});
+
+test('malformed trash cannot silently disappear on disk load or save', async () => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'kilikili-trash-invalid-'));
+  try {
+    const file = path.join(directory, 'library.json');
+    const input = emptyLibrary();
+    input.playlists[0].tracks.push({ url: 'https://www.bilibili.com/video/av1/', title: 'Song' });
+    const valid = trashTracks(input, 'favorites', [input.playlists[0].tracks[0].url]);
+    const entry = valid.trash[0];
+    for (const trash of [null, {}, [null], [entry, entry], [{ ...entry, track: { url: 'bad' } }],
+      [{ ...entry, playlistId: 'bad/path' }], [{ ...entry, playlistName: '' }],
+      [{ ...entry, index: -1 }], [{ ...entry, nextUrl: 'https://evil.test/' }],
+      [{ ...entry, deletedAt: 'yesterday' }]]) {
+      const contents = JSON.stringify({ ...valid, trash });
+      await fs.writeFile(file, contents);
+      const store = createLibraryStore(file);
+      await assert.rejects(store.load(), { code: 'LIBRARY_INVALID' });
+      await assert.rejects(store.save(emptyLibrary()), { code: 'LIBRARY_INVALID' });
+      assert.equal(await fs.readFile(file, 'utf8'), contents);
+    }
   } finally { await fs.rm(directory, { recursive: true, force: true }); }
 });

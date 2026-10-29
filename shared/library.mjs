@@ -2,10 +2,13 @@ import { isBilibiliUrl } from './bilibili.mjs';
 
 export const MAX_PLAYLISTS = 100;
 export const MAX_PLAYLIST_TRACKS = 500;
+export const MAX_TRASH_TRACKS = 5000;
+export const TRASH_PLAYLIST_ID = 'recycle-bin';
 
-/** @typedef {{url: string, title: string, artist: string, duration: number, cover: string, kind?: 'local', localPath?: string, customTitle?: boolean, customArtist?: boolean}} VideoTrack */
+/** @typedef {{url: string, title: string, artist: string, duration: number, cover: string, kind?: 'local', localPath?: string, aliases?: string[], customTitle?: boolean, customArtist?: boolean}} VideoTrack */
 /** @typedef {{id: string, name: string, tracks: VideoTrack[]}} Playlist */
-/** @typedef {{version: 1, playlists: Playlist[]}} MusicLibrary */
+/** @typedef {{id: string, track: VideoTrack, playlistId: string, playlistName: string, index: number, deletedAt: number, previousUrl: string, nextUrl: string}} TrashEntry */
+/** @typedef {{version: 1, playlists: Playlist[], trash: TrashEntry[]}} MusicLibrary */
 
 export function canonicalVideoUrl(input) {
   if (typeof input !== 'string') return '';
@@ -48,6 +51,7 @@ export function videoCover(input) {
   if (typeof input !== 'string') return '';
   try {
     const url = new URL(input.startsWith('//') ? `https:${input}` : input);
+    if (url.protocol === 'http:') url.protocol = 'https:';
     return url.protocol === 'https:' && !url.username && !url.password && !url.port &&
       (url.hostname.endsWith('.hdslb.com') || url.hostname.endsWith('.biliimg.com')) ? url.href.slice(0, 2000) : '';
   } catch { return ''; }
@@ -60,11 +64,15 @@ export function normalizeTrack(value) {
   const local = url.startsWith('kilikili-local:');
   if (local && (value?.kind !== 'local' || typeof value.localPath !== 'string' || !value.localPath.trim() || value.localPath.length > 4096)) return null;
   const title = typeof value.title === 'string' ? value.title.trim().slice(0, 300) : '';
+  const page = input => new URL(input).searchParams.get('p') || '1';
+  const aliases = !local && Array.isArray(value.aliases) ? [...new Set(value.aliases.slice(0, 2)
+    .map(canonicalVideoUrl).filter(alias => alias && alias !== url && page(alias) === page(url)))] : [];
   return {
     url, title: title || new URL(url).pathname.split('/')[2],
     artist: typeof value.artist === 'string' ? value.artist.trim().slice(0, 100) : '',
     duration: Number.isFinite(value.duration) && value.duration > 0 ? Math.min(value.duration, 86400) : 0,
     cover: videoCover(value.cover),
+    ...(aliases.length ? { aliases } : {}),
     ...(local ? { kind: 'local', localPath: value.localPath.trim() } : {}),
     ...(value.customTitle === true ? { customTitle: true } : {}),
     ...(value.customArtist === true ? { customArtist: true } : {}),
@@ -73,6 +81,8 @@ export function normalizeTrack(value) {
 
 /** @param {VideoTrack} track @param {VideoTrack} metadata @returns {VideoTrack} */
 export function refreshTrackMetadata(track, metadata) {
+  const aliases = [...new Set([...(metadata.aliases || []), ...(track.aliases || []),
+    ...(track.url !== metadata.url ? [track.url] : [])])].filter(alias => alias !== metadata.url && canonicalVideoUrl(alias)).slice(0, 2);
   return {
     ...metadata,
     title: track.customTitle ? track.title : metadata.title,
@@ -81,6 +91,7 @@ export function refreshTrackMetadata(track, metadata) {
     ...(track.customArtist ? { customArtist: true } : {}),
     duration: metadata.duration || track.duration,
     cover: metadata.cover || track.cover,
+    ...(aliases.length ? { aliases } : {}),
   };
 }
 
@@ -91,6 +102,66 @@ export function reorderTracks(tracks, from, target, after = false) {
   const result = tracks.filter(track => track.url !== from);
   result.splice(result.findIndex(track => track.url === target) + Number(after), 0, moved);
   return result;
+}
+
+/** @param {Playlist[]} playlists @param {string} from @param {string} target @param {boolean} after */
+export function reorderPlaylists(playlists, from, target, after = false) {
+  const moved = playlists.find(playlist => playlist.id === from);
+  if (!moved || from === target || !playlists.some(playlist => playlist.id === target)) return playlists;
+  const result = playlists.filter(playlist => playlist.id !== from);
+  result.splice(result.findIndex(playlist => playlist.id === target) + Number(after), 0, moved);
+  return result;
+}
+
+/** @typedef {{title?: string, artist?: string}} TrackEdits */
+/** @param {VideoTrack} track @param {TrackEdits} edits @returns {VideoTrack} */
+export function editTrackFields(track, edits) {
+  return { ...track,
+    ...(edits.title !== undefined ? { title: edits.title.trim().slice(0, 300), customTitle: true } : {}),
+    ...(edits.artist !== undefined ? { artist: edits.artist.trim().slice(0, 100), customArtist: true } : {}),
+  };
+}
+
+/** @param {MusicLibrary} library @param {string} url @param {TrackEdits} edits @param {string[]} aliases @returns {MusicLibrary} */
+export function editLibraryTrack(library, url, edits, aliases = []) {
+  const identity = trackIdentity(url);
+  if (!identity) return library;
+  const identities = new Set([identity, ...aliases.map(trackIdentity).filter(Boolean)]);
+  for (const track of [...library.playlists.flatMap(playlist => playlist.tracks), ...library.trash.map(entry => entry.track)]) {
+    if (identities.has(track.url) || track.aliases?.some(alias => identities.has(alias))) {
+      for (const url of [track.url, ...track.aliases || []]) identities.add(url);
+    }
+  }
+  const edit = track => {
+    if (!identities.has(track.url) && !track.aliases?.some(alias => identities.has(alias))) return track;
+    const aliases = [...new Set([...identities, ...track.aliases || []])].filter(alias => alias !== track.url).slice(0, 2);
+    return editTrackFields({ ...track, ...(track.kind !== 'local' && aliases.length ? { aliases } : {}) }, edits);
+  };
+  return { ...library,
+    playlists: library.playlists.map(playlist => ({ ...playlist, tracks: playlist.tracks.map(edit) })),
+    trash: library.trash.map(entry => ({ ...entry, track: edit(entry.track) })),
+  };
+}
+
+/** @param {MusicLibrary} library @returns {Map<string, TrackEdits>} */
+export function libraryTrackEdits(library) {
+  const edits = new Map();
+  for (const track of [...library.playlists.flatMap(playlist => playlist.tracks), ...library.trash.map(entry => entry.track)]) {
+    const current = edits.get(track.url) || track.aliases?.map(alias => edits.get(alias)).find(Boolean) || {};
+    if (track.customTitle && current.title === undefined) current.title = track.title;
+    if (track.customArtist && current.artist === undefined) current.artist = track.artist;
+    if (current.title !== undefined || current.artist !== undefined) {
+      for (const url of [track.url, ...track.aliases || []]) edits.set(url, current);
+    }
+  }
+  return edits;
+}
+
+/** @param {MusicLibrary} library @param {VideoTrack} track @returns {VideoTrack} */
+export function inheritTrackEdits(library, track) {
+  const all = libraryTrackEdits(library);
+  const edits = all.get(track.url) || track.aliases?.map(alias => all.get(alias)).find(Boolean);
+  return edits ? editTrackFields(track, edits) : track;
 }
 
 /** @param {VideoTrack[]} tracks @param {Partial<VideoTrack>[]} values */
@@ -110,7 +181,23 @@ export function appendUniqueTracks(tracks, values) {
 
 /** @returns {MusicLibrary} */
 export function emptyLibrary() {
-  return { version: 1, playlists: [{ id: 'favorites', name: '我喜欢的', tracks: [] }] };
+  return { version: 1, playlists: [{ id: 'favorites', name: '我喜欢的', tracks: [] }], trash: [] };
+}
+
+/** @param {any} value @returns {TrashEntry | null} */
+export function normalizeTrashEntry(value) {
+  const validId = input => typeof input === 'string' && /^[a-zA-Z0-9_-]{1,80}$/.test(input);
+  const track = normalizeTrack(value?.track);
+  if (!track || !validId(value.id) || !validId(value.playlistId) || value.playlistId === TRASH_PLAYLIST_ID ||
+      typeof value.playlistName !== 'string' || !value.playlistName.trim() ||
+      !Number.isInteger(value.index) || value.index < 0 || value.index >= MAX_PLAYLIST_TRACKS ||
+      !Number.isSafeInteger(value.deletedAt) || value.deletedAt < 0 ||
+      ![value.previousUrl, value.nextUrl].every(url => url === '' || Boolean(canonicalTrackUrl(url)))) return null;
+  return {
+    id: value.id, track, playlistId: value.playlistId,
+    playlistName: value.playlistName.trim().slice(0, 80), index: value.index, deletedAt: value.deletedAt,
+    previousUrl: canonicalTrackUrl(value.previousUrl), nextUrl: canonicalTrackUrl(value.nextUrl),
+  };
 }
 
 /** @param {any} value @returns {MusicLibrary} */
@@ -119,7 +206,7 @@ export function normalizeLibrary(value) {
   const playlists = [];
   const ids = new Set();
   for (const item of value.playlists) {
-    if (!item || typeof item.id !== 'string' || !/^[a-zA-Z0-9_-]{1,80}$/.test(item.id) || ids.has(item.id)) continue;
+    if (!item || typeof item.id !== 'string' || !/^[a-zA-Z0-9_-]{1,80}$/.test(item.id) || item.id === TRASH_PLAYLIST_ID || ids.has(item.id)) continue;
     const name = typeof item.name === 'string' ? item.name.trim().slice(0, 80) : '';
     if (!name || !Array.isArray(item.tracks)) continue;
     const tracks = [], urls = new Set();
@@ -135,7 +222,80 @@ export function normalizeLibrary(value) {
     if (playlists.length >= MAX_PLAYLISTS) break;
   }
   if (!ids.has('favorites')) playlists.unshift(emptyLibrary().playlists[0]);
-  return { version: 1, playlists: playlists.slice(0, MAX_PLAYLISTS) };
+  const trash = [], entryIds = new Set();
+  for (const input of Array.isArray(value.trash) ? value.trash : []) {
+    const entry = normalizeTrashEntry(input);
+    if (!entry || entryIds.has(entry.id)) continue;
+    entryIds.add(entry.id);
+    trash.push(entry);
+    if (trash.length >= MAX_TRASH_TRACKS) break;
+  }
+  return { version: 1, playlists: playlists.slice(0, MAX_PLAYLISTS), trash };
+}
+
+/** @param {MusicLibrary} library @param {string} playlistId @param {string[]} urls
+ * @param {{now?: number, makeId?: () => string}} options @returns {MusicLibrary} */
+export function trashTracks(library, playlistId, urls, { now = Date.now(), makeId = () => crypto.randomUUID() } = {}) {
+  const playlist = library.playlists.find(item => item.id === playlistId);
+  if (!playlist) throw new Error('原歌单不存在，请重新选择');
+  const selected = new Set(urls);
+  const removed = playlist.tracks.filter(track => selected.has(track.url));
+  if (!removed.length) return library;
+  if (library.trash.length + removed.length > MAX_TRASH_TRACKS) throw new Error('回收站已满，请先恢复部分歌曲');
+  // Keep deleted neighbours in the chain when songs are removed in separate operations.
+  const liveUrls = new Set(playlist.tracks.map(track => track.url));
+  const pending = library.trash.filter(entry => entry.playlistId === playlistId && !liveUrls.has(entry.track.url));
+  const entries = playlist.tracks.flatMap((track, index) => selected.has(track.url) ? [{
+    id: makeId(), track, playlistId, playlistName: playlist.name, index, deletedAt: now,
+    previousUrl: pending.findLast(entry => entry.nextUrl === track.url)?.track.url || playlist.tracks[index - 1]?.url || '',
+    nextUrl: pending.findLast(entry => entry.previousUrl === track.url)?.track.url || playlist.tracks[index + 1]?.url || '',
+  }] : []);
+  return {
+    ...library, trash: [...library.trash, ...entries],
+    playlists: library.playlists.map(item => item.id === playlistId
+      ? { ...item, tracks: item.tracks.filter(track => !selected.has(track.url)) } : item),
+  };
+}
+
+/** @param {MusicLibrary} library @param {string[]} ids @returns {MusicLibrary} */
+export function restoreTrash(library, ids) {
+  const selected = new Set(ids);
+  const trash = library.trash.map(entry => ({ ...entry }));
+  const entries = trash.filter(entry => selected.has(entry.id));
+  if (!entries.length) return library;
+  const playlists = library.playlists.map(playlist => ({ ...playlist, tracks: [...playlist.tracks] }));
+  function findNeighbour(playlist, url, direction) {
+    const visited = new Set();
+    while (url && !visited.has(url)) {
+      const index = playlist.tracks.findIndex(track => track.url === url);
+      if (index >= 0) return index;
+      visited.add(url);
+      const pending = trash.findLast(entry => entry.playlistId === playlist.id && entry.track.url === url);
+      url = pending?.[direction] || '';
+    }
+    return -1;
+  }
+  // Follow deleted neighbours and retain links in pending entries for later individual restores.
+  for (const entry of [...entries].sort((a, b) => a.deletedAt - b.deletedAt || a.index - b.index)) {
+    let playlist = playlists.find(item => item.id === entry.playlistId);
+    if (!playlist) {
+      if (playlists.length >= MAX_PLAYLISTS) throw new Error('歌单数量已达上限，无法恢复原歌单');
+      playlist = { id: entry.playlistId, name: entry.playlistName, tracks: [] };
+      playlists.push(playlist);
+    }
+    if (playlist.tracks.some(track => track.url === entry.track.url)) continue;
+    if (playlist.tracks.length >= MAX_PLAYLIST_TRACKS) throw new Error(`“${playlist.name}”空间不足，歌曲仍保留在回收站`);
+    const next = findNeighbour(playlist, entry.nextUrl, 'nextUrl');
+    const previous = findNeighbour(playlist, entry.previousUrl, 'previousUrl');
+    const index = next >= 0 ? next : previous >= 0 ? previous + 1 : Math.min(entry.index, playlist.tracks.length);
+    playlist.tracks.splice(index, 0, entry.track);
+    for (const pending of trash) {
+      if (pending.playlistId !== entry.playlistId || pending.id === entry.id) continue;
+      if (pending.track.url === entry.previousUrl) pending.nextUrl = entry.track.url;
+      if (pending.track.url === entry.nextUrl) pending.previousUrl = entry.track.url;
+    }
+  }
+  return { ...library, playlists, trash: trash.filter(entry => !selected.has(entry.id)) };
 }
 
 /** @param {VideoTrack[]} tracks @param {number} index

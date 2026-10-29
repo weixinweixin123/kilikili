@@ -1,9 +1,20 @@
-const emptyState = { title: '', playing: false, available: false, canPrevious: false, canNext: false, locked: false };
+const emptyState = { title: '', cover: '', playing: false, available: false, canPrevious: false, canNext: false, locked: false };
+
+function safeCover(input) {
+  if (typeof input !== 'string' || input.length > 2000) return '';
+  try {
+    const url = new URL(input.startsWith('//') ? `https:${input}` : input);
+    if (url.protocol === 'http:') url.protocol = 'https:';
+    return url.protocol === 'https:' && !url.username && !url.password && !url.port &&
+      (url.hostname.endsWith('.hdslb.com') || url.hostname.endsWith('.biliimg.com')) ? url.href : '';
+  } catch { return ''; }
+}
 
 function normalizeTaskbarState(input) {
   const state = input && typeof input === 'object' ? input : {};
   return {
     title: typeof state.title === 'string' ? state.title.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 300) : '',
+    cover: safeCover(state.cover),
     playing: state.playing === true,
     available: state.available === true,
     canPrevious: state.canPrevious === true,
@@ -12,7 +23,7 @@ function normalizeTaskbarState(input) {
   };
 }
 
-function createTaskbarController(window, { icons, dispatch, platform = process.platform, onError = console.error, dark = false }) {
+function createTaskbarController(window, { icons, dispatch, preview, platform = process.platform, onError = console.error, dark = false }) {
   let state = { ...emptyState };
   let applied = '';
   let disposed = false;
@@ -33,6 +44,7 @@ function createTaskbarController(window, { icons, dispatch, platform = process.p
     window.setTitle(title);
     if (platform !== 'win32') { applied = key; return; }
     try {
+      preview?.update(state.available ? state.cover : '');
       window.setThumbnailToolTip(title);
       const button = (action, tooltip, icon) => ({
         icon: currentIcons()[icon], tooltip, click: actions[action],
@@ -63,10 +75,11 @@ function createTaskbarController(window, { icons, dispatch, platform = process.p
     reset() { state = { ...emptyState }; apply(); },
     dispose() {
       disposed = true;
+      preview?.dispose();
       window.removeListener('show', refresh);
       window.removeListener('ready-to-show', refresh);
     },
   };
 }
 
-module.exports = { createTaskbarController, normalizeTaskbarState };
+module.exports = { createTaskbarController, normalizeTaskbarState, safeCover };

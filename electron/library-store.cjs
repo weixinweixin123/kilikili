@@ -19,6 +19,7 @@ function createLibraryStore(filePath) {
     if (new Set(value.playlists.map(item => item?.id)).size !== value.playlists.length ||
         !value.playlists.every(item => item && Array.isArray(item.tracks) &&
           normalized.playlists.some(list => list.id === item.id && list.tracks.length === item.tracks.length))) throw invalid();
+    if ('trash' in value && (!Array.isArray(value.trash) || value.trash.length !== normalized.trash.length)) throw invalid();
     return normalized;
   }
 

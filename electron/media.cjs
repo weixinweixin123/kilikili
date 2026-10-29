@@ -23,7 +23,8 @@ exports.readMedia = `(() => {
   const metadata = navigator.mediaSession?.metadata;
   const video = globalThis.__INITIAL_STATE__?.videoData;
   const videoId = location.pathname?.split('/')[2];
-  const owner = video && videoId && (video.bvid === videoId || 'av' + video.aid === videoId) ? video.owner?.name : '';
+  const currentVideo = video && videoId && (video.bvid === videoId || 'av' + video.aid === videoId) ? video : null;
+  const owner = currentVideo?.owner?.name || '';
   return {
     title: metadata?.title || document.querySelector('h1')?.textContent?.trim() || document.title,
     artist: metadata?.artist || owner || document.querySelector('.up-info-container .up-name, .up-info--right .up-name')?.textContent?.trim() || '',
@@ -34,7 +35,7 @@ exports.readMedia = `(() => {
     muted: media.muted,
     rate: media.playbackRate,
     ended: media.ended,
-    cover: metadata?.artwork?.[0]?.src || document.querySelector('meta[property="og:image"]')?.getAttribute?.('content') || '',
+    cover: currentVideo?.pic || metadata?.artwork?.[0]?.src || document.querySelector('meta[property="og:image"]')?.getAttribute?.('content') || media.poster || '',
     url: location.href
   };
 })()`;

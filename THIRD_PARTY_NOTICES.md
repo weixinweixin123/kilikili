@@ -9,6 +9,8 @@ This project uses:
   subclasses SoundTouchProcessorBase to add output prebuffering and is bundled by Vite.
 - React and React DOM, MIT. Source: https://github.com/facebook/react
 - Lucide, ISC. Source: https://github.com/lucide-icons/lucide
+- Koffi, MIT. Source: https://github.com/Koromix/koffi
+  Used to call Windows DWM/GDI for video-cover taskbar thumbnails.
 - Electron, MIT and Chromium notices. Source: https://github.com/electron/electron
   Electron's bundled LICENSE and LICENSES.chromium.html must remain with the distributed executable.
 

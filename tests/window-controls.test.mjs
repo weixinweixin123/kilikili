@@ -57,8 +57,9 @@ test('workspace bridge exposes only workspace load and save commands', async () 
 test('video metadata and restart playback use narrow named bridge commands', async () => {
   const { bridge, calls } = fixture();
   await bridge.videoMetadata('BV1xx411c7mD');
+  await bridge.checkVideo('https://www.bilibili.com/video/av1/');
   await bridge.control('restart', undefined, 'queue-token');
-  assert.deepEqual(calls, [['library:metadata', 'BV1xx411c7mD'], ['source:control', 'restart', undefined, 'queue-token']]);
+  assert.deepEqual(calls, [['library:metadata', 'BV1xx411c7mD'], ['library:check-video', 'https://www.bilibili.com/video/av1/'], ['source:control', 'restart', undefined, 'queue-token']]);
 });
 
 test('window state listeners hide the IPC event and unsubscribe cleanly', () => {
@@ -108,4 +109,20 @@ test('taskbar bridge restricts actions and unsubscribes without exposing native 
   assert.equal(calls[0][0], 'taskbar:state');
   off();
   assert.equal(listeners.has('taskbar:action'), false);
+});
+
+test('audio download bridge exposes identities and strips private IPC events from progress', async () => {
+  const { bridge, calls, listeners } = fixture();
+  const input = { id: 'download-1', url: 'https://www.bilibili.com/video/av1/', title: 'Song' };
+  await bridge.downloadAudio(input);
+  await bridge.cancelAudioDownload(input.id);
+  assert.deepEqual(calls, [['audio-download:start', input], ['audio-download:cancel', input.id]]);
+  const events = [];
+  const off = bridge.onAudioDownloadProgress((...args) => events.push(args));
+  const state = { id: input.id, phase: 'downloading', received: 20, total: 100 };
+  listeners.get('audio-download:progress')({ private: true }, state);
+  assert.deepEqual(events, [[state]]);
+  off();
+  assert.equal(listeners.size, 0);
+  assert.equal(bridge.saveAudioExport, undefined);
 });

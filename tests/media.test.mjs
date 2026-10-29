@@ -26,6 +26,18 @@ test('reads the playing media and ignores unloaded/live elements', () => {
   assert.equal(runInNewContext(readMedia, context([])), null);
 });
 
+test('cover follows the current video data and rejects stale SPA metadata', () => {
+  const ctx = context([makeMedia({ poster: 'https://i0.hdslb.com/poster.jpg' })]);
+  ctx.location.pathname = '/video/BV1xx411c7mD/';
+  ctx.__INITIAL_STATE__ = { videoData: { bvid: 'BV1xx411c7mD', pic: 'https://i0.hdslb.com/current.jpg' } };
+  ctx.navigator.mediaSession = { metadata: { artwork: [{ src: 'https://i0.hdslb.com/session.jpg' }] } };
+  assert.equal(runInNewContext(readMedia, ctx).cover, 'https://i0.hdslb.com/current.jpg');
+  ctx.__INITIAL_STATE__.videoData.bvid = 'BV0xx411c7mD';
+  assert.equal(runInNewContext(readMedia, ctx).cover, 'https://i0.hdslb.com/session.jpg');
+  ctx.navigator = {};
+  assert.equal(runInNewContext(readMedia, ctx).cover, 'https://i0.hdslb.com/poster.jpg');
+});
+
 test('player controls clamp seeks and volume, support pause and loop', async () => {
   const media = makeMedia();
   const ctx = context([media]);

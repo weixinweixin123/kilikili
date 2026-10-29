@@ -17,6 +17,7 @@
   "dependencies": {
     "@soundtouchjs/audio-worklet": "2.1.1",
     "@soundtouchjs/worklet-base": "2.1.1",
+    "koffi": "^3.3.4",
     "lucide-react": "^0.468.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
@@ -33,9 +34,24 @@
   "build": {
     "appId": "local.shengban.karaoke",
     "productName": "kilikili",
-    "directories": { "output": "release" },
-    "files": ["dist/**/*", "electron/**/*", "shared/**/*", "assets/**/*", "package.json", "THIRD_PARTY_NOTICES.md", "README.md"],
-    "win": { "target": "dir", "icon": "assets/kilikili.ico", "signAndEditExecutable": true, "signExecutable": false },
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "electron/**/*",
+      "shared/**/*",
+      "assets/**/*",
+      "package.json",
+      "THIRD_PARTY_NOTICES.md",
+      "README.md"
+    ],
+    "win": {
+      "target": "dir",
+      "icon": "assets/kilikili.ico",
+      "signAndEditExecutable": true,
+      "signExecutable": false
+    },
     "asar": true
   }
 }

@@ -42,7 +42,8 @@ test('library normalizes metadata, covers, duplicate videos and fixed favorites'
   assert.equal(normalized.playlists[0].tracks.length, 2);
   assert.equal(normalized.playlists[0].tracks[0].artist, 'UP');
   assert.equal(normalized.playlists[0].tracks[0].cover, 'https://i0.hdslb.com/test.jpg');
-  for (const cover of ['https://hdslb.com.evil.test/a', 'http://i0.hdslb.com/a', 'https://user@i0.hdslb.com/a', 'javascript:foo']) assert.equal(videoCover(cover), '');
+  assert.equal(videoCover('http://i0.hdslb.com/a'), 'https://i0.hdslb.com/a');
+  for (const cover of ['https://hdslb.com.evil.test/a', 'https://user@i0.hdslb.com/a', 'javascript:foo']) assert.equal(videoCover(cover), '');
   assert.equal(normalizeTrack({ url, duration: Infinity }).duration, 0);
 });
 

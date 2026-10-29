@@ -36,11 +36,22 @@ export interface RecentTrack { title: string; url: string; }
 export interface SourceCompletion { requestId: string; url: string; }
 export interface BrowserState { active: boolean; loading?: boolean; url?: string; error?: string; }
 export interface AudioSettings { volume: number; muted: boolean; }
+export interface VideoAvailability {
+  status: 'valid' | 'invalid' | 'unknown';
+  reason: 'available' | 'not-found' | 'missing-part' | 'network' | 'restricted' | 'unverified' | 'rate-limited';
+}
+export interface AudioDownloadProgress {
+  id: string;
+  phase: 'resolving' | 'choosing' | 'downloading' | 'saving';
+  received: number;
+  total: number;
+}
 export type Presentation = 'page' | 'stage' | 'screen';
 export type Theme = 'light' | 'dark';
 export type TaskbarAction = 'previous' | 'toggle' | 'next';
 export interface TaskbarState {
   title: string;
+  cover?: string;
   playing: boolean;
   available: boolean;
   canPrevious: boolean;
@@ -73,6 +84,7 @@ export interface DesktopBridge {
   loadWorkspace(): Promise<WorkspaceState>;
   saveWorkspace(state: WorkspaceState): Promise<WorkspaceState>;
   videoMetadata(url: string): Promise<VideoTrack | null>;
+  checkVideo(url: string): Promise<VideoAvailability>;
   onPresentation(callback: (mode: Presentation) => void): () => void;
   armCapture(): Promise<boolean>;
   disarmCapture(): Promise<void>;
@@ -80,7 +92,9 @@ export interface DesktopBridge {
   disarmMicrophone(): Promise<void>;
   recordingGuard(dirty: boolean): void;
   saveRecording(bytes: Uint8Array, title: string): Promise<string | null>;
-  saveAudioExport(bytes: Uint8Array, title: string): Promise<string | null>;
+  downloadAudio(input: { id: string; url: string; title: string }): Promise<{ canceled: boolean; filePath?: string }>;
+  cancelAudioDownload(id: string): Promise<void>;
+  onAudioDownloadProgress(callback: (state: AudioDownloadProgress) => void): () => void;
   minimizeWindow(): Promise<void>;
   toggleMaximizeWindow(): Promise<void>;
   closeWindow(): Promise<void>;

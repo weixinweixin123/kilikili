@@ -13,8 +13,10 @@ const { createLibraryStore } = require('./library-store.cjs');
 const { getProfilePath } = require('./profile-path.cjs');
 const { exportRecording, allowMicrophone } = require('./recording.cjs');
 const { createTaskbarController } = require('./taskbar.cjs');
+const { createTaskbarPreview } = require('./taskbar-preview.cjs');
 const { getTaskbarTheme } = require('./windows-theme.cjs');
-const { createVideoMetadataService } = require('./video-metadata.cjs');
+const { createVideoMetadataService, createVideoAvailabilityService } = require('./video-metadata.cjs');
+const { createAudioDownloader } = require('./audio-download.cjs');
 const { createListeningBrowser } = require('./listening-browser.cjs');
 const { createWorkspaceStore, normalizeWindowState, fitWindowBounds } = require('./workspace-store.cjs');
 
@@ -227,6 +229,7 @@ async function createWindow() {
   const scheduleWindowSave = () => { clearTimeout(windowSaveTimer); windowSaveTimer = setTimeout(saveWindow, 250); };
   for (const event of ['resize', 'move', 'maximize', 'unmaximize']) mainWindow.on(event, scheduleWindowSave);
   taskbar = createTaskbarController(mainWindow, {
+    preview: createTaskbarPreview(mainWindow, { nativeImage }),
     icons: Object.fromEntries(['light', 'dark'].map(theme => [theme, Object.fromEntries(
       ['previous', 'play', 'pause', 'next'].map(name =>
         [name, nativeImage.createFromPath(path.join(__dirname, `../assets/taskbar/${theme}/${name}.png`))]),
@@ -603,8 +606,10 @@ async function createWindow() {
   });
   handle('workspace:load', () => workspaceStore.load());
   handle('workspace:save', (state) => workspaceStore.save(state));
-  videoMetadata = createVideoMetadataService(libraryTools);
+  videoMetadata = createVideoMetadataService({ ...libraryTools, fetch: (url, options) => ses.fetch(url, options) });
   handle('library:metadata', url => videoMetadata.get(url));
+  const videoAvailability = createVideoAvailabilityService({ ...libraryTools, fetch: (url, options) => ses.fetch(url, options) });
+  handle('library:check-video', url => videoAvailability.check(url));
   handle('source:control', async (action, value, requestId) => {
     if (!['toggle', 'play', 'restart', 'pause', 'seek', 'volume', 'loop'].includes(action)) return false;
     if (typeof requestId === 'string' && sourceRequestId !== requestId) return false;
@@ -640,15 +645,23 @@ async function createWindow() {
       });
     } finally { savingRecording = false; }
   });
-  handle('audio-export:save', async (bytes, title) => exportRecording({
-    bytes, title,
-    choosePath: defaultPath => dialog.showSaveDialog(mainWindow, {
-      title: '导出歌曲音频',
-      defaultPath: path.join(app.getPath('music'), defaultPath),
-      filters: [{ name: 'WAV 音频', extensions: ['wav'] }],
+  const audioDownloader = createAudioDownloader({
+    canonicalVideoUrl: libraryTools.canonicalVideoUrl,
+    fetch: (url, options) => ses.fetch(url, options),
+    onProgress: state => send('audio-download:progress', state),
+    choosePath: filename => dialog.showSaveDialog(mainWindow, {
+      title: '导出歌曲音频', defaultPath: path.join(app.getPath('music'), filename),
+      filters: [{ name: 'M4A 音频', extensions: ['m4a'] }],
+      properties: ['showOverwriteConfirmation'],
     }),
-    writeFile: fs.writeFile,
-  }));
+  });
+  handle('audio-download:start', input => audioDownloader.download(input));
+  handle('audio-download:cancel', id => {
+    if (typeof id === 'string' && /^[a-zA-Z0-9_-]{1,80}$/.test(id)) audioDownloader.cancel(id);
+  });
+  mainWindow.webContents.on('did-start-loading', () => audioDownloader.cancel());
+  mainWindow.webContents.on('render-process-gone', () => audioDownloader.cancel());
+  mainWindow.on('closed', () => audioDownloader.cancel());
 
   mainWindow.on('close', (event) => {
     if (closing) return;
@@ -668,6 +681,7 @@ async function createWindow() {
     void (async () => {
       try {
         const results = await Promise.allSettled([
+          audioDownloader.dispose(),
           recentStore.flush(), audioSettingsStore.flush(), appearanceStore.flush(), libraryStore.flush(), workspaceStore.flush(), windowStore.flush(), ses.cookies.flushStore(),
         ]);
         if (results.some(result => result.status === 'rejected')) console.error('Some application data could not be flushed.');

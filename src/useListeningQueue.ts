@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { canonicalVideoUrl, nextTrackIndex, resolvedVideoUrl, refreshTrackMetadata, trackIdentity } from '../shared/library.mjs';
-import type { Playlist, VideoTrack } from '../shared/library.mjs';
-import { enqueueNext, normalizeQueue, reorderQueue, replaceQueueTracks } from '../shared/listening.mjs';
+import type { MusicLibrary, Playlist, VideoTrack } from '../shared/library.mjs';
+import { enqueueNext, normalizeQueue, reorderQueue, replaceQueueTracks, syncQueueTrackEdits } from '../shared/listening.mjs';
 import type { ListeningQueue } from '../shared/listening.mjs';
 import type { SourceState } from './types';
 
@@ -223,7 +223,11 @@ export function useListeningQueue(options: Options) {
   const ownsSource = Boolean(queue && activeToken.current && options.source.available
     && options.source.requestId === activeToken.current
     && trackIdentity(options.source.url) === queue.tracks[queue.index]?.url);
-  return { queue, loading, playMode, setPlayMode, cancel, suspend, play, playAt, addNext, remove, ownsSource,
+  const syncEdits = useCallback((library: MusicLibrary) => {
+    const next = syncQueueTrackEdits(current.current, library);
+    if (next !== current.current) update(next);
+  }, [update]);
+  return { queue, loading, playMode, setPlayMode, cancel, suspend, play, playAt, addNext, remove, ownsSource, syncEdits,
     holdCompletion: (held: boolean) => { completionHeld.current = held; },
     restore: (value: Queue | null) => { suspend(); update(normalizeQueue(value)); },
     resume: () => { if (current.current) start(current.current); },

@@ -64,7 +64,7 @@ test('deduplicates timeline polling updates but refreshes after window show', ()
 
 test('normalizes untrusted payloads, is inert after destruction and skips Windows APIs elsewhere', () => {
   assert.deepEqual(normalizeTaskbarState(null), {
-    title: '', playing: false, available: false, canPrevious: false, canNext: false, locked: false,
+    title: '', cover: '', playing: false, available: false, canPrevious: false, canNext: false, locked: false,
   });
   const normalized = normalizeTaskbarState({ title: 'a\nb\u0000', available: 'true' });
   assert.equal(normalized.title, 'a b');

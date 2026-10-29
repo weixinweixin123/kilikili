@@ -1,4 +1,4 @@
-import { MAX_PLAYLIST_TRACKS, normalizeTrack, reorderTracks, trackIdentity } from './library.mjs';
+import { editTrackFields, libraryTrackEdits, MAX_PLAYLIST_TRACKS, normalizeTrack, reorderTracks, trackIdentity } from './library.mjs';
 
 /** @typedef {{playlistId: string, tracks: import('./library.mjs').VideoTrack[], index: number, past: number[], nextUrl?: string}} ListeningQueue */
 
@@ -47,6 +47,21 @@ export function replaceQueueTracks(queue, tracks) {
 /** @param {ListeningQueue} queue @param {string} from @param {string} target @param {boolean} after */
 export function reorderQueue(queue, from, target, after = false) {
   return replaceQueueTracks(queue, reorderTracks(queue.tracks, from, target, after));
+}
+
+/** @param {ListeningQueue | null} queue @param {import('./library.mjs').MusicLibrary} library */
+export function syncQueueTrackEdits(queue, library) {
+  if (!queue) return queue;
+  const edits = libraryTrackEdits(library);
+  let changed = false;
+  const tracks = queue.tracks.map(track => {
+    const fields = edits.get(track.url);
+    if (!fields || ((fields.title === undefined || track.title === fields.title && track.customTitle) &&
+        (fields.artist === undefined || track.artist === fields.artist && track.customArtist))) return track;
+    changed = true;
+    return editTrackFields(track, fields);
+  });
+  return changed ? { ...queue, tracks } : queue;
 }
 
 /** @param {ListeningQueue | null} queue @param {import('./library.mjs').VideoTrack} track */
