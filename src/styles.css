@@ -270,6 +270,33 @@ input[type="range"]:disabled { opacity: .45; cursor: default; }
 .playlist-list-heading h2 span { margin-left: 4px; color: var(--muted); font-size: 10px; font-weight: 400; }
 .playlist-filter { display: flex; width: min(205px, 42%); height: 30px; align-items: center; gap: 6px; padding: 0 8px; border: 1px solid var(--line); border-radius: 4px; color: var(--muted); }
 .playlist-filter input { width: 100%; min-width: 0; border: 0; outline: none; color: var(--text); font-size: 10px; background: transparent; }
+.app.inspiration-mode { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
+.app.inspiration-mode > .workspace-toolbar, .app.inspiration-mode > .listen-sidebar,
+.app.inspiration-mode > .listen-workspace, .app.inspiration-mode > .queue-panel,
+.app.inspiration-mode > .transport { display: none; }
+.inspiration-workspace { grid-column: 1; grid-row: 1; min-width: 0; overflow: hidden; background: #101014; outline: none; }
+.inspiration-reveal { position: absolute; top: 0; right: 0; z-index: 3; display: flex; gap: 4px; padding: 14px; opacity: 0; transition: opacity .2s; }
+.inspiration-reveal::before { content: ""; position: absolute; z-index: -1; inset: 8px; border-radius: 6px; background: color-mix(in srgb, var(--surface) 88%, transparent); backdrop-filter: blur(12px); }
+.inspiration-reveal:hover, .inspiration-reveal:has(:focus-visible) { opacity: 1; }
+.inspiration-stage { position: relative; width: 100%; height: 100%; overflow: hidden; animation: inspiration-enter .25s ease-out; }
+.inspiration-ambience { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+.inspiration-glow-lane { position: absolute; left: 0; width: 100%; }
+.inspiration-glow-belt { display: flex; width: max-content; filter: blur(22px) saturate(1.5); opacity: .8; }
+.inspiration-glow-tile { flex: 0 0 var(--cover-size); width: var(--cover-size); height: var(--cover-size); }
+.inspiration-glow-tile > img { width: 100%; height: 100%; object-fit: cover; }
+.inspiration-lanes { position: relative; z-index: 1; display: flex; flex-direction: column; height: 100%; gap: 16px; pointer-events: none; }
+.inspiration-lane { flex: 0 0 auto; height: var(--cover-size); min-width: 0; }
+.inspiration-belt { display: flex; width: max-content; will-change: transform; }
+.inspiration-group { display: flex; flex: 0 0 auto; gap: 16px; padding-right: 16px; }
+.inspiration-tile { position: relative; display: block; flex: 0 0 var(--cover-size); width: var(--cover-size); height: var(--cover-size); aspect-ratio: 1; padding: 0; overflow: hidden; border-radius: 2px; color: var(--text); background: var(--surface-inset); pointer-events: auto; }
+.inspiration-tile > img, .inspiration-fallback { display: block; width: 100%; height: 100%; object-fit: cover; }
+.inspiration-fallback { display: grid; place-items: center; color: var(--muted); }
+.inspiration-play { position: absolute; right: 10px; bottom: 10px; display: grid; place-items: center; width: 34px; height: 34px; border-radius: 50%; background: var(--pink); color: var(--on-accent); opacity: 0; transform: translateY(5px); transition: opacity .15s, transform .2s; }
+.inspiration-play > svg { width: 18px; }
+.inspiration-tile:hover .inspiration-play, .inspiration-tile:focus-visible .inspiration-play { opacity: 1; transform: translateY(0); }
+.inspiration-tile.current { outline: 2px solid var(--pink); outline-offset: -2px; }
+.inspiration-playing { position: absolute; left: 8px; bottom: 8px; width: 24px; height: 24px; padding: 5px; border-radius: 3px; background: var(--surface); }
+@keyframes inspiration-enter { from { opacity: 0; } to { opacity: 1; } }
 .track-table { width: 100%; table-layout: fixed; border-collapse: collapse; }
 .track-table th { height: 31px; border-bottom: 1px solid var(--line); color: var(--muted); text-align: left; font-size: 10px; font-weight: 400; }
 .track-table tr { border-bottom: 1px solid var(--surface-hover); }

@@ -3,7 +3,7 @@ import {
   ArrowLeft, AudioLines, Clock3, Download, Headphones, Heart, ListPlus, LoaderCircle, ListMusic, MoreHorizontal, Repeat, Shuffle,
   Copy, Maximize, Mic2, Minus, Music2, PanelTop, Pause, Play, Plus, Square,
   RectangleHorizontal, RefreshCcw, Repeat1, RotateCcw, Search, Video,
-  SkipBack, SkipForward, Volume2, VolumeX, X, Moon, Sun,
+  SkipBack, SkipForward, Sparkles, Volume2, VolumeX, X, Moon, Sun,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { KaraokeAudio } from './audio';
@@ -11,6 +11,7 @@ import { SingingRecorder } from './recorder.mjs';
 import { RecordingPanel } from './RecordingPanel';
 import { PlaylistDialog, PlaylistSidebar, PlaylistView, TrashView, type LibraryDialog } from './MusicLibrary';
 import { PlaylistCleanupDialog } from './PlaylistCleanupDialog';
+import { InspirationView } from './InspirationView';
 import { useMusicLibrary } from './useMusicLibrary';
 import { useListeningQueue, type PlayMode } from './useListeningQueue';
 import { PlaybackQueue } from './PlaybackQueue';
@@ -70,6 +71,8 @@ export function App({ initialNotice = '' }: { initialNotice?: string }) {
   const [listenPage, setListenPage] = useState<ListenPage>('playlist');
   const [libraryDialog, setLibraryDialog] = useState<LibraryDialog | null>(null);
   const [queueOpen, setQueueOpen] = useState(false);
+  const [inspiration, setInspiration] = useState(false);
+  const inspirationTrigger = useRef<HTMLButtonElement>(null);
   const [audioExport, setAudioExport] = useState<(AudioDownloadProgress & { title: string; canceling?: boolean }) | null>(null);
   const exportId = useRef('');
   useEffect(() => {
@@ -83,8 +86,8 @@ export function App({ initialNotice = '' }: { initialNotice?: string }) {
   const [workspaceLoaded, setWorkspaceLoaded] = useState(false);
   const stageRef = useRef<HTMLDivElement>(null);
   const listenStageRef = useRef<HTMLDivElement>(null);
-  const layoutState = useRef({ appMode, listenPage, sourceOpen, recordingOverlay, libraryDialog, footerMenu });
-  layoutState.current = { appMode, listenPage, sourceOpen, recordingOverlay, libraryDialog, footerMenu };
+  const layoutState = useRef({ appMode, listenPage, sourceOpen, recordingOverlay, libraryDialog, footerMenu, inspiration });
+  layoutState.current = { appMode, listenPage, sourceOpen, recordingOverlay, libraryDialog, footerMenu, inspiration };
   const preferVideo = useRef(true);
   const actionId = useRef(0);
   const duration = source.duration || 0;
@@ -96,6 +99,33 @@ export function App({ initialNotice = '' }: { initialNotice?: string }) {
   const closeFooterMenu = useCallback(() => setFooterMenu(null), []);
   const closeQueue = useCallback(() => setQueueOpen(false), []);
   const library = useMusicLibrary(source, inform);
+  const inspirationTracks = useMemo(() => library.selected.tracks.map((track, index) => ({ track, index })), [library.selected.tracks]);
+  const closeInspiration = useCallback(() => {
+    setInspiration(false);
+    requestAnimationFrame(() => inspirationTrigger.current?.focus({ preventScroll: true }));
+  }, []);
+  useEffect(() => {
+    setInspiration(false);
+  }, [appMode, library.selected.id]);
+  useEffect(() => {
+    if (listenPage !== 'playlist') setInspiration(false);
+  }, [listenPage]);
+  useEffect(() => {
+    if (!inspiration) return;
+    const frame = requestAnimationFrame(() => document.querySelector<HTMLElement>('.inspiration-workspace')?.focus({ preventScroll: true }));
+    return () => cancelAnimationFrame(frame);
+  }, [inspiration]);
+  useEffect(() => {
+    if (!inspiration) return;
+    const key = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !event.defaultPrevented && !libraryDialog && !footerMenu) {
+        event.preventDefault();
+        closeInspiration();
+      }
+    };
+    document.addEventListener('keydown', key);
+    return () => document.removeEventListener('keydown', key);
+  }, [inspiration, closeInspiration, libraryDialog, footerMenu]);
   const [sourceArtwork, setSourceArtwork] = useState<{ url: string; cover: string } | null>(null);
   const sourceVideoUrl = canonicalVideoUrl(source.url);
   const storedCover = library.library.playlists.flatMap(item => item.tracks).find(track => track.url === sourceVideoUrl && track.cover)?.cover;
@@ -352,11 +382,11 @@ export function App({ initialNotice = '' }: { initialNotice?: string }) {
   useEffect(() => {
     if (!bridge || !stageRef.current) return;
     const update = () => {
-      const { appMode, listenPage, sourceOpen, recordingOverlay, libraryDialog, footerMenu } = layoutState.current;
+      const { appMode, listenPage, sourceOpen, recordingOverlay, libraryDialog, footerMenu, inspiration } = layoutState.current;
       const stage = appMode === 'listen' ? listenPage === 'video' ? listenStageRef.current : null : stageRef.current;
       const rect = stage?.getBoundingClientRect() || new DOMRect();
       bridge.layout({ x: rect.x, y: rect.y, width: rect.width, height: rect.height },
-        sourceOpen && !recordingOverlay && !libraryDialog && !footerMenu && (appMode === 'karaoke' || listenPage === 'video'));
+        sourceOpen && !inspiration && !recordingOverlay && !libraryDialog && !footerMenu && (appMode === 'karaoke' || listenPage === 'video'));
     };
     const observer = new ResizeObserver(update);
     observer.observe(stageRef.current);
@@ -365,7 +395,7 @@ export function App({ initialNotice = '' }: { initialNotice?: string }) {
     update();
     const frame = requestAnimationFrame(update);
     return () => { cancelAnimationFrame(frame); observer.disconnect(); window.removeEventListener('resize', update); };
-  }, [sourceOpen, recordingOverlay, libraryDialog, footerMenu, queueOpen, source.loaded, opening, appMode, listenPage, browser.active]);
+  }, [sourceOpen, recordingOverlay, libraryDialog, footerMenu, queueOpen, source.loaded, opening, appMode, listenPage, browser.active, inspiration]);
 
   useEffect(() => {
     if (!bridge || browser.active || !preferVideo.current || !sourceOpen || !source.available ||
@@ -377,6 +407,7 @@ export function App({ initialNotice = '' }: { initialNotice?: string }) {
 
   async function changePresentation(next: Presentation) {
     if (displayBusy) return;
+    setInspiration(false);
     preferVideo.current = next !== 'page';
     setDisplayBusy(true);
     try {
@@ -533,7 +564,7 @@ export function App({ initialNotice = '' }: { initialNotice?: string }) {
   }
 
   const pitchLabel = pitch === 0 ? '原调' : `${pitch > 0 ? '+' : ''}${pitch}`;
-  return <div className={`app ${appMode === 'listen' ? 'listen-mode' : ''} ${queueOpen && appMode === 'listen' ? 'queue-open' : ''}`}>
+  return <div className={`app ${appMode === 'listen' ? 'listen-mode' : ''} ${queueOpen && appMode === 'listen' ? 'queue-open' : ''} ${inspiration ? 'inspiration-mode' : ''}`}>
     <aside className="sidebar" aria-label="操作区">
       <div className="sidebar-scroll">
         <section className="pitch-section" aria-label="升降调">
@@ -637,6 +668,10 @@ export function App({ initialNotice = '' }: { initialNotice?: string }) {
         </div>
       </div>
     </main>
+    {inspiration && <main className="inspiration-workspace" aria-label="灵感模式" tabIndex={-1}>
+      <InspirationView key={library.selected.id} tracks={inspirationTracks} activeUrl={listeningTrack?.url || ''} playing={playing}
+        disabled={!library.ready} onPlay={index => playPlaylist(library.selected, index)} onExit={closeInspiration} />
+    </main>}
 
     <main className="listen-workspace" aria-label="听歌区">
       {listenPage === 'playlist'
@@ -665,6 +700,7 @@ export function App({ initialNotice = '' }: { initialNotice?: string }) {
         {appMode === 'listen' ? <button className={`track-art ${playing ? 'is-playing' : ''}`}
           aria-label={listenPage === 'video' ? '返回歌单' : '返回正在播放的视频'} title={listenPage === 'video' ? '返回歌单' : '返回正在播放的视频'}
           disabled={listening.loading || displayBusy || (listenPage !== 'video' && !source.available)} onClick={() => {
+            setInspiration(false);
             if (listenPage === 'video') { setQueueOpen(false); setListenPage('playlist'); }
             else void revealPlayback();
           }}>
@@ -709,10 +745,20 @@ export function App({ initialNotice = '' }: { initialNotice?: string }) {
         <input aria-label="音量" type="range" min="0" max="1" step="0.01" value={muted ? 0 : volume} disabled={!audioSettingsReady} onChange={(e) => changeVolume(Number(e.target.value))} />
       </div>
       <div className="display-modes" role="group" aria-label="显示模式">
-        {appMode === 'listen' && <IconButton icon={ListMusic} label="播放队列" active={queueOpen} aria-pressed={queueOpen} aria-expanded={queueOpen} onClick={() => setQueueOpen(!queueOpen)} />}
+        {appMode === 'listen' && <>
+          <button ref={inspirationTrigger} className="icon-button" title="灵感模式" aria-label="灵感模式"
+            disabled={!library.ready || library.selected.id === TRASH_PLAYLIST_ID || !library.selected.tracks.length}
+            onClick={() => { setFooterMenu(null); setQueueOpen(false); setListenPage('playlist'); setInspiration(true); }}>
+              <Sparkles size={18} strokeWidth={1.7} />
+            </button>
+          <IconButton icon={ListMusic} label="播放队列" active={queueOpen} aria-pressed={queueOpen} aria-expanded={queueOpen}
+            onClick={() => { setInspiration(false); setQueueOpen(!queueOpen); }} />
+        </>}
+        {!inspiration && <>
         <IconButton icon={PanelTop} label="网页模式" active={presentation === 'page'} aria-pressed={presentation === 'page'} disabled={displayBusy || !sourceOpen} onClick={() => void changePresentation('page')} />
         <IconButton icon={RectangleHorizontal} label="视频铺满（保留操作区）" active={presentation === 'stage'} aria-pressed={presentation === 'stage'} disabled={displayBusy || !source.available} onClick={() => void changePresentation('stage')} />
         <IconButton icon={Maximize} label="屏幕全屏" active={presentation === 'screen'} aria-pressed={presentation === 'screen'} disabled={displayBusy || !source.available} onClick={() => void changePresentation('screen')} />
+        </>}
       </div>
     </footer>
 

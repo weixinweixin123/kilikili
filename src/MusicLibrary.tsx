@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowDown, ArrowUp, Check, CheckCheck, Download, Heart, ListMusic, ListPlus, MoreHorizontal, Music2, Pencil, Play, Plus, RotateCcw, Search, SkipForward, Trash2, Video, X, ListX } from 'lucide-react';
 import { ActionMenu } from './ActionMenu';
 import { formatTime } from '../shared/bilibili.mjs';
@@ -145,8 +145,8 @@ export function PlaylistView({ playlist, ready, loadError, activeUrl, playing, o
     setSelection(previous => [...previous].every(url => valid.has(url)) ? previous : new Set([...previous].filter(url => valid.has(url))));
   }, [playlist.tracks]);
   const cover = playlist.tracks.find(track => track.cover)?.cover;
-  const tracks = playlist.tracks.map((track, index) => ({ track, index })).filter(({ track }) =>
-    `${track.title} ${track.artist}`.toLocaleLowerCase().includes(filter.trim().toLocaleLowerCase()));
+  const tracks = useMemo(() => playlist.tracks.map((track, index) => ({ track, index })).filter(({ track }) =>
+    `${track.title} ${track.artist}`.toLocaleLowerCase().includes(filter.trim().toLocaleLowerCase())), [playlist.tracks, filter]);
   const total = playlist.tracks.reduce((sum, track) => sum + track.duration, 0);
   const selected = playlist.tracks.filter(track => selection.has(track.url));
   const tabStop = tracks.some(({ track }) => track.url === focusedUrl) ? focusedUrl : tracks[0]?.track.url;
