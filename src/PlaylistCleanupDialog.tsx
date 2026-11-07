@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Check, ListX, LoaderCircle, RefreshCcw, Trash2, X } from 'lucide-react';
 import type { Playlist, VideoTrack } from '../shared/library.mjs';
+import { isBilibiliTrack } from '../shared/library.mjs';
 import type { VideoAvailability } from './types';
 
 interface CheckResult extends VideoAvailability { track: VideoTrack; }
@@ -18,7 +19,7 @@ export function PlaylistCleanupDialog({ playlist, onClose, onConfirm }: {
   const [error, setError] = useState('');
   const [attempt, setAttempt] = useState(0);
   const panel = useRef<HTMLElement>(null);
-  const tracks = playlist.tracks.filter(track => track.kind !== 'local');
+  const tracks = playlist.tracks.filter(isBilibiliTrack);
   useEffect(() => {
     const before = document.activeElement as HTMLElement | null;
     panel.current?.querySelector<HTMLButtonElement>('button')?.focus();

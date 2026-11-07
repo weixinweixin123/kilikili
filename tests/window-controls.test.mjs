@@ -74,6 +74,25 @@ test('comments expose a read-only named request without arbitrary API access', a
   assert.deepEqual(calls, [['video:comments', input]]);
   assert.equal(bridge.fetch, undefined);
 });
+test('NetEase exposes only named account, search, collection and logical playback methods', async () => {
+  const { bridge, calls } = fixture();
+  const track = { url: 'kilikili-netease:1', kind: 'netease' };
+  await bridge.neteaseAccount();
+  await bridge.neteaseLoginStart();
+  await bridge.neteaseLoginCheck();
+  await bridge.neteaseLoginCancel();
+  await bridge.neteaseLogout();
+  await bridge.neteasePlaylists(2);
+  await bridge.neteaseSearch('test', 3);
+  await bridge.neteasePlaylist('99', 1, true);
+  await bridge.openNetease(track, 'request-id');
+  assert.deepEqual(calls, [['netease:account'], ['netease:login-start'], ['netease:login-check'],
+    ['netease:login-cancel'], ['netease:logout'], ['netease:playlists', 2], ['netease:search', 'test', 3],
+    ['netease:playlist', '99', 1, true], ['source:open-netease', track, 'request-id']]);
+  assert.equal(bridge.neteaseApi, undefined);
+  assert.equal(bridge.neteaseCookie, undefined);
+  assert.equal(bridge.neteaseStream, undefined);
+});
 
 test('window state listeners hide the IPC event and unsubscribe cleanly', () => {
   const { bridge, listeners } = fixture();

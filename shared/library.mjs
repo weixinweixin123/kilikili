@@ -1,11 +1,12 @@
 import { isBilibiliUrl } from './bilibili.mjs';
+import { neteaseCover, neteaseSongId } from './netease.mjs';
 
 export const MAX_PLAYLISTS = 100;
 export const MAX_PLAYLIST_TRACKS = 500;
 export const MAX_TRASH_TRACKS = 5000;
 export const TRASH_PLAYLIST_ID = 'recycle-bin';
 
-/** @typedef {{url: string, title: string, artist: string, duration: number, cover: string, kind?: 'local', localPath?: string, aliases?: string[], customTitle?: boolean, customArtist?: boolean}} VideoTrack */
+/** @typedef {{url: string, title: string, artist: string, duration: number, cover: string, kind?: 'local'|'netease', localPath?: string, aliases?: string[], customTitle?: boolean, customArtist?: boolean}} VideoTrack */
 /** @typedef {{id: string, name: string, tracks: VideoTrack[]}} Playlist */
 /** @typedef {{id: string, track: VideoTrack, playlistId: string, playlistName: string, index: number, deletedAt: number, previousUrl: string, nextUrl: string}} TrashEntry */
 /** @typedef {{version: 1, playlists: Playlist[], trash: TrashEntry[]}} MusicLibrary */
@@ -29,6 +30,8 @@ export function canonicalVideoUrl(input) {
 export function canonicalTrackUrl(input) {
   const video = canonicalVideoUrl(input);
   if (video) return video;
+  const netease = neteaseSongId(input);
+  if (netease) return `kilikili-netease:${netease}`;
   if (typeof input !== 'string') return '';
   const match = input.trim().match(/^kilikili-local:([a-zA-Z0-9_-]{1,80})$/);
   return match ? `kilikili-local:${match[1]}` : '';
@@ -37,6 +40,8 @@ export function canonicalTrackUrl(input) {
 export function trackIdentity(input) {
   return canonicalTrackUrl(typeof input === 'string' ? input : input?.url);
 }
+
+export const isBilibiliTrack = track => Boolean(canonicalVideoUrl(typeof track === 'string' ? track : track?.url));
 
 /** @param {{url?: string, requestedUrl?: string, resolvedUrl?: string}} source */
 export function resolvedVideoUrl(source, expected) {
@@ -62,18 +67,21 @@ export function normalizeTrack(value) {
   const url = canonicalTrackUrl(value?.url);
   if (!url) return null;
   const local = url.startsWith('kilikili-local:');
+  const netease = url.startsWith('kilikili-netease:');
   if (local && (value?.kind !== 'local' || typeof value.localPath !== 'string' || !value.localPath.trim() || value.localPath.length > 4096)) return null;
+  if (netease && value?.kind !== 'netease') return null;
   const title = typeof value.title === 'string' ? value.title.trim().slice(0, 300) : '';
   const page = input => new URL(input).searchParams.get('p') || '1';
-  const aliases = !local && Array.isArray(value.aliases) ? [...new Set(value.aliases.slice(0, 2)
+  const aliases = !local && !netease && Array.isArray(value.aliases) ? [...new Set(value.aliases.slice(0, 2)
     .map(canonicalVideoUrl).filter(alias => alias && alias !== url && page(alias) === page(url)))] : [];
   return {
-    url, title: title || new URL(url).pathname.split('/')[2],
+    url, title: title || (netease ? `网易云歌曲 ${neteaseSongId(url)}` : new URL(url).pathname.split('/')[2]),
     artist: typeof value.artist === 'string' ? value.artist.trim().slice(0, 100) : '',
     duration: Number.isFinite(value.duration) && value.duration > 0 ? Math.min(value.duration, 86400) : 0,
-    cover: videoCover(value.cover),
+    cover: netease ? neteaseCover(value.cover) : videoCover(value.cover),
     ...(aliases.length ? { aliases } : {}),
     ...(local ? { kind: 'local', localPath: value.localPath.trim() } : {}),
+    ...(netease ? { kind: 'netease' } : {}),
     ...(value.customTitle === true ? { customTitle: true } : {}),
     ...(value.customArtist === true ? { customArtist: true } : {}),
   };
@@ -94,6 +102,32 @@ export function findTrackInPlaylists(playlists, track, preferredPlaylistId = '')
     if (match) return { playlist, track: match };
   }
   return null;
+}
+
+/** @param {MusicLibrary} library @param {string} id @param {string} name @param {VideoTrack[]} values */
+export function importNeteaseCollection(library, id, name, values) {
+  if (!/^[1-9]\d{0,16}$/.test(id)) throw new Error('无效的网易云歌单 ID');
+  const tracks = values.map(normalizeTrack);
+  if (tracks.some(track => !track || track.kind !== 'netease')) throw new Error('网易云歌单包含无效歌曲');
+  const importedId = `netease-playlist-${id}`;
+  const existingTracks = library.playlists.filter(list => list.id === importedId ||
+    list.id.startsWith(`${importedId}-`) && /^\d+$/.test(list.id.slice(importedId.length + 1))).flatMap(list => list.tracks);
+  // Reimport adds/refreshes cloud entries without deleting local additions or older snapshots.
+  const unique = [...new Map([...existingTracks, ...tracks.map(track => inheritTrackEdits(library, track))]
+    .map(track => [track.url, track])).values()];
+  const count = Math.max(1, Math.ceil(unique.length / MAX_PLAYLIST_TRACKS));
+  const lists = Array.from({ length: count }, (_, index) => ({
+    id: `netease-playlist-${id}${index ? `-${index + 1}` : ''}`,
+    name: `${name.slice(0, 65)}${count > 1 ? ` (${index + 1}/${count})` : ''}`,
+    tracks: unique.slice(index * MAX_PLAYLIST_TRACKS, (index + 1) * MAX_PLAYLIST_TRACKS),
+  }));
+  const existing = new Set(library.playlists.map(list => list.id));
+  if (library.playlists.length + lists.filter(list => !existing.has(list.id)).length > MAX_PLAYLISTS) {
+    throw new Error('歌单数量已达上限，未导入，请先整理歌单');
+  }
+  const replacements = new Map(lists.map(list => [list.id, list]));
+  return { ...library, playlists: [...library.playlists.map(list => replacements.get(list.id) || list),
+    ...lists.filter(list => !existing.has(list.id))] };
 }
 
 /** @param {VideoTrack} track @param {VideoTrack} metadata @returns {VideoTrack} */

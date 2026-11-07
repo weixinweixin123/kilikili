@@ -40,7 +40,9 @@ function createWindowsThumbnailApi() {
 }
 
 async function loadCover(url, nativeImage, request, signal) {
-  const response = await request(url, { redirect: 'error', signal, headers: { Referer: 'https://www.bilibili.com/' } });
+  const response = await request(url, { redirect: 'error', signal, headers: {
+    Referer: new URL(url).hostname.endsWith('.music.126.net') ? 'https://music.163.com/' : 'https://www.bilibili.com/',
+  } });
   if (!response.ok || !/^image\//i.test(response.headers.get('content-type') || '')) throw new Error('Invalid cover response');
   const chunks = [];
   let size = 0;

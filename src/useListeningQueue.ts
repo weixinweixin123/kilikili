@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { canonicalVideoUrl, nextTrackIndex, resolvedVideoUrl, refreshTrackMetadata, trackIdentity } from '../shared/library.mjs';
+import { canonicalVideoUrl, isBilibiliTrack, nextTrackIndex, resolvedVideoUrl, refreshTrackMetadata, trackIdentity } from '../shared/library.mjs';
 import type { MusicLibrary, Playlist, VideoTrack } from '../shared/library.mjs';
 import { enqueueNext, normalizeQueue, reorderQueue, replaceQueueTracks, syncQueueTrackEdits, upcomingTrackIndex } from '../shared/listening.mjs';
 import type { ListeningQueue } from '../shared/listening.mjs';
@@ -82,6 +82,7 @@ export function useListeningQueue(options: Options) {
     armed.current = false;
     if (!bridge) { callbacks.current.inform('视频播放需要 Windows 桌面版'); return; }
     const token = crypto.randomUUID();
+    const video = isBilibiliTrack(next.tracks[next.index]);
     stoppedToken.current = '';
     activeToken.current = token;
     const task: Pending = {
@@ -89,8 +90,8 @@ export function useListeningQueue(options: Options) {
       timer: setTimeout(() => {
         if (pending.current !== task) return;
         clearPending();
-        callbacks.current.showVideo();
-        callbacks.current.inform('视频未能就绪，请检查 B站页面、登录状态或手动选择下一首');
+        if (video) callbacks.current.showVideo();
+        callbacks.current.inform(video ? '视频未能就绪，请检查 B站页面、登录状态或手动选择下一首' : '歌曲未能就绪，请检查网络或播放权限后重试');
       }, 30000),
     };
     pending.current = task;
@@ -98,14 +99,14 @@ export function useListeningQueue(options: Options) {
     void callbacks.current.open(next.tracks[next.index], token).then(opened => {
       if (!opened && pending.current === task) {
         clearPending();
-        callbacks.current.showVideo();
-        callbacks.current.inform('视频加载未完成，请重试或选择下一首');
+        if (video) callbacks.current.showVideo();
+        callbacks.current.inform('歌曲加载未完成，请重试或选择下一首');
       }
     }).catch(error => {
       if (pending.current !== task) return;
       clearPending();
-      callbacks.current.showVideo();
-      callbacks.current.inform(error instanceof Error ? error.message : '视频加载失败，请重试或选择下一首');
+      if (video) callbacks.current.showVideo();
+      callbacks.current.inform(error instanceof Error ? error.message.replace(/^Error invoking remote method '[^']+': Error: /, '') : '歌曲加载失败，请重试或选择下一首');
     });
   }, [clearPending]);
 
@@ -160,11 +161,12 @@ export function useListeningQueue(options: Options) {
     if (!options.active || !current.current || !bridge) return;
     const source = options.source;
     const task = pending.current;
+    const video = isBilibiliTrack(current.current.tracks[current.current.index]);
     if (task) {
       if (source.requestId !== task.token) return;
       if (source.error) {
         clearPending();
-        callbacks.current.showVideo();
+        if (video) callbacks.current.showVideo();
         return;
       }
       if (!source.available || (trackIdentity(source.url) !== task.expectedUrl &&
@@ -179,8 +181,8 @@ export function useListeningQueue(options: Options) {
           if (!played) {
             if (++task.attempts >= 3) {
               clearPending();
-              callbacks.current.showVideo();
-              callbacks.current.inform('B站未能自动播放，请在视频画面中点击播放');
+              if (video) callbacks.current.showVideo();
+              callbacks.current.inform(video ? 'B站未能自动播放，请在视频画面中点击播放' : '歌曲未能自动播放，请重试或选择下一首');
             }
             return;
           }
@@ -197,8 +199,8 @@ export function useListeningQueue(options: Options) {
         } catch {
           if (pending.current === task && ++task.attempts >= 3) {
             clearPending();
-            callbacks.current.showVideo();
-            callbacks.current.inform('播放控制失败，请在 B站页面点击播放后重试');
+            if (video) callbacks.current.showVideo();
+            callbacks.current.inform('播放控制失败，请重试或选择下一首');
           }
         } finally { task.inFlight = false; }
       })();

@@ -1,4 +1,4 @@
-const { app, BrowserWindow, WebContentsView, session, ipcMain, dialog, nativeTheme, nativeImage, screen, shell } = require('electron');
+const { app, BrowserWindow, WebContentsView, session, ipcMain, dialog, nativeTheme, nativeImage, screen, shell, safeStorage } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs/promises');
 const { createHash } = require('node:crypto');
@@ -27,6 +27,8 @@ const { createSongDownloads } = require('./song-downloads.cjs');
 const { createAudioCache } = require('./audio-cache.cjs');
 const { createListeningBrowser } = require('./listening-browser.cjs');
 const { createWorkspaceStore, normalizeWindowState, fitWindowBounds } = require('./workspace-store.cjs');
+const { createNeteaseService } = require('./netease.cjs');
+const { createNeteaseAuthStore } = require('./netease-auth-store.cjs');
 
 let mainWindow, sourceView, mediaFrame, timer;
 let taskbar, taskbarPopup;
@@ -47,6 +49,7 @@ let sourceEndedRequest = '';
 let sourceGestureUntil = 0;
 let localSourceIdentity = '';
 let cachedSource = null;
+let remoteSource = null;
 let restoringVideoToken = '';
 const smoke = process.argv.includes('--smoke-test');
 const devUrl = process.env.VITE_DEV_SERVER_URL;
@@ -78,6 +81,7 @@ const appearanceStore = createAppearanceStore(path.join(appDataPath, 'appearance
 const uiSettingsStore = createUiSettingsStore(path.join(appDataPath, 'ui-settings.json'));
 const libraryStore = createLibraryStore(path.join(appDataPath, 'library.json'));
 const windowStore = createWorkspaceStore(path.join(appDataPath, 'window-state.json'), normalizeWindowState);
+const netease = createNeteaseService({ auth: createNeteaseAuthStore(path.join(appDataPath, 'netease-auth.json'), safeStorage) });
 const instanceLock = app.requestSingleInstanceLock();
 if (!instanceLock) app.quit();
 app.on('second-instance', () => {
@@ -106,6 +110,7 @@ function send(channel, payload) {
 }
 
 function allowedSource(url) {
+  if (remoteSource && playbackIdentity(url) === remoteSource.url) return true;
   if (playbackIdentity(url) === localSourceIdentity && localSourceIdentity) return true;
   if (cachedSource && playbackIdentity(url) === cachedSource.url) return true;
   if (tools.isBilibiliUrl(url)) return true;
@@ -128,6 +133,9 @@ function playbackIdentity(url) {
   try {
     const page = new URL(url);
     const localPage = new URL(pathToFileURL(path.join(__dirname, 'local-audio.html')).href);
+    const remotePage = new URL(pathToFileURL(path.join(__dirname, 'remote-audio.html')).href);
+    if (remoteSource && page.origin === remotePage.origin && page.pathname === remotePage.pathname &&
+        page.searchParams.get('id') === remoteSource.id) return remoteSource.url;
     if (cachedSource && page.origin === localPage.origin && page.pathname === localPage.pathname &&
         page.searchParams.get('id') === cachedSource.id) return cachedSource.url;
     if (localSourceIdentity && page.pathname === localPage.pathname &&
@@ -163,8 +171,9 @@ async function readSource() {
   try {
     const pageUrl = sourceView.webContents.getURL();
     const fixture = smoke && devUrl && new URL(pageUrl).pathname === '/test-source.html';
-    const localPage = (localSourceIdentity || cachedSource) && pageUrl.startsWith(pathToFileURL(path.join(__dirname, 'local-audio.html')).href);
-    if (!new URL(pageUrl).pathname.startsWith('/video/') && !fixture && !localPage) {
+    const localPage = (localSourceIdentity || cachedSource) && playbackIdentity(pageUrl) === (cachedSource?.url || localSourceIdentity);
+    const remotePage = remoteSource && playbackIdentity(pageUrl) === remoteSource.url;
+    if (!new URL(pageUrl).pathname.startsWith('/video/') && !fixture && !localPage && !remotePage) {
       mediaFrame = undefined;
       send('source:state', { loaded: true, available: false, pageTitle: sourceView.webContents.getTitle(), url: pageUrl, requestId, navigation: revision });
       return;
@@ -184,7 +193,7 @@ async function readSource() {
     }
     if (revision !== sourceRevision || requestId !== sourceRequestId || pageUrl !== sourceView.webContents.getURL()) return;
     mediaFrame = found?.frame;
-    const publicUrl = localPage ? cachedSource?.url || localSourceIdentity : fixture ? libraryTools.canonicalVideoUrl(new URL(pageUrl).searchParams.get('video')) : pageUrl;
+    const publicUrl = remotePage ? remoteSource.url : localPage ? cachedSource?.url || localSourceIdentity : fixture ? libraryTools.canonicalVideoUrl(new URL(pageUrl).searchParams.get('video')) : pageUrl;
     send('source:state', {
       loaded: true,
       available: Boolean(found),
@@ -192,6 +201,7 @@ async function readSource() {
       ...(found?.state || {}),
       ...(cachedSource && localPage ? { title: cachedSource.title, artist: cachedSource.artist, cover: cachedSource.cover,
         cached: !cachedSource.downloaded, downloaded: cachedSource.downloaded } : {}),
+      ...(remotePage ? { title: remoteSource.title, artist: remoteSource.artist, cover: remoteSource.cover } : {}),
       ...(appMode === 'listen' && requestId && sourceEndedRequest === requestId ? { ended: true, paused: true } : {}),
       url: publicUrl || pageUrl,
       requestId, navigation: revision,
@@ -337,7 +347,7 @@ async function createWindow() {
     onSelect: url => send('source:selected', url),
     onState: state => send('browser:state', state),
     onActivate: () => {
-      if (!pauseOnLeaveVideo || appMode !== 'listen' || localSourceIdentity ||
+      if (!pauseOnLeaveVideo || appMode !== 'listen' || localSourceIdentity || remoteSource ||
           !sourceView || sourceView.webContents.isDestroyed() || !playbackIdentity(sourceView.webContents.getURL())) return;
       const revision = sourceRevision;
       // Dispatch before navigation can replace the source; never pause a later song after an await.
@@ -574,6 +584,7 @@ async function createWindow() {
   const openOnline = async (query, accompaniment, requestId) => {
     localSourceIdentity = '';
     cachedSource = null;
+    remoteSource = null;
     const canonical = libraryTools.canonicalVideoUrl(query);
     let url = tools.sourceUrl(query, accompaniment);
     if (smoke && devUrl && (query === '__test__' || canonical)) {
@@ -602,7 +613,7 @@ async function createWindow() {
   handle('source:open', openOnline);
   handle('source:open-listening', async (input, requestId, showVideo) => {
     const track = libraryTools.normalizeTrack(input);
-    if (appMode !== 'listen' || !track || track.kind === 'local') throw new Error('请选择有效的 B站歌曲');
+    if (appMode !== 'listen' || !track || !libraryTools.isBilibiliTrack(track)) throw new Error('请选择有效的 B站歌曲');
     const openingSequence = ++sourceOpenSequence;
     const downloadedFile = !showVideo ? await audioDownloader.find(track.url).catch(() => null) : null;
     const cachedFile = downloadedFile || (cacheEnabled && !showVideo ? await audioCache.acquire(track.url).catch(() => null) : null);
@@ -617,6 +628,7 @@ async function createWindow() {
     sourceEndedRequest = '';
     sourceGestureUntil = 0;
     localSourceIdentity = '';
+    remoteSource = null;
     cachedSource = { ...track, id, downloaded: Boolean(downloadedFile) };
     sourceRevision++;
     mediaFrame = undefined;
@@ -711,6 +723,67 @@ async function createWindow() {
     return videoHandoff;
   };
   handle('source:ensure-video', ensureOnlineVideo);
+  handle('netease:account', () => netease.account());
+  handle('netease:login-start', () => netease.startLogin());
+  handle('netease:login-check', () => netease.checkLogin());
+  handle('netease:login-cancel', () => netease.cancelLogin());
+  handle('netease:logout', () => netease.logout());
+  handle('netease:playlists', page => netease.playlists(page));
+  handle('netease:search', (query, page) => netease.search(query, page));
+  handle('netease:playlist', (input, page, all) => netease.playlist(input, page, all === true));
+  handle('source:open-netease', async (input, requestId) => {
+    const track = libraryTools.normalizeTrack(input);
+    if (appMode !== 'listen' || track?.kind !== 'netease') throw new Error('请选择有效的网易云歌曲');
+    const openingSequence = ++sourceOpenSequence;
+    // Stop the previous track immediately; a slow URL lookup must not overlap playback.
+    const previous = sourceView?.webContents;
+    if (previous && !previous.isDestroyed()) {
+      await Promise.all(previous.mainFrame.framesInSubtree.map(frame =>
+        frame.executeJavaScript(controlMedia('pause')).catch(() => {})));
+    }
+    if (openingSequence !== sourceOpenSequence) return false;
+    const stream = await netease.stream(track.url);
+    if (openingSequence !== sourceOpenSequence || appMode !== 'listen') return false;
+    const id = createHash('sha256').update(`${track.url}:${openingSequence}`).digest('hex');
+    remoteSource = { ...track, id };
+    localSourceIdentity = '';
+    cachedSource = null;
+    sourceRequestId = typeof requestId === 'string' ? requestId.slice(0, 100) : '';
+    sourceRequestedUrl = track.url;
+    sourceResolvedUrl = '';
+    sourceResolvedRevision = -1;
+    sourceEndedRequest = '';
+    sourceGestureUntil = 0;
+    sourceRevision++;
+    mediaFrame = undefined;
+    ensureSourceView();
+    const player = pathToFileURL(path.join(__dirname, 'remote-audio.html'));
+    player.searchParams.set('id', id);
+    send('source:reset');
+    if (!await loadSourcePage(sourceView.webContents, player.href, () => sourceOpenSequence === openingSequence)) return false;
+    if (openingSequence !== sourceOpenSequence) return false;
+    const valid = await sourceView.webContents.executeJavaScript(`new Promise(resolve => {
+      const audio = document.querySelector('audio');
+      document.title = ${JSON.stringify(track.title)};
+      const timer = setTimeout(() => resolve(false), 12000);
+      const ready = () => {
+        if (Number.isFinite(audio.duration) && audio.duration > 0) { clearTimeout(timer); resolve(true); }
+      };
+      audio.addEventListener('loadedmetadata', ready);
+      audio.addEventListener('durationchange', ready);
+      audio.addEventListener('error', () => { clearTimeout(timer); resolve(false); }, { once: true });
+      audio.src = ${JSON.stringify(stream)};
+      audio.load();
+    })`);
+    if (openingSequence !== sourceOpenSequence) return false;
+    if (!valid) throw new Error('网易云音频加载失败，请重试或选择下一首');
+    sourceResolvedUrl = track.url;
+    sourceResolvedRevision = sourceRevision;
+    playbackPolicy();
+    void audioCache.release().catch(() => {});
+    await readSource();
+    return true;
+  });
   handle('library:load', async () => {
     const library = await libraryStore.load();
     for (const track of library?.playlists.flatMap(item => item.tracks) || []) {
@@ -744,6 +817,7 @@ async function createWindow() {
         || identity !== `kilikili-local:${localAudioId(resolvedPath)}`) throw new Error('本地歌曲未导入或文件路径已更改，请重新导入');
     sourceRequestId = typeof requestId === 'string' ? requestId.slice(0, 100) : '';
     cachedSource = null;
+    remoteSource = null;
     localSourceIdentity = identity;
     sourceRequestedUrl = localSourceIdentity;
     sourceResolvedUrl = '';
@@ -777,6 +851,7 @@ async function createWindow() {
   });
   handle('source:presentation', async (mode, revealPlayback = false) => {
     if (!['page', 'stage', 'screen'].includes(mode)) throw new Error('无效的显示模式');
+    if (remoteSource && (mode !== 'page' || revealPlayback)) throw new Error('网易云歌曲没有 B站视频画面');
     if ((cachedSource || videoHandoff) && (revealPlayback || mode !== 'page')) {
       if (!await ensureOnlineVideo()) return sourceLayout.mode;
     }
@@ -936,7 +1011,7 @@ async function createWindow() {
         const results = await Promise.allSettled([
           audioDownloader.dispose(),
           audioCache.dispose(),
-          recentStore.flush(), audioSettingsStore.flush(), appearanceStore.flush(), uiSettingsStore.flush(), libraryStore.flush(), workspaceStore.flush(), windowStore.flush(), ses.cookies.flushStore(),
+          recentStore.flush(), audioSettingsStore.flush(), appearanceStore.flush(), uiSettingsStore.flush(), libraryStore.flush(), workspaceStore.flush(), windowStore.flush(), netease.flush(), ses.cookies.flushStore(),
         ]);
         if (results.some(result => result.status === 'rejected')) console.error('Some application data could not be flushed.');
         ses.flushStorageData();

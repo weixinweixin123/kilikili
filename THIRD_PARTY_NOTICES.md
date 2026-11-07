@@ -11,8 +11,12 @@ This project uses:
 - Lucide, ISC. Source: https://github.com/lucide-icons/lucide
 - Koffi, MIT. Source: https://github.com/Koromix/koffi
   Used to call Windows DWM/GDI for video-cover taskbar thumbnails.
+- NeteaseCloudMusicApi 4.32.0, MIT. Source: https://github.com/Binaryify/NeteaseCloudMusicApi
+  Used for account QR login, playlists, music search and authorized stream resolution.
+  No HTTP API server is started. Its MIT license is included in the packaged dependency.
 - Electron, MIT and Chromium notices. Source: https://github.com/electron/electron
   Electron's bundled LICENSE and LICENSES.chromium.html must remain with the distributed executable.
 
 Bilibili is an independent service. This application is not affiliated with Bilibili.
+NetEase Cloud Music is an independent service. This application is not affiliated with NetEase.
 The included demo melody was created for this application, not copied from a commercial recording.

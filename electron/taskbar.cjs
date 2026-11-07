@@ -7,7 +7,7 @@ function safeCover(input) {
     const url = new URL(input.startsWith('//') ? `https:${input}` : input);
     if (url.protocol === 'http:') url.protocol = 'https:';
     return url.protocol === 'https:' && !url.username && !url.password && !url.port &&
-      (url.hostname.endsWith('.hdslb.com') || url.hostname.endsWith('.biliimg.com')) ? url.href : '';
+      (url.hostname.endsWith('.hdslb.com') || url.hostname.endsWith('.biliimg.com') || url.hostname.endsWith('.music.126.net')) ? url.href : '';
   } catch { return ''; }
 }
 

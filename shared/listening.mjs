@@ -89,7 +89,7 @@ export function normalizeWorkspace(value) {
   return {
     version: 1,
     mode: value?.mode === 'listen' ? 'listen' : 'karaoke',
-    listenPage: value?.listenPage === 'video' ? 'video' : 'playlist',
+    listenPage: ['video', 'netease'].includes(value?.listenPage) ? value.listenPage : 'playlist',
     selectedPlaylistId: typeof value?.selectedPlaylistId === 'string' ? value.selectedPlaylistId.slice(0, 80) : 'favorites',
     playMode: ['order', 'loop', 'single', 'shuffle'].includes(value?.playMode) ? value.playMode : 'order',
     queue: normalizeQueue(value?.queue),

@@ -4,7 +4,7 @@ import type { ListeningQueue } from '../shared/listening.mjs';
 export interface WorkspaceState {
   version: number;
   mode: 'karaoke' | 'listen';
-  listenPage: 'playlist' | 'video';
+  listenPage: 'playlist' | 'video' | 'netease';
   selectedPlaylistId: string;
   playMode: 'order' | 'loop' | 'single' | 'shuffle';
   queue: ListeningQueue | null;
@@ -36,6 +36,10 @@ export interface SourceState {
 }
 
 export interface AudioCacheStats { bytes: number; count: number; limitBytes: number; active: string; }
+export interface NeteaseProfile { id: string; name: string; avatar: string; }
+export interface NeteaseCollection { id: string; name: string; cover: string; count: number; owner: string; }
+export interface NeteaseSongs { tracks: VideoTrack[]; page: number; total: number; hasMore: boolean; }
+export interface NeteasePlaylist extends NeteaseSongs { id: string; name: string; cover: string; }
 export interface RecentTrack { title: string; url: string; }
 export interface SourceCompletion { requestId: string; url: string; }
 export interface BrowserState { active: boolean; loading?: boolean; url?: string; error?: string; }
@@ -112,6 +116,15 @@ export interface DesktopBridge {
   saveWebTheme(value: WebTheme): Promise<WebTheme>;
   open(query: string, accompaniment: boolean, requestId?: string): Promise<boolean>;
   openListening(track: VideoTrack, requestId: string, showVideo: boolean): Promise<boolean>;
+  openNetease(track: VideoTrack, requestId: string): Promise<boolean>;
+  neteaseAccount(): Promise<{ profile: NeteaseProfile | null }>;
+  neteaseLoginStart(): Promise<{ image: string } | null>;
+  neteaseLoginCheck(): Promise<{ status: 'expired' | 'waiting' | 'scanned' | 'authorized'; profile?: NeteaseProfile | null }>;
+  neteaseLoginCancel(): Promise<void>;
+  neteaseLogout(): Promise<{ profile: null }>;
+  neteasePlaylists(page?: number): Promise<{ items: NeteaseCollection[]; page: number; hasMore: boolean }>;
+  neteaseSearch(query: string, page?: number): Promise<NeteaseSongs>;
+  neteasePlaylist(input: string, page?: number, all?: boolean): Promise<NeteasePlaylist>;
   ensureVideo(): Promise<boolean>;
   planAudioCache(urls: string[]): Promise<void>;
   audioCacheStats(): Promise<AudioCacheStats>;

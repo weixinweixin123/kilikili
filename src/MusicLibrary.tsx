@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { ArrowDown, ArrowUp, Check, CheckCheck, Download, Heart, ListMusic, ListPlus, MessageCircle, MoreHorizontal, Music2, Pencil, Play, Plus, RotateCcw, Search, SkipForward, Trash2, Video, X, ListX } from 'lucide-react';
 import { ActionMenu } from './ActionMenu';
 import { formatTime } from '../shared/bilibili.mjs';
-import { MAX_PLAYLIST_TRACKS, TRASH_PLAYLIST_ID } from '../shared/library.mjs';
+import { isBilibiliTrack, MAX_PLAYLIST_TRACKS, TRASH_PLAYLIST_ID } from '../shared/library.mjs';
 import type { Playlist, TrashEntry, VideoTrack } from '../shared/library.mjs';
 
 const playlistTracksType = 'application/x-kilikili-playlist-tracks';
@@ -220,7 +220,7 @@ export function PlaylistView({ playlist, ready, loadError, activeUrl, playing, r
           <button className="command" disabled={!ready} onClick={() => onDialog({ type: 'link', playlist })}><Plus size={16} />添加视频</button>
           <button className="command" disabled={!ready} onClick={onImport}><Music2 size={16} />导入本地歌曲</button>
           <button className="command" title="清除失效视频歌曲" aria-label="清除失效视频歌曲"
-            disabled={!ready || !playlist.tracks.some(track => track.kind !== 'local')} onClick={() => onDialog({ type: 'cleanup', playlist })}><ListX size={16} />清除失效歌曲</button>
+            disabled={!ready || !playlist.tracks.some(isBilibiliTrack)} onClick={() => onDialog({ type: 'cleanup', playlist })}><ListX size={16} />清除失效歌曲</button>
           {playlist.id !== 'favorites' && <>
             <button className="command" title="重命名歌单" aria-label="重命名歌单" onClick={() => onDialog({ type: 'rename', playlist })}><Pencil size={16} />重命名歌单</button>
             <button className="command" title="删除歌单" aria-label="删除歌单" onClick={() => onDialog({ type: 'delete', playlist })}><Trash2 size={16} />删除歌单</button>
@@ -234,7 +234,7 @@ export function PlaylistView({ playlist, ready, loadError, activeUrl, playing, r
         <button className="icon-button" disabled={!ready || selected.length === playlist.tracks.length}
           aria-label="全选所有歌曲" title="全选所有歌曲"
           onClick={() => setSelection(new Set(playlist.tracks.map(track => track.url)))}><CheckCheck size={16} /></button>
-        <button className="icon-button" disabled={!ready || downloading || !selected.some(track => track.kind !== 'local' && !downloadedUrls.has(track.url))}
+        <button className="icon-button" disabled={!ready || downloading || !selected.some(track => isBilibiliTrack(track) && !downloadedUrls.has(track.url))}
           aria-label="下载所选歌曲" title="下载所选歌曲" onClick={() => onDownloadMany(selected)}><Download size={16} /></button>
         <button className="icon-button" disabled={!ready} aria-label="将所选歌曲加入歌单" title="加入歌单" onClick={() => onDialog({ type: 'collect-many', tracks: selected, selectedId: playlist.id })}><ListPlus size={16} /></button>
         <button className="icon-button" disabled={!ready} aria-label="将所选歌曲移入回收站" title="移入回收站" onClick={() => onRemove(selected.map(track => track.url))}><Trash2 size={16} /></button>
@@ -304,7 +304,7 @@ export function PlaylistView({ playlist, ready, loadError, activeUrl, playing, r
           <span className="track-cover">
             {track.cover ? <img draggable={false} src={track.cover} alt="" referrerPolicy="no-referrer" loading="lazy" /> : <Music2 size={17} />}
           </span>
-          <span className="track-download-status">{track.kind !== 'local' && downloadedUrls.has(track.url) &&
+          <span className="track-download-status">{isBilibiliTrack(track) && downloadedUrls.has(track.url) &&
             <span className="track-downloaded" role="img" aria-label="已下载" title="已下载"><Check size={12} strokeWidth={2.8} /></span>}</span>
           <span className="track-title-name"><span>{track.title}</span><button className="track-title-edit" disabled={!ready} title="重命名歌曲" aria-label={`重命名歌曲：${track.title}`} onClick={() => onDialog({ type: 'rename-track', playlist, track })}><Pencil size={11} /></button></span>
         </div></td>
@@ -324,8 +324,8 @@ export function PlaylistView({ playlist, ready, loadError, activeUrl, playing, r
     {menu && menuTrack && <ActionMenu position={menu} onClose={closeMenu} actions={[
       { label: '播放', icon: Play, run: () => onPlay(menuIndex) },
       { label: '下一首播放', icon: SkipForward, run: () => onPlayNext(menuTrack) },
-      ...(menuTrack.kind !== 'local' ? [{ label: '查看B站评论', icon: MessageCircle, run: () => onComments(menuTrack) }] : []),
-      ...(menuTrack.kind !== 'local' ? [{ label: downloadedUrls.has(menuTrack.url) ? '已下载' : '下载歌曲', icon: Download,
+      ...(isBilibiliTrack(menuTrack) ? [{ label: '查看B站评论', icon: MessageCircle, run: () => onComments(menuTrack) }] : []),
+      ...(isBilibiliTrack(menuTrack) ? [{ label: downloadedUrls.has(menuTrack.url) ? '已下载' : '下载歌曲', icon: Download,
         disabled: downloading || downloadedUrls.has(menuTrack.url), run: () => onDownload(menuTrack) }] : []),
       { label: menuHasSelection ? '将所选歌曲加入歌单' : '加入其他歌单', icon: ListPlus,
         run: () => onDialog(menuHasSelection ? { type: 'collect-many', tracks: selected, selectedId: playlist.id }

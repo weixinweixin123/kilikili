@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { appendUniqueTracks, canonicalVideoUrl, editLibraryTrack, editTrackFields, emptyLibrary, inheritTrackEdits, libraryTrackEdits, MAX_PLAYLISTS, MAX_PLAYLIST_TRACKS, normalizeLibrary, normalizeTrack, refreshTrackMetadata, reorderPlaylists, reorderTracks, resolvedVideoUrl, restoreTrash, trashTracks, TRASH_PLAYLIST_ID } from '../shared/library.mjs';
+import { appendUniqueTracks, canonicalVideoUrl, editLibraryTrack, editTrackFields, emptyLibrary, importNeteaseCollection, inheritTrackEdits, isBilibiliTrack, libraryTrackEdits, MAX_PLAYLISTS, MAX_PLAYLIST_TRACKS, normalizeLibrary, normalizeTrack, refreshTrackMetadata, reorderPlaylists, reorderTracks, resolvedVideoUrl, restoreTrash, trashTracks, TRASH_PLAYLIST_ID } from '../shared/library.mjs';
 import type { MusicLibrary, VideoTrack } from '../shared/library.mjs';
 import type { SourceState } from './types';
 
@@ -51,7 +51,7 @@ export function useMusicLibrary(source: SourceState, inform: (message: string) =
   useEffect(() => {
     if (!ready || !bridge?.videoMetadata) return;
     for (const playlist of library.playlists) for (const track of playlist.tracks) {
-      if (track.kind === 'local' || track.artist || track.customArtist || metadataAttempted.current.has(track.url)) continue;
+      if (!isBilibiliTrack(track) || track.artist || track.customArtist || metadataAttempted.current.has(track.url)) continue;
       metadataAttempted.current.add(track.url);
       metadataTail.current = metadataTail.current.then(async () => {
         if (!mounted.current) return;
@@ -214,5 +214,15 @@ export function useMusicLibrary(source: SourceState, inform: (message: string) =
     if (!ready) return;
     setLibrary(previous => ({ ...previous, playlists: reorderPlaylists(previous.playlists, from, target, after) }));
   }
-  return { library, ready, loadError, selected, select: setSelectedId, create, rename, renameTrack, renameArtist, remove, add, addMany, removeTracks, restore, moveTrack, reorder, reorderLists, toggleFavorite };
+  async function importCollection(id: string, name: string, tracks: VideoTrack[]) {
+    if (!ready) throw new Error('歌单尚未读取完成');
+    const next = importNeteaseCollection(currentLibrary.current, id, name, tracks);
+    currentLibrary.current = next;
+    setLibrary(next);
+    if (bridge) await bridge.saveLibrary(next);
+    else localStorage.setItem('shengban:library', JSON.stringify(next));
+    storedLibrary.current = next;
+    inform(`已导入 ${tracks.length} 首网易云歌曲${tracks.length > MAX_PLAYLIST_TRACKS ? '，已拆分为多个歌单' : ''}`);
+  }
+  return { library, ready, loadError, selected, select: setSelectedId, create, rename, renameTrack, renameArtist, remove, add, addMany, importCollection, removeTracks, restore, moveTrack, reorder, reorderLists, toggleFavorite };
 }

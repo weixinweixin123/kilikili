@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowLeft, AudioLines, Clock3, Download, Check, HardDrive, Headphones, Heart, House, ListPlus, LoaderCircle, ListMusic, MoreHorizontal, Repeat, Shuffle, Trash2,
+  ArrowLeft, AudioLines, Clock3, Cloud, Download, Check, HardDrive, Headphones, Heart, House, ListPlus, LoaderCircle, ListMusic, MoreHorizontal, Repeat, Shuffle, Trash2,
   Copy, Maximize, MessageCircle, Mic2, Minus, Music2, PanelTop, Pause, Play, Plus, Settings, Square,
   RectangleHorizontal, RefreshCcw, Repeat1, RotateCcw, Search, Video,
   SkipBack, SkipForward, Sparkles, Volume2, VolumeX, X,
@@ -19,15 +19,16 @@ import { CommentsPanel } from './CommentsPanel';
 import { ActionMenu } from './ActionMenu';
 import { SettingsPage } from './SettingsPage';
 import { SeekBar } from './SeekBar';
+import { NeteasePage } from './NeteasePage';
 import { applyTheme } from './theme';
 import { formatTime, isBilibiliUrl, songQuery } from '../shared/bilibili.mjs';
-import { canonicalVideoUrl, findTrackInPlaylists, normalizeTrack, trackIdentity, videoCover, TRASH_PLAYLIST_ID } from '../shared/library.mjs';
+import { canonicalVideoUrl, findTrackInPlaylists, isBilibiliTrack, normalizeTrack, trackIdentity, videoCover, TRASH_PLAYLIST_ID } from '../shared/library.mjs';
 import type { Playlist, VideoTrack } from '../shared/library.mjs';
 import { normalizeWorkspace } from '../shared/listening.mjs';
 import type { AudioCacheStats, AudioDownloadProgress, BrowserState, Presentation, RecentTrack, SourceState, Theme, WebTheme, TaskbarAction, TaskbarRequest, WorkspaceState } from './types';
 
 type AppMode = 'karaoke' | 'listen';
-type ListenPage = 'playlist' | 'video';
+type ListenPage = 'playlist' | 'video' | 'netease';
 
 const bridge = window.shengban;
 const readRecent = (): RecentTrack[] => {
@@ -55,6 +56,8 @@ export function App({ initialNotice = '', initialFontScale = 1, initialPageScale
   const [recordingActive, setRecordingActive] = useState(false);
   const [recordingOverlay, setRecordingOverlay] = useState(false);
   const [query, setQuery] = useState('');
+  const [searchProvider, setSearchProvider] = useState<'bilibili' | 'netease'>('bilibili');
+  const [neteaseSearch, setNeteaseSearch] = useState<{ query: string; revision: number } | null>(null);
   const [source, setSource] = useState<SourceState>({ available: false });
   const [sourceOpen, setSourceOpen] = useState(false);
   const [browser, setBrowser] = useState<BrowserState>({ active: false });
@@ -306,6 +309,7 @@ export function App({ initialNotice = '', initialFontScale = 1, initialPageScale
       try {
         return track.kind === 'local'
           ? await bridge.openLocal(track.localPath!, track.title, track.url, requestId)
+          : track.kind === 'netease' ? await bridge.openNetease(track, requestId)
           : await bridge.openListening(track, requestId, layoutState.current.listenPage === 'video');
       }
       finally { setOpening(false); }
@@ -325,6 +329,7 @@ export function App({ initialNotice = '', initialFontScale = 1, initialPageScale
       if (!active) return;
       setAppMode(state.mode);
       setListenPage(state.listenPage);
+      if (state.listenPage === 'netease') setSearchProvider('netease');
       library.select(state.selectedPlaylistId === TRASH_PLAYLIST_ID || library.library.playlists.some(item => item.id === state.selectedPlaylistId) ? state.selectedPlaylistId : 'favorites');
       listening.restore(state.queue);
       listening.setPlayMode(state.playMode);
@@ -388,7 +393,7 @@ export function App({ initialNotice = '', initialFontScale = 1, initialPageScale
     setListenPage('playlist');
     setTrackReveal({ playlistId: location.playlist.id, url: location.track.url });
   }
-  const currentCommentTrack = appMode === 'listen' ? listeningTrack?.kind !== 'local' ? listeningTrack : null
+  const currentCommentTrack = appMode === 'listen' ? isBilibiliTrack(listeningTrack) ? listeningTrack : null
     : normalizeTrack({ url: sourceVideoUrl, title: displayTitle });
   const commentsTrack = commentsTarget === 'current' ? currentCommentTrack : commentsTarget;
   const commentsOpen = Boolean(commentsTrack);
@@ -554,7 +559,7 @@ export function App({ initialNotice = '', initialFontScale = 1, initialPageScale
   }, [sourceOpen, recordingOverlay, libraryDialog, footerMenu, settingsOpen, queueOpen, commentsOpen, source.loaded, opening, appMode, listenPage, browser.active, inspiration, pageScale]);
 
   useEffect(() => {
-    if (!bridge || browser.active || source.cached || source.downloaded || !preferVideo.current || !sourceOpen || !source.available ||
+    if (!bridge || browser.active || source.cached || source.downloaded || !isBilibiliTrack(source.url) || !preferVideo.current || !sourceOpen || !source.available ||
         (appMode === 'listen' && listenPage !== 'video')) return;
     let active = true;
     void bridge.presentation('stage').then(mode => { if (active) setPresentation(mode); }).catch(fail);
@@ -685,7 +690,7 @@ export function App({ initialNotice = '', initialFontScale = 1, initialPageScale
   async function downloadSongs(tracks: VideoTrack[]) {
     if (!bridge) { inform('下载音频需要 Windows 桌面版'); return; }
     if (downloadId.current) return;
-    const pending = tracks.filter(track => track.kind !== 'local' && !downloadedUrls.has(track.url));
+    const pending = tracks.filter(track => isBilibiliTrack(track) && !downloadedUrls.has(track.url));
     if (!pending.length) { inform('所选歌曲均已下载'); return; }
     downloadCanceled.current = false;
     let completed = 0, failed = 0, canceled = false;
@@ -792,8 +797,13 @@ export function App({ initialNotice = '', initialFontScale = 1, initialPageScale
       <div className="sidebar-scroll listen-sidebar-scroll">
         <div className="listen-view-switch" role="group" aria-label="听歌视图" data-view={listenPage}>
           <button className={listenPage === 'playlist' ? 'active' : ''} aria-pressed={listenPage === 'playlist'} onClick={() => setListenPage('playlist')}><ListMusic size={15} />歌单</button>
-          <button className={listenPage === 'video' ? 'active' : ''} aria-pressed={listenPage === 'video'} onClick={() => setListenPage('video')}><Video size={15} />视频</button>
+          <button className={listenPage === 'video' ? 'active' : ''} aria-pressed={listenPage === 'video'} onClick={() => { setListenPage('video'); setSearchProvider('bilibili'); }}><Video size={15} />视频</button>
         </div>
+        <button className={`netease-nav ${listenPage === 'netease' ? 'active' : ''}`}
+          aria-current={listenPage === 'netease' ? 'page' : undefined} onClick={() => {
+            setSettingsOpen(false); setInspiration(false); setListenPage('netease'); setSearchProvider('netease');
+            setNeteaseSearch({ query: '', revision: Date.now() });
+          }}><Cloud size={17} />网易云音乐</button>
         <PlaylistSidebar playlists={library.library.playlists} selectedId={library.selected.id} ready={library.ready} trashCount={library.library.trash.length}
           onReorder={library.reorderLists}
           onAddTracks={(id, tracks) => library.addMany(id, tracks).catch(fail)}
@@ -802,7 +812,7 @@ export function App({ initialNotice = '', initialFontScale = 1, initialPageScale
       </div>
     </aside>
 
-    <header className="workspace-toolbar" aria-label="B站导航">
+    <header className={`workspace-toolbar ${appMode === 'listen' && searchProvider === 'netease' ? 'netease-toolbar' : ''}`} aria-label="音乐导航">
       <div className="toolbar-identity">
         <div className="toolbar-brand" title="kilikili">
           <img src={`${import.meta.env.BASE_URL}assets/kilikili-wordmark.svg`} alt="kilikili" />
@@ -829,10 +839,20 @@ export function App({ initialNotice = '', initialFontScale = 1, initialPageScale
       </div>
       <form className="search-bar" onSubmit={event => {
         event.preventDefault();
+        if (appMode === 'listen' && searchProvider === 'netease') {
+          if (!query.trim()) return;
+          setSettingsOpen(false); setInspiration(false); setListenPage('netease');
+          setNeteaseSearch({ query: query.trim(), revision: Date.now() });
+          return;
+        }
         if (appMode === 'listen') setListenPage('video');
         void openSource(query, appMode === 'karaoke');
       }}>
-        <input id="song-search" aria-label={appMode === 'listen' ? '搜索B站视频' : '搜索B站伴奏'} placeholder={appMode === 'listen' ? '搜索视频 / B站链接' : '搜索伴奏 / B站链接'} value={query} onChange={event => setQuery(event.target.value)} maxLength={500} />
+        {appMode === 'listen' && <select aria-label="搜索来源" value={searchProvider} onChange={event => setSearchProvider(event.target.value as 'bilibili' | 'netease')}>
+          <option value="bilibili">B站</option><option value="netease">网易云</option>
+        </select>}
+        <input id="song-search" aria-label={appMode === 'listen' ? searchProvider === 'netease' ? '搜索网易云音乐' : '搜索B站视频' : '搜索B站伴奏'}
+          placeholder={appMode === 'listen' ? searchProvider === 'netease' ? '歌曲 / 歌手' : '搜索视频 / B站链接' : '搜索伴奏 / B站链接'} value={query} onChange={event => setQuery(event.target.value)} maxLength={appMode === 'listen' && searchProvider === 'netease' ? 200 : 500} />
         <button type="submit" className="search-submit" disabled={opening || recordingActive} aria-label="搜索" title="搜索">
           {opening ? <LoaderCircle size={18} className="spin" /> : <Search size={18} />}
         </button>
@@ -874,7 +894,11 @@ export function App({ initialNotice = '', initialFontScale = 1, initialPageScale
     </main>}
 
     <main className="listen-workspace" aria-label="听歌区">
-      {listenPage === 'playlist'
+      {listenPage === 'netease' ? <NeteasePage search={neteaseSearch} activeUrl={listeningTrack?.url || ''} ready={library.ready}
+          onPlay={playPlaylist} onNext={playNext}
+          onCollect={track => setLibraryDialog({ type: 'collect', track, selectedId: library.selected.id })}
+          onImport={library.importCollection} />
+        : listenPage === 'playlist'
         ? library.selected.id === TRASH_PLAYLIST_ID
           ? <TrashView entries={library.library.trash} playlists={library.library.playlists} ready={library.ready} loadError={library.loadError}
             onRestore={ids => { try { library.restore(ids); } catch (error) { fail(error); } }} />
@@ -903,7 +927,7 @@ export function App({ initialNotice = '', initialFontScale = 1, initialPageScale
       <div className="now-playing">
         {appMode === 'listen' ? <button className={`track-art ${playing ? 'is-playing' : ''}`}
           aria-label={listenPage === 'video' ? '返回歌单' : '返回正在播放的视频'} title={listenPage === 'video' ? '返回歌单' : '返回正在播放的视频'}
-          disabled={listening.loading || displayBusy || (listenPage !== 'video' && !source.available)} onClick={() => {
+          disabled={listening.loading || displayBusy || !isBilibiliTrack(listeningTrack) || (listenPage !== 'video' && !source.available)} onClick={() => {
             setInspiration(false);
             if (listenPage === 'video') { setQueueOpen(false); setListenPage('playlist'); }
             else void revealPlayback();
@@ -968,9 +992,9 @@ export function App({ initialNotice = '', initialFontScale = 1, initialPageScale
             onClick={() => { setInspiration(false); setCommentsTarget(null); setQueueOpen(!queueOpen); }} />
         </>}
         {!inspiration && <>
-        <IconButton icon={PanelTop} label="网页模式" active={presentation === 'page'} aria-pressed={presentation === 'page'} disabled={displayBusy || !sourceOpen} onClick={() => void changePresentation('page')} />
-        <IconButton icon={RectangleHorizontal} label="视频铺满（保留操作区）" active={presentation === 'stage'} aria-pressed={presentation === 'stage'} disabled={displayBusy || !source.available} onClick={() => void changePresentation('stage')} />
-        <IconButton icon={Maximize} label="屏幕全屏" active={presentation === 'screen'} aria-pressed={presentation === 'screen'} disabled={displayBusy || !source.available} onClick={() => void changePresentation('screen')} />
+        <IconButton icon={PanelTop} label="网页模式" active={presentation === 'page'} aria-pressed={presentation === 'page'} disabled={displayBusy || !sourceOpen || listeningTrack?.kind === 'netease'} onClick={() => void changePresentation('page')} />
+        <IconButton icon={RectangleHorizontal} label="视频铺满（保留操作区）" active={presentation === 'stage'} aria-pressed={presentation === 'stage'} disabled={displayBusy || !source.available || !isBilibiliTrack(source.url)} onClick={() => void changePresentation('stage')} />
+        <IconButton icon={Maximize} label="屏幕全屏" active={presentation === 'screen'} aria-pressed={presentation === 'screen'} disabled={displayBusy || !source.available || !isBilibiliTrack(source.url)} onClick={() => void changePresentation('screen')} />
         </>}
       </div>
     </footer>
@@ -992,7 +1016,7 @@ export function App({ initialNotice = '', initialFontScale = 1, initialPageScale
         onCreate={library.create} onRename={library.rename} onRenameTrack={library.renameTrack} onRenameArtist={library.renameArtist} onDelete={library.remove} onAdd={library.add} onAddMany={library.addMany} />)}
     {footerMenu && listeningTrack && <ActionMenu position={footerMenu} onClose={closeFooterMenu} actions={[
       { label: '加入其他歌单', icon: ListPlus, run: collectCurrent },
-      ...(listeningTrack.kind !== 'local' ? [
+      ...(isBilibiliTrack(listeningTrack) ? [
         { label: '查看B站评论', icon: MessageCircle, run: () => openComments('current') },
         { label: downloadedUrls.has(listeningTrack.url) ? '已下载' : '下载歌曲', icon: Download,
           disabled: Boolean(audioDownload) || downloadedUrls.has(listeningTrack.url), run: () => void downloadSong(listeningTrack) },
