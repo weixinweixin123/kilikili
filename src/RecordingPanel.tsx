@@ -116,7 +116,9 @@ export function RecordingPanel({ engine, recorder, source, title, busy, ensureBa
       setSeconds(recorder.elapsed);
       if (recorder.analyser && recorder.status === 'recording') {
         recorder.analyser.getFloatTimeDomainData(samples);
-        setLevel(Math.min(1, Math.max(...samples.map(value => Math.abs(value)))));
+        let peak = 0;
+        for (const value of samples) peak = Math.max(peak, Math.abs(value));
+        setLevel(Math.min(1, peak));
       } else setLevel(0);
     }, 100);
     return () => clearInterval(timer);

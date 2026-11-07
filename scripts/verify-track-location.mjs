@@ -99,7 +99,14 @@ try {
     await page.waitForFunction(url => {
       const row = [...document.querySelectorAll('tr[data-track-url]')].find(row => row.dataset.trackUrl === url);
       return row && row.getAttribute('aria-selected') === 'true' && document.activeElement === row;
-    }, url);
+    }, url).catch(async error => {
+      console.error('Location diagnostics:', await page.evaluate(url => ({
+        active: document.activeElement?.outerHTML.slice(0, 600),
+        row: [...document.querySelectorAll('tr[data-track-url]')].find(row => row.dataset.trackUrl === url)?.outerHTML.slice(0, 600),
+        scroll: document.querySelector('.playlist-page')?.scrollTop,
+      }), url));
+      throw error;
+    });
     assert.equal(await nav(playlistName).getAttribute('aria-current'), 'page');
     assert.equal(await search.inputValue(), '');
     const bounds = await page.locator('tr[data-track-url]').evaluateAll((rows, url) => {

@@ -13,6 +13,7 @@ import { PlaylistDialog, PlaylistSidebar, PlaylistView, TrashView, type LibraryD
 import { PlaylistCleanupDialog } from './PlaylistCleanupDialog';
 import { InspirationView } from './InspirationView';
 import { useMusicLibrary } from './useMusicLibrary';
+import { useEventCallback } from './useEventCallback';
 import { useListeningQueue, type PlayMode } from './useListeningQueue';
 import { PlaybackQueue } from './PlaybackQueue';
 import { CommentsPanel } from './CommentsPanel';
@@ -82,6 +83,8 @@ export function App({ initialNotice = '', initialFontScale = 1, initialPageScale
   const [notice, setNotice] = useState(initialNotice);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [appMode, setAppMode] = useState<AppMode>('karaoke');
+  const [listeningMounted, setListeningMounted] = useState(false);
+  useEffect(() => { if (appMode === 'listen') setListeningMounted(true); }, [appMode]);
   const [listenPage, setListenPage] = useState<ListenPage>('playlist');
   const [trackReveal, setTrackReveal] = useState<TrackReveal | null>(null);
   const [libraryDialog, setLibraryDialog] = useState<LibraryDialog | null>(null);
@@ -177,7 +180,12 @@ export function App({ initialNotice = '', initialFontScale = 1, initialPageScale
   }, [inspiration, closeInspiration, libraryDialog, footerMenu, settingsOpen]);
   const [sourceArtwork, setSourceArtwork] = useState<{ url: string; cover: string } | null>(null);
   const sourceVideoUrl = canonicalVideoUrl(source.url);
-  const storedCover = library.library.playlists.flatMap(item => item.tracks).find(track => track.url === sourceVideoUrl && track.cover)?.cover;
+  const storedCover = useMemo(() => {
+    for (const playlist of library.library.playlists) {
+      const cover = playlist.tracks.find(track => track.url === sourceVideoUrl && track.cover)?.cover;
+      if (cover) return cover;
+    }
+  }, [library.library.playlists, sourceVideoUrl]);
   const sourceCover = videoCover(source.cover) || storedCover || (sourceArtwork?.url === sourceVideoUrl ? sourceArtwork.cover : '') || '';
   useEffect(() => {
     if (!bridge || !source.available || !sourceVideoUrl || sourceCover) return;
@@ -367,14 +375,21 @@ export function App({ initialNotice = '', initialFontScale = 1, initialPageScale
   }, [inform]);
   const queueTrack = listening.queue?.tracks[listening.queue.index];
   const currentUrl = queueTrack?.url || canonicalVideoUrl(source.url || '');
-  const matchedTrack = activePlaylist.tracks.find(track => track.url === currentUrl) ||
-    library.library.playlists.flatMap(item => item.tracks).find(track => track.url === currentUrl);
+  const matchedTrack = useMemo(() => {
+    const active = activePlaylist.tracks.find(track => track.url === currentUrl);
+    if (active) return active;
+    for (const playlist of library.library.playlists) {
+      const track = playlist.tracks.find(track => track.url === currentUrl);
+      if (track) return track;
+    }
+  }, [activePlaylist, library.library.playlists, currentUrl]);
   const liveTrack = trackIdentity(source.url) === currentUrl ? source : undefined;
-  const listeningTrack = normalizeTrack({ ...queueTrack, ...matchedTrack, url: currentUrl,
+  const listeningTrack = useMemo(() => normalizeTrack({ ...queueTrack, ...matchedTrack, url: currentUrl,
     title: matchedTrack?.customTitle ? matchedTrack.title : liveTrack?.title || queueTrack?.title || matchedTrack?.title,
     artist: matchedTrack?.customArtist ? matchedTrack.artist : liveTrack?.artist || queueTrack?.artist || matchedTrack?.artist,
     duration: liveTrack?.duration || queueTrack?.duration || matchedTrack?.duration,
-    cover: liveTrack?.cover || queueTrack?.cover || matchedTrack?.cover });
+    cover: liveTrack?.cover || queueTrack?.cover || matchedTrack?.cover }),
+  [queueTrack, matchedTrack, currentUrl, liveTrack?.title, liveTrack?.artist, liveTrack?.duration, liveTrack?.cover]);
   const listeningTitle = listeningTrack?.title || '未选择视频';
   async function locatePlayingTrack() {
     if (!library.ready || !listeningTrack) return;
@@ -467,7 +482,8 @@ export function App({ initialNotice = '', initialFontScale = 1, initialPageScale
     engine.onConnectionChange = setAudioConnected;
     engine.onError = (message) => { void recorder.stop(); setProcessing(false); setVolumeLeveling(false); setPlaying(false); inform(message); };
     const off = bridge?.onState((state) => {
-      setSource(state);
+      setSource(previous => Object.keys(previous).length === Object.keys(state).length &&
+        (Object.keys(state) as (keyof SourceState)[]).every(key => previous[key] === state[key]) ? previous : state);
       setTime(state.time || 0);
       setPlaying(Boolean(state.available && !state.paused));
       engine.setRate(state.rate || 1);
@@ -751,6 +767,25 @@ export function App({ initialNotice = '', initialFontScale = 1, initialPageScale
     finally { setCacheBusy(false); }
   }
 
+  const onPlaylistPlay = useEventCallback((index: number) => playPlaylist(library.selected, index));
+  const onPlaylistImport = useEventCallback(() => { void importLocalSongs(); });
+  const onTrackDownload = useEventCallback(downloadSong);
+  const onTracksDownload = useEventCallback((tracks: VideoTrack[]) => { void downloadSongs(tracks); });
+  const onTracksRemove = useEventCallback((urls: string[]) => {
+    try { library.removeTracks(library.selected.id, urls); } catch (error) { fail(error); }
+  });
+  const onTrackMove = useEventCallback((index: number, direction: number) => library.moveTrack(library.selected.id, index, direction));
+  const onTrackReorder = useEventCallback((from: string, target: string, after: boolean) => library.reorder(library.selected.id, from, target, after));
+  const onTrackNext = useEventCallback(playNext);
+  const onQueuePlay = useEventCallback(listening.playAt);
+  const onQueueNext = useEventCallback((index: number) => {
+    const track = listening.queue?.tracks[index]; if (track) playNext(track);
+  });
+  const onQueueRemove = useEventCallback(listening.remove);
+  const onQueueReorder = useEventCallback(listening.reorder);
+  const onNeteasePlay = useEventCallback(playPlaylist);
+  const onNeteaseCollect = useEventCallback((track: VideoTrack) => setLibraryDialog({ type: 'collect', track, selectedId: library.selected.id }));
+  const onNeteaseImport = useEventCallback(library.importCollection);
   const pitchLabel = pitch === 0 ? '原调' : `${pitch > 0 ? '+' : ''}${pitch}`;
   return <div className={`app ${appMode === 'listen' ? 'listen-mode' : ''} ${queueOpen && appMode === 'listen' ? 'queue-open' : ''} ${commentsOpen ? 'comments-open' : ''} ${inspiration ? 'inspiration-mode' : ''} ${settingsOpen ? 'settings-open' : ''}`}>
     <aside className="sidebar" aria-label="操作区">
@@ -894,33 +929,33 @@ export function App({ initialNotice = '', initialFontScale = 1, initialPageScale
     </main>}
 
     <main className="listen-workspace" aria-label="听歌区">
-      {listenPage === 'netease' ? <NeteasePage search={neteaseSearch} activeUrl={listeningTrack?.url || ''} ready={library.ready}
-          onPlay={playPlaylist} onNext={playNext}
-          onCollect={track => setLibraryDialog({ type: 'collect', track, selectedId: library.selected.id })}
-          onImport={library.importCollection} />
+      {(appMode === 'listen' || listeningMounted) && (listenPage === 'netease' ? <NeteasePage search={neteaseSearch} active={appMode === 'listen'} activeUrl={listeningTrack?.url || ''} ready={library.ready}
+          onPlay={onNeteasePlay} onNext={onTrackNext}
+          onCollect={onNeteaseCollect}
+          onImport={onNeteaseImport} />
         : listenPage === 'playlist'
         ? library.selected.id === TRASH_PLAYLIST_ID
           ? <TrashView entries={library.library.trash} playlists={library.library.playlists} ready={library.ready} loadError={library.loadError}
             onRestore={ids => { try { library.restore(ids); } catch (error) { fail(error); } }} />
           : <PlaylistView playlist={library.selected} ready={library.ready} loadError={library.loadError} activeUrl={listeningTrack?.url || ''}
           reveal={trackReveal} onRevealComplete={finishTrackReveal}
-          playing={playing} onPlay={index => playPlaylist(library.selected, index)}
-          onImport={() => void importLocalSongs()}
-          onDownload={downloadSong} onDownloadMany={tracks => void downloadSongs(tracks)}
+          playing={playing} onPlay={onPlaylistPlay}
+          onImport={onPlaylistImport}
+          onDownload={onTrackDownload} onDownloadMany={onTracksDownload}
           onComments={openComments}
           downloading={Boolean(audioDownload)} downloadedUrls={downloadedUrls}
-          onDialog={setLibraryDialog} onRemove={urls => { try { library.removeTracks(library.selected.id, urls); } catch (error) { fail(error); } }}
-          onMove={(index, direction) => library.moveTrack(library.selected.id, index, direction)}
-          onPlayNext={playNext}
-          onReorder={(from, target, after) => library.reorder(library.selected.id, from, target, after)} />
+          onDialog={setLibraryDialog} onRemove={onTracksRemove}
+          onMove={onTrackMove}
+          onPlayNext={onTrackNext}
+          onReorder={onTrackReorder} />
         : <section className="listen-video-page"><div className="stage" ref={listenStageRef}>
             <div className="empty-stage">{opening ? <LoaderCircle className="spin" size={32} /> : <AudioLines size={58} strokeWidth={1.2} />}</div>
           </div>
-        </section>}
+        </section>)}
     </main>
     {queueOpen && appMode === 'listen' && <PlaybackQueue queue={listening.queue} playing={playing} disabled={false}
-      onPlay={listening.playAt} onNext={index => { const track = listening.queue?.tracks[index]; if (track) playNext(track); }}
-      onRemove={listening.remove} onReorder={listening.reorder} onClose={closeQueue} />}
+      onPlay={onQueuePlay} onNext={onQueueNext}
+      onRemove={onQueueRemove} onReorder={onQueueReorder} onClose={closeQueue} />}
     {commentsTrack && <CommentsPanel key={commentsTrack.url} url={commentsTrack.url} title={commentsTrack.title} onClose={closeComments} />}
 
     <footer className="transport">

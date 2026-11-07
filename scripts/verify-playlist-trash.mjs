@@ -4,6 +4,7 @@ import { mkdtemp, mkdir, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createServer } from 'vite';
+import { mainPage, installSourceFixture, selectTestTheme } from './electron-test-helpers.mjs';
 
 const require = createRequire(import.meta.url);
 const { _electron } = require(process.env.KILIKILI_PLAYWRIGHT_PATH || 'playwright');
@@ -16,13 +17,15 @@ try {
   await mkdir(output, { recursive: true });
   await server.listen();
   const env = { ...process.env, VITE_DEV_SERVER_URL: server.resolvedUrls.local[0], SHENGBAN_TEST_DATA_DIR: profile };
+  if (process.env.KILIKILI_ELECTRON_PATH) delete env.VITE_DEV_SERVER_URL;
   delete env.ELECTRON_RUN_AS_NODE;
   const launch = () => _electron.launch({
     executablePath: process.env.KILIKILI_ELECTRON_PATH || require('electron'),
     args: process.env.KILIKILI_ELECTRON_PATH ? ['--smoke-test'] : ['.', '--smoke-test'], cwd: root, env,
   });
   app = await launch();
-  let page = await app.firstWindow();
+  let page = await mainPage(app);
+  if (process.env.KILIKILI_ELECTRON_PATH) await installSourceFixture(app);
   const errors = [];
   const listenErrors = () => page.on('pageerror', error => errors.push(error.message));
   listenErrors();
@@ -61,11 +64,11 @@ try {
     await snapshot('drag-target');
     await page.mouse.up();
   };
-  if (await page.getByRole('button', { name: '切换浅色模式' }).count()) await page.getByRole('button', { name: '切换浅色模式' }).click();
+  await selectTestTheme(page, '浅色');
   await page.getByRole('button', { name: '播放第 1 首歌曲', exact: true }).click();
   await page.getByRole('button', { name: '暂停', exact: true }).waitFor();
   const playback = () => app.evaluate(({ webContents }) => {
-    const source = webContents.getAllWebContents().find(contents => contents.getURL().includes('/test-source.html'));
+    const source = webContents.getAllWebContents().find(contents => /\/(?:test-source\.html|video\/)/.test(contents.getURL()));
     return source.executeJavaScript(`({ id: performance.timeOrigin, time: document.querySelector('audio').currentTime, paused: document.querySelector('audio').paused })`);
   });
   const before = await playback();
@@ -115,7 +118,7 @@ try {
   await page.getByRole('button', { name: '删除歌单', exact: true }).click();
   await page.getByRole('button', { name: '删除', exact: true }).click();
   await nav('回收站').click();
-  await page.getByRole('button', { name: '切换深色模式', exact: true }).click();
+  await selectTestTheme(page, '深色');
   assert.equal(await page.locator('.trash-table tbody tr').count(), 5);
   assert.equal(await page.getByRole('row', { name: 'Song 2，原歌单：我喜欢的', exact: true }).count(), 1);
   assert.equal(await page.getByRole('row', { name: 'Song 2，原歌单：原歌单', exact: true }).count(), 1);
@@ -124,7 +127,7 @@ try {
   await saved();
   await app.close();
   app = await launch();
-  page = await app.firstWindow();
+  page = await mainPage(app);
   listenErrors();
   await page.getByRole('heading', { name: '回收站', exact: true }).waitFor();
   await waitTrashCount(5);

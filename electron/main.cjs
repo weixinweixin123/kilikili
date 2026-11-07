@@ -338,11 +338,12 @@ async function createWindow() {
   const browser = createListeningBrowser({
     createView: () => {
       const view = new WebContentsView({ webPreferences: { session: session.defaultSession, contextIsolation: true, sandbox: true,
-        nodeIntegration: false, backgroundThrottling: false, disableHtmlFullscreenWindowResize: true, zoomFactor: currentPageScale } });
+        nodeIntegration: false, backgroundThrottling: true, disableHtmlFullscreenWindowResize: true, zoomFactor: currentPageScale } });
       webTheme.attach(view);
       return view;
     },
     attach: view => mainWindow.contentView.addChildView(view),
+    detach: view => { if (!mainWindow.isDestroyed()) mainWindow.contentView.removeChildView(view); },
     allowed: allowedSource, videoUrl: videoIdentity,
     onSelect: url => send('source:selected', url),
     onState: state => send('browser:state', state),
@@ -846,6 +847,7 @@ async function createWindow() {
 
   ipcMain.on('source:layout', (event, bounds, visible) => {
     if (!trusted(event) || !bounds) return;
+    browser.setPageVisible(visible && bounds.width > 0 && bounds.height > 0);
     if (!visible) { presentationRequest++; restoringStage = false; sourceLayout.exit(); }
     sourceLayout.update(bounds, visible);
   });

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import { ArrowLeft, ChevronLeft, ChevronRight, Cloud, Heart, Import, Link, LoaderCircle, LogOut, Music2, Play, QrCode, RefreshCcw, SkipForward, X } from 'lucide-react';
 import { formatTime } from '../shared/bilibili.mjs';
 import type { Playlist, VideoTrack } from '../shared/library.mjs';
@@ -9,6 +9,7 @@ const message = (error: unknown) => error instanceof Error
   ? error.message.replace(/^Error invoking remote method '[^']+': Error: /, '') : '网易云请求失败，请重试';
 
 interface Props {
+  active: boolean;
   search: { query: string; revision: number } | null;
   activeUrl: string;
   ready: boolean;
@@ -18,7 +19,7 @@ interface Props {
   onImport(id: string, name: string, tracks: VideoTrack[]): Promise<void>;
 }
 
-export function NeteasePage({ search, activeUrl, ready, onPlay, onNext, onCollect, onImport }: Props) {
+export const NeteasePage = memo(function NeteasePage({ search, active, activeUrl, ready, onPlay, onNext, onCollect, onImport }: Props) {
   const [profile, setProfile] = useState<NeteaseProfile | null>(null);
   const [accountReady, setAccountReady] = useState(false);
   const [accountError, setAccountError] = useState('');
@@ -37,16 +38,22 @@ export function NeteasePage({ search, activeUrl, ready, onPlay, onNext, onCollec
   const accountRequest = useRef(0);
   const mounted = useRef(true);
   const props = useRef({ onImport });
+  const appliedSearch = useRef<Props['search'] | undefined>(undefined);
   props.current = { onImport };
   useEffect(() => {
     mounted.current = true;
-    void refreshAccount();
-    return () => { mounted.current = false; request.current++; accountRequest.current++; };
+    return () => { mounted.current = false; appliedSearch.current = undefined; request.current++; accountRequest.current++; };
   }, []);
   useEffect(() => {
+    if (active && !accountReady) void refreshAccount();
+    if (!active) setLogin(false);
+  }, [active]);
+  useEffect(() => {
+    if (!active || appliedSearch.current === search) return;
+    appliedSearch.current = search;
     if (search?.query) void loadSongs('search', search.query, 1);
     else { request.current++; setView(null); setSongs(null); setError(''); setBusy(false); }
-  }, [search]);
+  }, [search, active]);
 
   async function loadCollections(page = 1) {
     if (!bridge) return;
@@ -180,11 +187,11 @@ export function NeteasePage({ search, activeUrl, ready, onPlay, onNext, onCollec
         <p>{profile ? '暂无歌单' : '尚未登录网易云'}</p></div>}
       {profile && <Pagination page={collectionPage} hasMore={collectionsMore} disabled={collectionBusy} onChange={page => void loadCollections(page)} />}
     </>}
-    {login && <NeteaseLogin onClose={() => setLogin(false)} onAuthorized={value => {
+    {login && active && <NeteaseLogin onClose={() => setLogin(false)} onAuthorized={value => {
       setProfile(value); setLogin(false); setAccountReady(true); void loadCollections();
     }} />}
   </section>;
-}
+});
 
 function Pagination({ page, hasMore, disabled, onChange }: { page: number; hasMore: boolean; disabled: boolean; onChange(page: number): void }) {
   return <nav className="netease-pagination" aria-label="网易云分页">

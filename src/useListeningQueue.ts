@@ -32,14 +32,19 @@ export function useListeningQueue(options: Options) {
   const activeToken = useRef('');
   const stoppedToken = useRef('');
   const completionHeld = useRef(false);
-  const reservedNext = useRef<{ key: string; random: number } | null>(null);
+  const reservedNext = useRef<{ tracks: Queue['tracks']; order: string; index: number; nextUrl?: string; token: string; mode: PlayMode; random: number } | null>(null);
   const callbacks = useRef(options);
   callbacks.current = options;
   const mode = useRef(playMode);
   mode.current = playMode;
   const upcoming = useCallback((value: Queue, automatic = false) => {
-    const key = JSON.stringify([activeToken.current, value.tracks.map(track => track.url), value.index, value.nextUrl, mode.current]);
-    if (reservedNext.current?.key !== key) reservedNext.current = { key, random: Math.random() };
+    const reserved = reservedNext.current;
+    const order = reserved?.tracks === value.tracks ? reserved.order : JSON.stringify(value.tracks.map(track => track.url));
+    if (!reserved || reserved.order !== order || reserved.index !== value.index ||
+        reserved.nextUrl !== value.nextUrl || reserved.token !== activeToken.current || reserved.mode !== mode.current) {
+      reservedNext.current = { tracks: value.tracks, order, index: value.index, nextUrl: value.nextUrl,
+        token: activeToken.current, mode: mode.current, random: Math.random() };
+    } else reserved.tracks = value.tracks;
     return upcomingTrackIndex(value, mode.current, { automatic, random: () => reservedNext.current!.random });
   }, []);
 

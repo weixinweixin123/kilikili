@@ -4,6 +4,7 @@ import { mkdtemp, mkdir, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createServer } from 'vite';
+import { mainPage } from './electron-test-helpers.mjs';
 
 const require = createRequire(import.meta.url);
 const { _electron } = require(process.env.KILIKILI_PLAYWRIGHT_PATH || 'playwright');
@@ -21,7 +22,7 @@ try {
   delete env.ELECTRON_RUN_AS_NODE;
   app = await _electron.launch({ executablePath: process.env.KILIKILI_ELECTRON_PATH || require('electron'),
     args: [...(packaged ? [] : ['.']), '--smoke-test'], cwd: root, env });
-  const page = await app.firstWindow();
+  const page = await mainPage(app);
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   await page.waitForFunction(() => !document.querySelector('.mode-switch button')?.disabled);

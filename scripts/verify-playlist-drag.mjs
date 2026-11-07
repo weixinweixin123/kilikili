@@ -4,6 +4,7 @@ import { mkdtemp, mkdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createServer } from 'vite';
+import { mainPage, installSourceFixture, selectTestTheme } from './electron-test-helpers.mjs';
 
 const require = createRequire(import.meta.url);
 const { _electron } = require(process.env.KILIKILI_PLAYWRIGHT_PATH || 'playwright');
@@ -16,12 +17,14 @@ try {
   await mkdir(output, { recursive: true });
   await server.listen();
   const env = { ...process.env, VITE_DEV_SERVER_URL: server.resolvedUrls.local[0], SHENGBAN_TEST_DATA_DIR: profile };
+  if (process.env.KILIKILI_ELECTRON_PATH) delete env.VITE_DEV_SERVER_URL;
   delete env.ELECTRON_RUN_AS_NODE;
   app = await _electron.launch({
     executablePath: process.env.KILIKILI_ELECTRON_PATH || require('electron'),
     args: process.env.KILIKILI_ELECTRON_PATH ? ['--smoke-test'] : ['.', '--smoke-test'], cwd: root, env,
   });
-  const page = await app.firstWindow();
+  const page = await mainPage(app);
+  if (process.env.KILIKILI_ELECTRON_PATH) await installSourceFixture(app);
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   page.on('console', message => { if (message.type() === 'error') console.error(message.text()); });
@@ -39,7 +42,7 @@ try {
   });
   await page.reload();
   await page.getByRole('row', { name: 'Song 1', exact: true }).waitFor();
-  if (await page.getByRole('button', { name: '切换浅色模式' }).count()) await page.getByRole('button', { name: '切换浅色模式' }).click();
+  await selectTestTheme(page, '浅色');
   const row = title => page.getByRole('row', { name: title, exact: true });
   const target = page.locator('.playlist-links > button', { hasText: '拖入歌单' });
   const saved = () => page.evaluate(() => window.shengban.loadLibrary());
@@ -68,7 +71,7 @@ try {
   await page.getByRole('button', { name: '播放第 1 首歌曲', exact: true }).click();
   await page.getByRole('button', { name: '暂停', exact: true }).waitFor();
   const playback = () => app.evaluate(({ webContents }) => {
-    const source = webContents.getAllWebContents().find(wc => wc.getURL().includes('/test-source.html'));
+    const source = webContents.getAllWebContents().find(wc => /\/(?:test-source\.html|video\/)/.test(wc.getURL()));
     return source.executeJavaScript(`({ id: performance.timeOrigin, time: document.querySelector('audio').currentTime, paused: document.querySelector('audio').paused })`);
   });
   const before = await playback();
@@ -80,7 +83,7 @@ try {
   await row('Song 2').locator('.track-title-name > span').click();
   await row('Song 3').locator('.track-title-name > span').click({ modifiers: ['Control'] });
   assert.equal(await page.locator('tr[aria-selected="true"]').count(), 2);
-  await page.getByRole('button', { name: '切换深色模式' }).click();
+  await selectTestTheme(page, '深色');
   await dragToPlaylist('Song 2', 'drop-dark');
   assert.deepEqual((await destination()).map(track => track.title), ['Song 1', 'Song 2', 'Song 3']);
   await dragToPlaylist('Local song');
@@ -96,6 +99,8 @@ try {
   await page.mouse.down();
   await page.mouse.move(from.x + 20, from.y + from.height / 2, { steps: 5 });
   await page.mouse.move(to.x + to.width / 3, to.y + 2, { steps: 10 });
+  await page.mouse.move(to.x + to.width / 3 + 1, to.y + 2);
+  await row('Song 1').and(page.locator('.drop-before')).waitFor();
   await page.mouse.up();
   await page.waitForFunction(() => document.querySelector('.track-table tbody tr')?.getAttribute('aria-label') === 'Song 3');
   assert.equal(await page.locator('.track-table tbody tr').count(), 4);
@@ -105,6 +110,7 @@ try {
   await page.mouse.move(cancelFrom.x + 4, cancelFrom.y + cancelFrom.height / 2);
   await page.mouse.down();
   await page.mouse.move(cancelTo.x + 30, cancelTo.y + 15, { steps: 12 });
+  await page.mouse.move(cancelTo.x + 31, cancelTo.y + 15);
   await page.waitForFunction(() => Boolean(document.querySelector('.playlist-drop-target')));
   await page.keyboard.press('Escape');
   await page.mouse.up();

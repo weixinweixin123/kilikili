@@ -17,6 +17,16 @@ export function useMusicLibrary(source: SourceState, inform: (message: string) =
   const currentLibrary = useRef(library);
   currentLibrary.current = library;
   const storedLibrary = useRef<MusicLibrary | null>(null);
+  const writes = useRef(new WeakMap<MusicLibrary, Promise<MusicLibrary>>());
+  const persist = useCallback((value: MusicLibrary) => {
+    let task = writes.current.get(value);
+    if (!task) {
+      task = bridge!.saveLibrary(value).then(saved => { storedLibrary.current = value; return saved; })
+        .finally(() => { writes.current.delete(value); });
+      writes.current.set(value, task);
+    }
+    return task;
+  }, []);
   const metadataAttempted = useRef(new Set<string>());
   const metadataTail = useRef(Promise.resolve());
   const mounted = useRef(false);
@@ -41,12 +51,12 @@ export function useMusicLibrary(source: SourceState, inform: (message: string) =
 
   useEffect(() => {
     if (!ready || storedLibrary.current === library) return;
-    if (bridge) void bridge.saveLibrary(library).then(() => { storedLibrary.current = library; }).catch(() => inform('歌单保存失败，请检查磁盘空间后重试'));
+    if (bridge) void persist(library).catch(() => inform('歌单保存失败，请检查磁盘空间后重试'));
     else {
       try { localStorage.setItem('shengban:library', JSON.stringify(library)); }
       catch { inform('歌单保存失败，浏览器存储空间不足'); }
     }
-  }, [library, ready, inform]);
+  }, [library, ready, inform, persist]);
 
   useEffect(() => {
     if (!ready || !bridge?.videoMetadata) return;
@@ -57,9 +67,21 @@ export function useMusicLibrary(source: SourceState, inform: (message: string) =
         if (!mounted.current) return;
         const metadata = await bridge.videoMetadata(track.url).catch(() => null);
         if (!metadata || !mounted.current) return;
-        setLibrary(previous => ({ ...previous, playlists: previous.playlists.map(item => ({ ...item,
-          tracks: item.tracks.map(current => current.url === track.url ? refreshTrackMetadata(current, metadata) : current),
-        })) }));
+        setLibrary(previous => {
+          let changed = false;
+          const playlists = previous.playlists.map(item => {
+            let itemChanged = false;
+            const tracks = item.tracks.map(current => {
+              if (current.url !== track.url) return current;
+              const next = refreshTrackMetadata(current, metadata);
+              if (JSON.stringify(next) === JSON.stringify(current)) return current;
+              changed = itemChanged = true;
+              return next;
+            });
+            return itemChanged ? { ...item, tracks } : item;
+          });
+          return changed ? { ...previous, playlists } : previous;
+        });
       });
     }
   }, [ready, library]);
@@ -73,19 +95,21 @@ export function useMusicLibrary(source: SourceState, inform: (message: string) =
     setLibrary(previous => {
       let changed = false;
       const playlists = previous.playlists.map(playlist => {
+        let itemChanged = false;
         const urls = new Set<string>();
         const tracks: VideoTrack[] = [];
         for (const track of playlist.tracks) {
           let next = track;
           if (track.url === url || track.url === alias) {
             next = refreshTrackMetadata(track, current);
-            if (JSON.stringify(next) !== JSON.stringify(track)) changed = true;
+            if (JSON.stringify(next) !== JSON.stringify(track)) changed = itemChanged = true;
+            else next = track;
           }
-          if (urls.has(next.url)) { changed = true; continue; }
+          if (urls.has(next.url)) { changed = itemChanged = true; continue; }
           urls.add(next.url);
           tracks.push(next);
         }
-        return { ...playlist, tracks };
+        return itemChanged ? { ...playlist, tracks } : playlist;
       });
       return changed ? { ...previous, playlists } : previous;
     });
@@ -144,8 +168,7 @@ export function useMusicLibrary(source: SourceState, inform: (message: string) =
     if (bridge) {
       // Publish first so later edits cannot be replaced by this save's older response.
       setLibrary(next);
-      const saved = await bridge.saveLibrary(next);
-      storedLibrary.current = saved;
+      await persist(next);
     } else {
       try { localStorage.setItem('shengban:library', JSON.stringify(next)); }
       catch { throw new Error('歌单保存失败，浏览器存储空间不足'); }
@@ -219,7 +242,7 @@ export function useMusicLibrary(source: SourceState, inform: (message: string) =
     const next = importNeteaseCollection(currentLibrary.current, id, name, tracks);
     currentLibrary.current = next;
     setLibrary(next);
-    if (bridge) await bridge.saveLibrary(next);
+    if (bridge) await persist(next);
     else localStorage.setItem('shengban:library', JSON.stringify(next));
     storedLibrary.current = next;
     inform(`已导入 ${tracks.length} 首网易云歌曲${tracks.length > MAX_PLAYLIST_TRACKS ? '，已拆分为多个歌单' : ''}`);

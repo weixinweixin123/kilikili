@@ -55,3 +55,21 @@ test('unexpected loud peaks are limited immediately with stereo balance intact',
   leveler.process([], outputs, true);
   assert.ok(outputs.every(channel => channel.every(sample => sample === 0)));
 });
+
+test('settled bypass copies stereo and mono exactly, handles silence, and can re-enable leveling', () => {
+  const leveler = new LoudnessLeveler();
+  const left = Float32Array.from({ length: 128 }, (_, i) => Math.sin(i) * 0.2);
+  const right = Float32Array.from({ length: 128 }, (_, i) => Math.cos(i) * 0.4);
+  const output = [new Float32Array(128), new Float32Array(128)];
+  leveler.process([left, right], output, false);
+  assert.deepEqual(output, [left, right]);
+  leveler.process([left], output, false);
+  assert.deepEqual(output, [left, left]);
+  leveler.process([], output, false);
+  assert.ok(output.every(channel => channel.every(sample => sample === 0)));
+  const enabled = render(0.05, { seconds: 8, leveler });
+  assert.ok(Math.abs(enabled.rms - 0.1) < 0.005);
+  render(0.2, { seconds: 3, leveler, enabled: false });
+  leveler.process([left, right], output, false);
+  assert.deepEqual(output, [left, right]);
+});

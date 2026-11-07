@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useVirtualizer } from '@tanstack/react-virtual';
 import { ArrowDown, ArrowUp, Check, CheckCheck, Download, Heart, ListMusic, ListPlus, MessageCircle, MoreHorizontal, Music2, Pencil, Play, Plus, RotateCcw, Search, SkipForward, Trash2, Video, X, ListX } from 'lucide-react';
 import { ActionMenu } from './ActionMenu';
 import { formatTime } from '../shared/bilibili.mjs';
@@ -133,8 +134,11 @@ interface ViewProps {
   downloading: boolean;
   downloadedUrls: Set<string>;
 }
-export function PlaylistView({ playlist, ready, loadError, activeUrl, playing, reveal, onRevealComplete, onPlay, onDialog, onRemove, onMove, onReorder, onPlayNext, onImport, onDownload, onComments, onDownloadMany, downloading, downloadedUrls }: ViewProps) {
+export const PlaylistView = memo(function PlaylistView({ playlist, ready, loadError, activeUrl, playing, reveal, onRevealComplete, onPlay, onDialog, onRemove, onMove, onReorder, onPlayNext, onImport, onDownload, onComments, onDownloadMany, downloading, downloadedUrls }: ViewProps) {
   const pageRef = useRef<HTMLElement>(null);
+  const tableRef = useRef<HTMLTableElement>(null);
+  const [listGeometry, setListGeometry] = useState({ top: 0, heading: 48 });
+  const [rowToFocus, setRowToFocus] = useState<{ url: string; center: boolean; reveal?: TrackReveal } | null>(null);
   const [filter, setFilter] = useState('');
   const [selection, setSelection] = useState(new Set<string>());
   const [dragging, setDragging] = useState('');
@@ -147,7 +151,7 @@ export function PlaylistView({ playlist, ready, loadError, activeUrl, playing, r
   const closeMenu = useCallback(() => setMenu(null), []);
   function clearDrag() { drag.current = null; setDragging(''); setDrop(null); }
   function clearSelection() { setSelection(new Set()); selectionAnchor.current = ''; }
-  useLayoutEffect(() => { setFilter(''); setSelection(new Set()); selectionAnchor.current = ''; setFocusedUrl(''); clearDrag(); setMenu(null); }, [playlist.id]);
+  useLayoutEffect(() => { setFilter(''); setSelection(new Set()); selectionAnchor.current = ''; setFocusedUrl(''); setRowToFocus(null); clearDrag(); setMenu(null); }, [playlist.id]);
   useLayoutEffect(() => {
     if (!ready || !reveal || reveal.playlistId !== playlist.id) return;
     setFilter('');
@@ -155,22 +159,8 @@ export function PlaylistView({ playlist, ready, loadError, activeUrl, playing, r
     selectionAnchor.current = reveal.url;
     setFocusedUrl(reveal.url);
     setMenu(null);
-    const frame = requestAnimationFrame(() => {
-      const page = pageRef.current;
-      const row = Array.from(page?.querySelectorAll<HTMLElement>('tr[data-track-url]') || [])
-        .find(node => node.dataset.trackUrl === reveal.url);
-      if (page && row) {
-        // Center within the space below the frozen toolbar, without scrolling the app shell.
-        const heading = page.querySelector<HTMLElement>('.playlist-list-heading')?.offsetHeight || 0;
-        const bounds = row.getBoundingClientRect();
-        page.scrollTop += bounds.top - page.getBoundingClientRect().top - heading
-          - (page.clientHeight - heading - bounds.height) / 2;
-        row.focus({ preventScroll: true });
-      }
-      onRevealComplete?.();
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [ready, reveal, playlist.id, onRevealComplete]);
+    setRowToFocus({ url: reveal.url, center: true, reveal });
+  }, [ready, reveal, playlist.id]);
   useEffect(() => {
     const valid = new Set(playlist.tracks.map(track => track.url));
     setSelection(previous => [...previous].every(url => valid.has(url)) ? previous : new Set([...previous].filter(url => valid.has(url))));
@@ -178,9 +168,66 @@ export function PlaylistView({ playlist, ready, loadError, activeUrl, playing, r
   const cover = playlist.tracks.find(track => track.cover)?.cover;
   const tracks = useMemo(() => playlist.tracks.map((track, index) => ({ track, index })).filter(({ track }) =>
     `${track.title} ${track.artist}`.toLocaleLowerCase().includes(filter.trim().toLocaleLowerCase())), [playlist.tracks, filter]);
+  const virtualized = tracks.length > 80 && !dragging;
+  const virtualizer = useVirtualizer<HTMLElement, HTMLTableRowElement>({
+    count: virtualized ? tracks.length : 0, getScrollElement: () => pageRef.current,
+    estimateSize: () => 47, overscan: 6, enabled: virtualized,
+    getItemKey: useCallback((index: number) => tracks[index].track.url, [tracks]),
+    scrollMargin: listGeometry.top, scrollPaddingStart: listGeometry.heading,
+  });
+  const virtualRows = virtualizer.getVirtualItems();
+  const rows = virtualized ? virtualRows.map(row => ({ ...tracks[row.index], position: row.index })) :
+    tracks.map((row, position) => ({ ...row, position }));
+  const paddingTop = virtualized && virtualRows.length ? Math.max(0, virtualRows[0].start - listGeometry.top) : 0;
+  const paddingBottom = virtualized && virtualRows.length
+    ? Math.max(0, virtualizer.getTotalSize() - (virtualRows.at(-1)!.end - listGeometry.top)) : 0;
+  useLayoutEffect(() => {
+    const page = pageRef.current!, table = tableRef.current!;
+    const update = () => {
+      const top = (table.tHead?.getBoundingClientRect().bottom || table.getBoundingClientRect().top)
+        - page.getBoundingClientRect().top + page.scrollTop;
+      const heading = page.querySelector<HTMLElement>('.playlist-list-heading')?.offsetHeight || 0;
+      setListGeometry(previous => Math.abs(previous.top - top) < 0.5 && previous.heading === heading ? previous : { top, heading });
+    };
+    const observer = new ResizeObserver(update);
+    for (const node of [page, page.querySelector('.playlist-header'), page.querySelector('.playlist-list-heading')]) {
+      if (node) observer.observe(node);
+    }
+    update();
+    return () => observer.disconnect();
+  }, [playlist.id]);
+  useLayoutEffect(() => {
+    if (!rowToFocus) return;
+    const index = tracks.findIndex(item => item.track.url === rowToFocus.url);
+    if (index < 0) return;
+    if (virtualized) virtualizer.scrollToIndex(index, { align: rowToFocus.center ? 'center' : 'auto' });
+    let focusFrame = 0;
+    const frame = requestAnimationFrame(() => {
+      const page = pageRef.current;
+      const row = Array.from(page?.querySelectorAll<HTMLElement>('tr[data-track-url]') || [])
+        .find(node => node.dataset.trackUrl === rowToFocus.url);
+      if (!page || !row) return;
+      if (rowToFocus.center) {
+        const bounds = row.getBoundingClientRect(), heading = listGeometry.heading;
+        page.scrollTop += bounds.top - page.getBoundingClientRect().top - heading
+          - (page.clientHeight - heading - bounds.height) / 2;
+      } else if (!virtualized) row.scrollIntoView({ block: 'nearest' });
+      // Scrolling may replace virtual rows; focus the settled row, not its old DOM node.
+      focusFrame = requestAnimationFrame(() => {
+        const target = Array.from(page.querySelectorAll<HTMLElement>('tr[data-track-url]'))
+          .find(node => node.dataset.trackUrl === rowToFocus.url);
+        if (!target?.getClientRects().length) return;
+        target.focus({ preventScroll: true });
+        if (document.activeElement !== target) return;
+        setRowToFocus(null);
+        if (rowToFocus.reveal) onRevealComplete?.();
+      });
+    });
+    return () => { cancelAnimationFrame(frame); cancelAnimationFrame(focusFrame); };
+  }, [rowToFocus, tracks, virtualRows, virtualized, virtualizer, listGeometry, onRevealComplete]);
   const total = playlist.tracks.reduce((sum, track) => sum + track.duration, 0);
   const selected = playlist.tracks.filter(track => selection.has(track.url));
-  const tabStop = tracks.some(({ track }) => track.url === focusedUrl) ? focusedUrl : tracks[0]?.track.url;
+  const tabStop = rows.some(({ track }) => track.url === focusedUrl) ? focusedUrl : rows[0]?.track.url;
   function selectTrack(url: string, modifiers: { shiftKey?: boolean; ctrlKey?: boolean; metaKey?: boolean } = {}) {
     if (!ready) return;
     const additive = modifiers.ctrlKey || modifiers.metaKey;
@@ -242,12 +289,15 @@ export function PlaylistView({ playlist, ready, loadError, activeUrl, playing, r
       </div> : <h2>歌曲列表 <span>{playlist.tracks.length}</span></h2>}
       <label className="playlist-filter"><Search size={14} /><input aria-label="搜索歌单" value={filter} onChange={event => setFilter(event.target.value)} placeholder="搜索歌单" maxLength={200} /></label>
     </div>
-    <table className="track-table" role="grid" aria-label="歌曲列表" aria-multiselectable="true" onKeyDown={event => {
+    <table ref={tableRef} className="track-table" role="grid" aria-label="歌曲列表" aria-multiselectable="true" aria-rowcount={tracks.length + 1} onKeyDown={event => {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'a') { event.preventDefault(); selectVisible(); }
       if (event.key === 'Escape' && !event.defaultPrevented) { event.preventDefault(); clearSelection(); }
     }}><thead><tr>
       <th className="track-number">#</th><th>标题</th><th className="track-artist">UP主 / 歌手</th><th className="track-duration">时长</th><th className="track-menu-cell"><span className="visually-hidden">操作</span></th></tr></thead>
-      <tbody>{tracks.map(({ track, index }) => <tr key={track.url} data-track-url={track.url}
+      <tbody>
+      {paddingTop > 0 && <tr className="virtual-spacer" aria-hidden="true" style={{ height: paddingTop }}><td colSpan={5} /></tr>}
+      {rows.map(({ track, index, position }) => <tr key={track.url} data-track-url={track.url}
+        ref={virtualized ? virtualizer.measureElement : undefined} data-index={position} aria-rowindex={position + 2}
         tabIndex={track.url === tabStop ? 0 : -1} aria-selected={selection.has(track.url)} aria-label={track.title} draggable={ready}
         className={[track.url === activeUrl ? 'current' : '', selection.has(track.url) ? 'selected-track' : '', dragging === track.url ? 'dragging-track' : '', drop?.url === track.url ? (drop.after ? 'drop-after' : 'drop-before') : ''].filter(Boolean).join(' ')}
         onFocus={() => setFocusedUrl(track.url)}
@@ -292,8 +342,8 @@ export function PlaylistView({ playlist, ready, loadError, activeUrl, playing, r
             const position = tracks.findIndex(item => item.track.url === track.url);
             const next = event.key === 'Home' ? 0 : event.key === 'End' ? tracks.length - 1
               : Math.max(0, Math.min(tracks.length - 1, position + (event.key === 'ArrowDown' ? 1 : -1)));
-            const row = event.currentTarget.parentElement?.children[next] as HTMLElement | undefined;
-            row?.focus();
+            setFocusedUrl(tracks[next].track.url);
+            setRowToFocus({ url: tracks[next].track.url, center: false });
             if ((!event.ctrlKey && !event.metaKey) || event.shiftKey) selectTrack(tracks[next].track.url, event);
           }
         }} onDoubleClick={event => {
@@ -318,7 +368,9 @@ export function PlaylistView({ playlist, ready, loadError, activeUrl, playing, r
             setMenu({ url: track.url, x: rect.right - 190, y: rect.bottom + 4 });
           }}><MoreHorizontal size={17} /></button>
         </div></td>
-      </tr>)}</tbody>
+      </tr>)}
+      {paddingBottom > 0 && <tr className="virtual-spacer" aria-hidden="true" style={{ height: paddingBottom }}><td colSpan={5} /></tr>}
+      </tbody>
     </table>
     {!tracks.length && <div className="playlist-empty"><Video size={36} strokeWidth={1.2} /><p role={loadError ? 'alert' : undefined}>{loadError || (!ready ? '正在读取歌单' : filter ? '没有匹配的视频' : '暂无视频')}</p></div>}
     {menu && menuTrack && <ActionMenu position={menu} onClose={closeMenu} actions={[
@@ -340,7 +392,7 @@ export function PlaylistView({ playlist, ready, loadError, activeUrl, playing, r
         run: () => onRemove(menuHasSelection ? selected.map(track => track.url) : [menuTrack.url]) },
     ]} />}
   </section>;
-}
+});
 
 export function TrashView({ entries, playlists, ready, loadError, onRestore }: {
   entries: TrashEntry[]; playlists: Playlist[]; ready: boolean; loadError?: string; onRestore(ids: string[]): void;

@@ -1,4 +1,9 @@
 let sharedApi;
+const inside = (rect, point) => point.x >= rect.x && point.x <= rect.x + rect.width &&
+  point.y >= rect.y && point.y <= rect.y + rect.height;
+function needsWindowScan(now, lastScan, taskbars, thumbnails, cursor) {
+  return now - lastScan >= 500 || taskbars.some(rect => inside(rect, cursor)) || thumbnails.some(rect => inside(rect, cursor));
+}
 
 function createTaskbarHoverProbe() {
   if (!sharedApi) {
@@ -12,8 +17,8 @@ function createTaskbarHoverProbe() {
     const cursor = user.func('int __stdcall GetCursorPos(_Out_ void *point)');
     const key = user.func('int16_t __stdcall GetAsyncKeyState(int key)');
     let buttonWorker, checking = false, buttonResult, buttonAt = 0, buttonFailed = false;
-    const inside = (rect, point) => point.x >= rect.x && point.x <= rect.x + rect.width &&
-      point.y >= rect.y && point.y <= rect.y + rect.height;
+    const point = Buffer.alloc(8), name = Buffer.alloc(512), rect = Buffer.alloc(16);
+    let lastScan = -Infinity, taskbars = [], thumbnails = [];
     function prepareButtonWorker() {
       if (buttonFailed) return;
       if (!buttonWorker) {
@@ -39,22 +44,26 @@ function createTaskbarHoverProbe() {
     prepareButtonWorker();
     sharedApi = {
       snapshot() {
-        const point = Buffer.alloc(8), name = Buffer.alloc(512), rect = Buffer.alloc(16);
         if (!cursor(point)) throw new Error('Cannot read cursor position');
         const result = { cursor: { x: point.readInt32LE(0), y: point.readInt32LE(4) },
-          pressed: key(1) < 0, taskbars: [], thumbnails: [] };
-        enumerate(handle => {
-          const length = className(handle, name, name.length / 2);
-          const type = name.toString('utf16le', 0, Math.max(0, length) * 2);
-          const target = type === 'TaskListThumbnailWnd' ? result.thumbnails
-            : ['Shell_TrayWnd', 'Shell_SecondaryTrayWnd'].includes(type) ? result.taskbars : null;
-          if (target && visible(handle) && bounds(handle, rect)) {
-            const x = rect.readInt32LE(0), y = rect.readInt32LE(4);
-            const width = rect.readInt32LE(8) - x, height = rect.readInt32LE(12) - y;
-            if (width > 0 && height > 0) target.push({ x, y, width, height });
-          }
-          return 1;
-        }, 0);
+          pressed: key(1) < 0, taskbars, thumbnails };
+        const now = Date.now();
+        if (needsWindowScan(now, lastScan, taskbars, thumbnails, result.cursor)) {
+          result.taskbars = []; result.thumbnails = [];
+          enumerate(handle => {
+            const length = className(handle, name, name.length / 2);
+            const type = name.toString('utf16le', 0, Math.max(0, length) * 2);
+            const target = type === 'TaskListThumbnailWnd' ? result.thumbnails
+              : ['Shell_TrayWnd', 'Shell_SecondaryTrayWnd'].includes(type) ? result.taskbars : null;
+            if (target && visible(handle) && bounds(handle, rect)) {
+              const x = rect.readInt32LE(0), y = rect.readInt32LE(4);
+              const width = rect.readInt32LE(8) - x, height = rect.readInt32LE(12) - y;
+              if (width > 0 && height > 0) target.push({ x, y, width, height });
+            }
+            return 1;
+          }, 0);
+          taskbars = result.taskbars; thumbnails = result.thumbnails; lastScan = now;
+        }
         if (result.taskbars.some(rect => inside(rect, result.cursor))) {
           checkButton(result.cursor);
           if (buttonResult && Date.now() - buttonAt < 600 && inside(buttonResult, result.cursor)) {
@@ -68,4 +77,4 @@ function createTaskbarHoverProbe() {
   return sharedApi;
 }
 
-module.exports = { createTaskbarHoverProbe };
+module.exports = { createTaskbarHoverProbe, needsWindowScan };

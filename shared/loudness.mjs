@@ -14,6 +14,18 @@ export class LoudnessLeveler {
   process(input, output, enabled = true) {
     const frames = output[0]?.length || 0;
     const channels = input.length;
+    if (!enabled && Math.abs(this.gain - 1) < 0.00001 && Math.abs(this.limiterGain - 1) < 0.00001) {
+      this.gain = this.limiterGain = 1;
+      for (let channel = 0; channel < output.length; channel++) {
+        const source = input[channel] || input[0];
+        if (source) {
+          if (source.length < frames) output[channel].fill(0);
+          output[channel].set(source.subarray(0, frames));
+        }
+        else output[channel].fill(0);
+      }
+      return;
+    }
     let energy = 0;
     for (let channel = 0; channel < channels; channel++) {
       for (let i = 0; i < frames; i++) energy += input[channel][i] ** 2;

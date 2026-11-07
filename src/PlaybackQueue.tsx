@@ -1,9 +1,9 @@
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import { ListMusic, Play, SkipForward, X } from 'lucide-react';
 import type { ListeningQueue } from '../shared/listening.mjs';
 import { formatTime } from '../shared/bilibili.mjs';
 
-export function PlaybackQueue({ queue, playing, onPlay, onNext, onRemove, onReorder, onClose, disabled = false }: {
+export const PlaybackQueue = memo(function PlaybackQueue({ queue, playing, onPlay, onNext, onRemove, onReorder, onClose, disabled = false }: {
   queue: ListeningQueue | null; playing: boolean; onPlay(index: number): void;
   onNext(index: number): void; onRemove(url: string): void;
   onReorder(from: string, target: string, after: boolean): void; onClose(): void; disabled?: boolean;
@@ -55,4 +55,4 @@ export function PlaybackQueue({ queue, playing, onPlay, onNext, onRemove, onReor
     {!queue && <div className="queue-empty"><ListMusic size={32} strokeWidth={1.3} /><span>暂无歌曲</span></div>}
     </div>
   </aside>;
-}
+});

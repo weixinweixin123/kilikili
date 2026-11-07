@@ -4,6 +4,7 @@ import { mkdtemp, mkdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createServer } from 'vite';
+import { mainPage, installSourceFixture, selectTestTheme } from './electron-test-helpers.mjs';
 
 const require = createRequire(import.meta.url);
 const { _electron } = require(process.env.KILIKILI_PLAYWRIGHT_PATH || 'playwright');
@@ -16,6 +17,7 @@ try {
   await mkdir(output, { recursive: true });
   await server.listen();
   const env = { ...process.env, VITE_DEV_SERVER_URL: server.resolvedUrls.local[0], SHENGBAN_TEST_DATA_DIR: profile };
+  if (process.env.KILIKILI_ELECTRON_PATH) delete env.VITE_DEV_SERVER_URL;
   delete env.ELECTRON_RUN_AS_NODE;
   const launch = () => _electron.launch({
     executablePath: process.env.KILIKILI_ELECTRON_PATH || require('electron'),
@@ -23,7 +25,8 @@ try {
   });
   const errors = [];
   app = await launch();
-  let page = await app.firstWindow();
+  let page = await mainPage(app);
+  if (process.env.KILIKILI_ELECTRON_PATH) await installSourceFixture(app);
   page.on('pageerror', error => errors.push(error.message));
   await page.waitForFunction(() => !document.querySelector('.mode-switch button')?.disabled);
   if (process.env.KILIKILI_LIVE_CHECK === '1') {
@@ -72,7 +75,7 @@ try {
   });
   await page.reload();
   await page.getByRole('row', { name: 'Song 1', exact: true }).waitFor();
-  if (await page.getByRole('button', { name: '切换浅色模式' }).count()) await page.getByRole('button', { name: '切换浅色模式' }).click();
+  await selectTestTheme(page, '浅色');
   const nav = title => page.locator('.playlist-links > button[title]', { has: page.locator('span', { hasText: new RegExp(`^${title}$`) }) });
   const saved = () => page.evaluate(() => window.shengban.loadLibrary());
   const snapshot = name => page.screenshot({ path: path.join(output, `${name}.png`), scale: 'css' });
@@ -95,7 +98,7 @@ try {
   await page.getByRole('button', { name: '播放第 1 首歌曲', exact: true }).click();
   await page.getByRole('button', { name: '暂停', exact: true }).waitFor();
   const playback = () => app.evaluate(({ webContents }) => {
-    const source = webContents.getAllWebContents().find(contents => contents.getURL().includes('/test-source.html'));
+    const source = webContents.getAllWebContents().find(contents => /\/(?:test-source\.html|video\/)/.test(contents.getURL()));
     return source.executeJavaScript(`({ id: performance.timeOrigin, time: document.querySelector('audio').currentTime, paused: document.querySelector('audio').paused })`);
   });
   const before = await playback();
@@ -166,7 +169,7 @@ try {
   assert.equal((await app.evaluate(() => globalThis.managementQA.requests)).length, 1);
   assert.equal((await saved()).trash.length, 2);
   await app.evaluate(() => { globalThis.managementQA.mode = 'rate-limit'; globalThis.managementQA.requests = []; });
-  await page.getByRole('button', { name: '切换深色模式' }).click();
+  await selectTestTheme(page, '深色');
   await page.getByRole('button', { name: '清除失效视频歌曲', exact: true }).click();
   await dialog.getByText('检查已暂停 · 1 / 3', { exact: true }).waitFor();
   assert.equal((await app.evaluate(() => globalThis.managementQA.requests)).length, 1);
@@ -184,7 +187,7 @@ try {
   await saved();
   await app.close();
   app = await launch();
-  page = await app.firstWindow();
+  page = await mainPage(app);
   page.on('pageerror', error => errors.push(error.message));
   await page.getByRole('heading', { name: '第三歌单', exact: true }).waitFor();
   assert.deepEqual(await playlistOrder(), ['第二歌单', '我喜欢的', '第三歌单', '回收站']);

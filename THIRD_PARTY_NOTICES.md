@@ -8,6 +8,9 @@ This project uses:
   These packages are used without source modifications. The project-owned processor
   subclasses SoundTouchProcessorBase to add output prebuffering and is bundled by Vite.
 - React and React DOM, MIT. Source: https://github.com/facebook/react
+- @tanstack/react-virtual and @tanstack/virtual-core, MIT.
+  Source: https://github.com/TanStack/virtual
+  Used without source modifications for bounded playlist rendering.
 - Lucide, ISC. Source: https://github.com/lucide-icons/lucide
 - Koffi, MIT. Source: https://github.com/Koromix/koffi
   Used to call Windows DWM/GDI for video-cover taskbar thumbnails.

@@ -1,10 +1,10 @@
 const { parentPort } = require('node:worker_threads');
-const methods = new Set(['login_status', 'login_qr_key', 'login_qr_create', 'login_qr_check',
-  'user_playlist', 'cloudsearch', 'playlist_detail', 'song_detail', 'song_url_v1']);
-const api = require('NeteaseCloudMusicApi');
+const { createEndpointApi, methods } = require('./netease-endpoints.cjs');
+const allowed = new Set(methods);
+const api = createEndpointApi();
 parentPort.on('message', async ({ id, name, input }) => {
   try {
-    if (!methods.has(name)) throw new Error('unsupported');
+    if (!allowed.has(name)) throw new Error('unsupported');
     const result = await api[name](input);
     parentPort.postMessage({ id, body: result.body });
   } catch (error) {

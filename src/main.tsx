@@ -1,16 +1,16 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
-import { App } from './App';
-import { TaskbarPopup } from './TaskbarPopup';
 import { applyTheme } from './theme';
 import type { WebTheme } from './types';
 import './styles.css';
 
 async function mount() {
   if (window.kilikiliTaskbar) {
+    const { TaskbarPopup } = await import('./TaskbarPopup');
     ReactDOM.createRoot(document.getElementById('root')!).render(<React.StrictMode><TaskbarPopup /></React.StrictMode>);
     return;
   }
+  const appModule = import('./App');
   let initialNotice = '';
   let initialFontScale = 1;
   let initialPageScale = 1;
@@ -40,6 +40,7 @@ async function mount() {
     document.documentElement.style.zoom = String(initialPageScale);
     document.documentElement.style.setProperty('--page-scale', String(initialPageScale));
   }
+  const { App } = await appModule;
   ReactDOM.createRoot(document.getElementById('root')!).render(
     <React.StrictMode><App initialNotice={initialNotice} initialFontScale={initialFontScale} initialPageScale={initialPageScale} initialWebTheme={initialWebTheme} /></React.StrictMode>,
   );
