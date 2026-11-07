@@ -6,7 +6,7 @@ import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { canonicalVideoUrl } from '../shared/library.mjs';
 const require = createRequire(import.meta.url);
-const { createAudioDownloader, audioFilename, audioUrl, MAX_AUDIO_BYTES } = require('../electron/audio-download.cjs');
+const { createAudioDownloader, createAudioTransfer, audioFilename, audioUrl, MAX_AUDIO_BYTES } = require('../electron/audio-download.cjs');
 const url = 'https://www.bilibili.com/video/av170001/';
 const cdn = 'https://upos.example.bilivideo.com/audio.m4a';
 const bytes = Buffer.concat([Buffer.from([0, 0, 0, 24]), Buffer.from('ftypM4A '), Buffer.alloc(2048, 0x20)]);
@@ -168,4 +168,14 @@ test('unwritable destination fails without replacing its contents', async () => 
     assert.deepEqual(await readdir(f.directory), ['song.m4a']);
     assert.deepEqual(await readdir(f.filePath), []);
   } finally { await f.close(); }
+});
+
+test('background transfer applies the cache byte limit and removes partial data', async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'kilikili-transfer-limit-'));
+  const destination = path.join(directory, 'cache.m4a');
+  const transfer = createAudioTransfer({ fetch: async () => media() });
+  try {
+    await assert.rejects(transfer.save({ urls: [cdn] }, destination, { controller: new AbortController(), limitBytes: 64 }));
+    assert.deepEqual(await readdir(directory), []);
+  } finally { await rm(directory, { recursive: true, force: true }); }
 });

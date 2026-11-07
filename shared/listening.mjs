@@ -1,4 +1,13 @@
-import { editTrackFields, libraryTrackEdits, MAX_PLAYLIST_TRACKS, normalizeTrack, reorderTracks, trackIdentity } from './library.mjs';
+import { editTrackFields, libraryTrackEdits, MAX_PLAYLIST_TRACKS, nextTrackIndex, normalizeTrack, reorderTracks, trackIdentity } from './library.mjs';
+
+/** Reserve the same random song for prefetch and actual advancement.
+ * @param {ListeningQueue} queue @param {'order'|'loop'|'single'|'shuffle'} mode
+ * @param {{automatic?: boolean, random?: () => number}} options */
+export function upcomingTrackIndex(queue, mode, { automatic = false, random = Math.random } = {}) {
+  const scheduled = queue.tracks.findIndex(track => track.url === queue.nextUrl);
+  if (scheduled >= 0 && !(automatic && mode === 'single')) return scheduled;
+  return nextTrackIndex(queue.tracks, queue.index, mode, { automatic, random });
+}
 
 /** @typedef {{playlistId: string, tracks: import('./library.mjs').VideoTrack[], index: number, past: number[], nextUrl?: string}} ListeningQueue */
 

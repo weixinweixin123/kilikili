@@ -1,6 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { enqueueNext, normalizeQueue, normalizeWorkspace, reorderQueue, replaceQueueTracks } from '../shared/listening.mjs';
+import { enqueueNext, normalizeQueue, normalizeWorkspace, reorderQueue, replaceQueueTracks, upcomingTrackIndex } from '../shared/listening.mjs';
+
+test('prefetched next selection honors scheduled, end of list, repeat and reserved shuffle choice', () => {
+  const tracks = [1, 2, 3].map(track);
+  const current = { playlistId: 'favorites', tracks, index: 0, past: [] };
+  assert.equal(upcomingTrackIndex(current, 'order', { automatic: true }), 1);
+  assert.equal(upcomingTrackIndex({ ...current, index: 2 }, 'order', { automatic: true }), -1);
+  assert.equal(upcomingTrackIndex({ ...current, index: 2 }, 'loop', { automatic: true }), 0);
+  assert.equal(upcomingTrackIndex({ ...current, nextUrl: track(3).url }, 'order'), 2);
+  assert.equal(upcomingTrackIndex({ ...current, nextUrl: track(3).url }, 'single', { automatic: true }), 0);
+  assert.equal(upcomingTrackIndex(current, 'shuffle', { automatic: true, random: () => .8 }),
+    upcomingTrackIndex(current, 'shuffle', { random: () => .8 }));
+});
 
 const track = id => ({ url: `https://www.bilibili.com/video/av${id}/`, title: `Song ${id}`, artist: 'Artist', duration: 20, cover: '' });
 const queue = () => ({ playlistId: 'favorites', tracks: [1, 2, 3, 4].map(track), index: 1, past: [0, 3], nextUrl: track(3).url });

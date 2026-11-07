@@ -29,6 +29,13 @@ exports.readMedia = `(() => {
     title: metadata?.title || document.querySelector('h1')?.textContent?.trim() || document.title,
     artist: metadata?.artist || owner || document.querySelector('.up-info-container .up-name, .up-info--right .up-name')?.textContent?.trim() || '',
     time: media.currentTime,
+    buffered: (() => {
+      for (let i = 0; i < (media.buffered?.length || 0); i++) {
+        if (media.buffered.start(i) <= media.currentTime && media.buffered.end(i) >= media.currentTime)
+          return media.buffered.end(i) - media.currentTime;
+      }
+      return 0;
+    })(),
     duration: media.duration,
     paused: media.paused,
     volume: media.volume,

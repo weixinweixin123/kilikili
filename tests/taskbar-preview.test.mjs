@@ -13,7 +13,7 @@ function picture(width = 640, height = 360) {
 }
 const response = () => ({ ok: true, headers: new Headers({ 'content-type': 'image/png' }),
   body: (async function* () { yield Buffer.from([1, 2, 3]); })() });
-function fixture(fetch = async () => response()) {
+function fixture(fetch = async () => response(), options = {}) {
   const window = new EventEmitter();
   const handlers = new Map(), calls = [], errors = [];
   const buffer = Buffer.alloc(8); buffer.writeBigUInt64LE(123n);
@@ -25,7 +25,7 @@ function fixture(fetch = async () => response()) {
     invalidate: (...args) => calls.push(['invalidate', ...args]),
     show: (handle, image) => calls.push(['show', handle, image.getSize()]) };
   const preview = createTaskbarPreview(window, { api, platform: 'win32', fetch,
-    nativeImage: { createFromBuffer: () => picture() }, onError: (...args) => errors.push(args) });
+    nativeImage: { createFromBuffer: () => picture() }, onError: (...args) => errors.push(args), ...options });
   const emit = () => { const bounds = Buffer.alloc(8); bounds.writeUInt32LE((320 << 16) | 180); handlers.get(THUMBNAIL_MESSAGE)?.(Buffer.alloc(8), bounds); };
   return { window, handlers, calls, errors, preview, emit, api };
 }
@@ -111,5 +111,23 @@ test('native draw failure restores the normal preview and repeated disposal is h
     f.preview.dispose();
     assert.equal(removed, 1);
     assert.deepEqual(f.calls.slice(-2), [['enable', 123n, false], ['invalidate', 123n]]);
+  } finally { f.preview.dispose(); }
+});
+
+test('interactive hover receives native thumbnail requests even without artwork and can refresh cached previews', () => {
+  let requests = 0;
+  const f = fixture(undefined, { fallbackImage: picture(256, 256), onThumbnailRequested: () => { requests++; } });
+  try {
+    f.emit();
+    assert.equal(requests, 1);
+    assert.equal(f.calls.at(-1)[0], 'show');
+    f.preview.invalidate();
+    assert.equal(f.calls.at(-1)[0], 'invalidate');
+    f.preview.update('');
+    f.emit();
+    assert.equal(requests, 2);
+    f.preview.dispose();
+    f.emit();
+    assert.equal(requests, 2);
   } finally { f.preview.dispose(); }
 });

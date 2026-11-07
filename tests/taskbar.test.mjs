@@ -54,7 +54,7 @@ test('deduplicates timeline polling updates but refreshes after window show', ()
   const { window, calls, controller } = fixture();
   controller.update({ title: 'One', available: true });
   const count = calls.length;
-  controller.update({ title: 'One', available: true, ignoredTime: 20 });
+  controller.update({ title: 'One', available: true, time: 20, duration: 180, volume: 0.4, muted: true, sourceKey: 'new' });
   assert.equal(calls.length, count);
   window.emit('show');
   assert.equal(calls.length, count + 1);
@@ -65,6 +65,7 @@ test('deduplicates timeline polling updates but refreshes after window show', ()
 test('normalizes untrusted payloads, is inert after destruction and skips Windows APIs elsewhere', () => {
   assert.deepEqual(normalizeTaskbarState(null), {
     title: '', cover: '', playing: false, available: false, canPrevious: false, canNext: false, locked: false,
+    artist: '', time: 0, duration: 0, volume: 0.75, muted: false, audioReady: false, sourceKey: '',
   });
   const normalized = normalizeTaskbarState({ title: 'a\nb\u0000', available: 'true' });
   assert.equal(normalized.title, 'a b');
@@ -76,6 +77,20 @@ test('normalizes untrusted payloads, is inert after destruction and skips Window
   destroy();
   controller.update({ title: 'Ignored' });
   assert.equal(window.title, 'Track - kilikili');
+});
+
+test('popup timeline and volume are finite, bounded and strictly typed', () => {
+  const state = normalizeTaskbarState({ duration: 100, time: 300, volume: -1, muted: 'true', audioReady: true, artist: 'A\nB' });
+  assert.equal(state.time, 100);
+  assert.equal(state.volume, 0);
+  assert.equal(state.muted, false);
+  assert.equal(state.audioReady, true);
+  assert.equal(state.artist, 'A B');
+  const invalid = normalizeTaskbarState({ duration: Infinity, time: NaN, volume: Infinity, sourceKey: {} });
+  assert.equal(invalid.duration, 0);
+  assert.equal(invalid.time, 0);
+  assert.equal(invalid.volume, 0.75);
+  assert.equal(invalid.sourceKey, '');
 });
 
 test('retries toolbar registration after Windows taskbar becomes ready', () => {

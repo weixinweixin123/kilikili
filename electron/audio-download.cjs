@@ -22,10 +22,8 @@ function audioUrl(value) {
   } catch { return ''; }
 }
 
-function createAudioDownloader({ canonicalVideoUrl, fetch: request, choosePath, onProgress = () => {}, files = fs,
-  idleMs = 30000, metadataMs = 15000 }) {
-  let active;
-  const emit = (task, phase, received = 0, total = 0) => onProgress({ id: task.id, phase, received, total });
+function createAudioTransfer({ fetch: request, files = fs, idleMs = 30000, metadataMs = 15000 }) {
+  const emit = (task, phase, received = 0, total = 0) => task.onProgress?.(phase, received, total);
   async function json(endpoint, task) {
     const response = await request(endpoint, { redirect: 'error', credentials: 'include',
       headers: { Referer: referer }, signal: AbortSignal.any([task.controller.signal, AbortSignal.timeout(metadataMs)]) });
@@ -46,13 +44,15 @@ function createAudioDownloader({ canonicalVideoUrl, fetch: request, choosePath, 
     const play = new URL('https://api.bilibili.com/x/player/playurl');
     play.search = new URLSearchParams({ avid: String(data.aid), cid: String(part.cid), fnval: '16', fnver: '0', fourk: '1' }).toString();
     const media = await json(play.href, task);
-    if (media.is_preview || media.is_drm || media.drm_tech_type > 0) throw new Error('该视频仅提供试看或受保护音频，无法导出');
+    if (media.is_preview || media.is_drm || media.drm_tech_type > 0) throw new Error('该视频仅提供试看或受保护音频，无法下载');
     const audio = (Array.isArray(media.dash?.audio) ? media.dash.audio : [])
       .filter(item => /^audio\/mp4$/i.test(item.mimeType || item.mime_type || '') && /^mp4a\./i.test(item.codecs || ''))
       .sort((a, b) => (b.bandwidth || 0) - (a.bandwidth || 0));
     for (const item of audio) {
       const urls = [...new Set([item.baseUrl || item.base_url, ...(item.backupUrl || item.backup_url || [])].map(audioUrl).filter(Boolean))];
-      if (urls.length) return { urls, title: page > 1 ? part.part || data.title : data.title };
+      if (urls.length) return { urls, title: page > 1 ? part.part || data.title : data.title,
+        aliases: [data.bvid, Number.isSafeInteger(data.aid) && data.aid > 0 ? `av${data.aid}` : '']
+          .filter(Boolean).map(identity => `https://www.bilibili.com/video/${identity}/${page > 1 ? `?p=${page}` : ''}`) };
     }
     throw new Error('该视频暂未提供可下载的独立音轨');
   }
@@ -69,7 +69,8 @@ function createAudioDownloader({ canonicalVideoUrl, fetch: request, choosePath, 
       const contentType = response.headers.get('content-type') || '';
       if (!/^(audio\/|video\/mp4|application\/(octet-stream|mp4))/i.test(contentType)) throw new Error('音轨格式无效');
       const total = Number(response.headers.get('content-length')) || 0;
-      if (total < 0 || total > MAX_AUDIO_BYTES) throw new Error('音频文件超过 2 GB');
+      const limit = task.limitBytes || MAX_AUDIO_BYTES;
+      if (total < 0 || total > limit) throw new Error('音频文件超过大小限制');
       handle = await files.open(temporary, 'w');
       reader = response.body.getReader();
       let received = 0, prefix = Buffer.alloc(0), verified = false, lastProgress = 0;
@@ -80,7 +81,7 @@ function createAudioDownloader({ canonicalVideoUrl, fetch: request, choosePath, 
         resetTimeout();
         if (done) break;
         received += value.byteLength;
-        if (received > MAX_AUDIO_BYTES) throw new Error('音频文件超过 2 GB');
+        if (received > limit) throw new Error('音频文件超过大小限制');
         if (!verified) {
           prefix = Buffer.concat([prefix, Buffer.from(value.subarray(0, Math.max(0, 12 - prefix.length)))]);
           if (prefix.length >= 12) {
@@ -102,25 +103,10 @@ function createAudioDownloader({ canonicalVideoUrl, fetch: request, choosePath, 
     }
   }
   return {
-    async download(input) {
-      if (active) throw new Error('已有音频正在下载，请等待完成或取消');
-      const url = canonicalVideoUrl(input?.url);
-      if (!url || typeof input?.id !== 'string' || !/^[a-zA-Z0-9_-]{1,80}$/.test(input.id)) throw new Error('请选择有效的 B站歌曲');
-      const task = { id: input.id, controller: new AbortController() };
-      task.finished = new Promise(resolve => { task.finish = resolve; });
-      active = task;
-      let temporary;
+    resolve,
+    async save(audio, destination, task) {
+      const temporary = `${destination}.${randomUUID()}.part`;
       try {
-        emit(task, 'resolving');
-        const audio = await resolve(url, task);
-        task.controller.signal.throwIfAborted();
-        emit(task, 'choosing');
-        const chosen = await choosePath(audioFilename(input.title || audio.title));
-        task.controller.signal.throwIfAborted();
-        if (chosen.canceled || !chosen.filePath) return { canceled: true };
-        if (path.extname(chosen.filePath).toLowerCase() !== '.m4a') throw new Error('请使用 .m4a 扩展名保存音频');
-        temporary = `${chosen.filePath}.${randomUUID()}.part`;
-        // Only the main process resolves CDN addresses. Failed attempts never touch the final file.
         let complete = false;
         for (const candidate of audio.urls) {
           task.controller.signal.throwIfAborted();
@@ -132,8 +118,37 @@ function createAudioDownloader({ canonicalVideoUrl, fetch: request, choosePath, 
         if (!complete) throw new Error('音轨下载失败，请检查网络或稍后重试');
         task.controller.signal.throwIfAborted();
         emit(task, 'saving');
-        await files.rename(temporary, chosen.filePath);
-        temporary = undefined;
+        await files.rename(temporary, destination);
+      } finally { await files.unlink(temporary).catch(() => {}); }
+    },
+  };
+}
+
+function createAudioDownloader({ canonicalVideoUrl, fetch: request, choosePath, onProgress = () => {}, files = fs,
+  idleMs = 30000, metadataMs = 15000 }) {
+  const transfer = createAudioTransfer({ fetch: request, files, idleMs, metadataMs });
+  let active;
+  const emit = (task, phase, received = 0, total = 0) => onProgress({ id: task.id, phase, received, total });
+  return {
+    async download(input) {
+      if (active) throw new Error('已有音频正在下载，请等待完成或取消');
+      const url = canonicalVideoUrl(input?.url);
+      if (!url || typeof input?.id !== 'string' || !/^[a-zA-Z0-9_-]{1,80}$/.test(input.id)) throw new Error('请选择有效的 B站歌曲');
+      const task = { id: input.id, controller: new AbortController() };
+      task.onProgress = (phase, received, total) => emit(task, phase, received, total);
+      task.finished = new Promise(resolve => { task.finish = resolve; });
+      active = task;
+      try {
+        emit(task, 'resolving');
+        const audio = await transfer.resolve(url, task);
+        task.controller.signal.throwIfAborted();
+        emit(task, 'choosing');
+        const chosen = await choosePath(audioFilename(input.title || audio.title));
+        task.controller.signal.throwIfAborted();
+        if (chosen.canceled || !chosen.filePath) return { canceled: true };
+        if (path.extname(chosen.filePath).toLowerCase() !== '.m4a') throw new Error('请使用 .m4a 扩展名保存音频');
+        // Only the main process resolves CDN addresses. Failed attempts never touch the final file.
+        await transfer.save(audio, chosen.filePath, task);
         return { canceled: false, filePath: chosen.filePath };
       } catch (error) {
         if (task.controller.signal.aborted) return { canceled: true };
@@ -141,7 +156,6 @@ function createAudioDownloader({ canonicalVideoUrl, fetch: request, choosePath, 
         if (error.name === 'TimeoutError') throw new Error('B站响应超时，请稍后重试');
         throw error;
       } finally {
-        if (temporary) await files.unlink(temporary).catch(() => {});
         if (active === task) active = undefined;
         task.finish();
       }
@@ -157,4 +171,4 @@ function createAudioDownloader({ canonicalVideoUrl, fetch: request, choosePath, 
   };
 }
 
-module.exports = { createAudioDownloader, audioFilename, audioUrl, MAX_AUDIO_BYTES };
+module.exports = { createAudioDownloader, createAudioTransfer, audioFilename, audioUrl, MAX_AUDIO_BYTES };

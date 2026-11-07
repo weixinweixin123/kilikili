@@ -26,6 +26,13 @@ test('reads the playing media and ignores unloaded/live elements', () => {
   assert.equal(runInNewContext(readMedia, context([])), null);
 });
 
+test('buffer ahead reflects the range containing playback rather than unrelated seek ranges', () => {
+  const media = makeMedia({ currentTime: 12, buffered: { length: 2, start: index => [0, 10][index], end: index => [5, 28][index] } });
+  assert.equal(runInNewContext(readMedia, context([media])).buffered, 16);
+  media.currentTime = 7;
+  assert.equal(runInNewContext(readMedia, context([media])).buffered, 0);
+});
+
 test('cover follows the current video data and rejects stale SPA metadata', () => {
   const ctx = context([makeMedia({ poster: 'https://i0.hdslb.com/poster.jpg' })]);
   ctx.location.pathname = '/video/BV1xx411c7mD/';

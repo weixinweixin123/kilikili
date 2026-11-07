@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowDown, ArrowUp, Check, CheckCheck, Download, Heart, ListMusic, ListPlus, MoreHorizontal, Music2, Pencil, Play, Plus, RotateCcw, Search, SkipForward, Trash2, Video, X, ListX } from 'lucide-react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { ArrowDown, ArrowUp, Check, CheckCheck, Download, Heart, ListMusic, ListPlus, MessageCircle, MoreHorizontal, Music2, Pencil, Play, Plus, RotateCcw, Search, SkipForward, Trash2, Video, X, ListX } from 'lucide-react';
 import { ActionMenu } from './ActionMenu';
 import { formatTime } from '../shared/bilibili.mjs';
 import { MAX_PLAYLIST_TRACKS, TRASH_PLAYLIST_ID } from '../shared/library.mjs';
@@ -110,12 +110,16 @@ export function PlaylistSidebar({ playlists, selectedId, ready, trashCount, onSe
   </section>;
 }
 
+export interface TrackReveal { playlistId: string; url: string; }
+
 interface ViewProps {
   playlist: Playlist;
   ready: boolean;
   loadError?: string;
   activeUrl: string;
   playing: boolean;
+  reveal?: TrackReveal | null;
+  onRevealComplete?(): void;
   onPlay(index?: number): void;
   onDialog(dialog: LibraryDialog): void;
   onRemove(urls: string[]): void;
@@ -123,10 +127,14 @@ interface ViewProps {
   onReorder(from: string, target: string, after: boolean): void;
   onPlayNext(track: VideoTrack): void;
   onImport(): void;
-  onExport(track: VideoTrack): void;
-  exporting: boolean;
+  onDownload(track: VideoTrack): void;
+  onComments(track: VideoTrack): void;
+  onDownloadMany(tracks: VideoTrack[]): void;
+  downloading: boolean;
+  downloadedUrls: Set<string>;
 }
-export function PlaylistView({ playlist, ready, loadError, activeUrl, playing, onPlay, onDialog, onRemove, onMove, onReorder, onPlayNext, onImport, onExport, exporting }: ViewProps) {
+export function PlaylistView({ playlist, ready, loadError, activeUrl, playing, reveal, onRevealComplete, onPlay, onDialog, onRemove, onMove, onReorder, onPlayNext, onImport, onDownload, onComments, onDownloadMany, downloading, downloadedUrls }: ViewProps) {
+  const pageRef = useRef<HTMLElement>(null);
   const [filter, setFilter] = useState('');
   const [selection, setSelection] = useState(new Set<string>());
   const [dragging, setDragging] = useState('');
@@ -139,7 +147,30 @@ export function PlaylistView({ playlist, ready, loadError, activeUrl, playing, o
   const closeMenu = useCallback(() => setMenu(null), []);
   function clearDrag() { drag.current = null; setDragging(''); setDrop(null); }
   function clearSelection() { setSelection(new Set()); selectionAnchor.current = ''; }
-  useEffect(() => { setFilter(''); setSelection(new Set()); selectionAnchor.current = ''; setFocusedUrl(''); clearDrag(); setMenu(null); }, [playlist.id]);
+  useLayoutEffect(() => { setFilter(''); setSelection(new Set()); selectionAnchor.current = ''; setFocusedUrl(''); clearDrag(); setMenu(null); }, [playlist.id]);
+  useLayoutEffect(() => {
+    if (!ready || !reveal || reveal.playlistId !== playlist.id) return;
+    setFilter('');
+    setSelection(new Set([reveal.url]));
+    selectionAnchor.current = reveal.url;
+    setFocusedUrl(reveal.url);
+    setMenu(null);
+    const frame = requestAnimationFrame(() => {
+      const page = pageRef.current;
+      const row = Array.from(page?.querySelectorAll<HTMLElement>('tr[data-track-url]') || [])
+        .find(node => node.dataset.trackUrl === reveal.url);
+      if (page && row) {
+        // Center within the space below the frozen toolbar, without scrolling the app shell.
+        const heading = page.querySelector<HTMLElement>('.playlist-list-heading')?.offsetHeight || 0;
+        const bounds = row.getBoundingClientRect();
+        page.scrollTop += bounds.top - page.getBoundingClientRect().top - heading
+          - (page.clientHeight - heading - bounds.height) / 2;
+        row.focus({ preventScroll: true });
+      }
+      onRevealComplete?.();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [ready, reveal, playlist.id, onRevealComplete]);
   useEffect(() => {
     const valid = new Set(playlist.tracks.map(track => track.url));
     setSelection(previous => [...previous].every(url => valid.has(url)) ? previous : new Set([...previous].filter(url => valid.has(url))));
@@ -174,7 +205,7 @@ export function PlaylistView({ playlist, ready, loadError, activeUrl, playing, o
   const menuIndex = playlist.tracks.findIndex(track => track.url === menu?.url);
   const menuTrack = playlist.tracks[menuIndex];
   const menuHasSelection = selected.length > 1 && selection.has(menuTrack?.url);
-  return <section className="playlist-page" aria-label="歌单内容" onClick={event => {
+  return <section className="playlist-page" ref={pageRef} aria-label="歌单内容" onClick={event => {
     if (event.target === event.currentTarget) clearSelection();
   }}>
     <header className="playlist-header">
@@ -188,11 +219,11 @@ export function PlaylistView({ playlist, ready, loadError, activeUrl, playing, o
           <button className="command primary" disabled={!ready || !playlist.tracks.length} onClick={() => onPlay(0)}><Play size={15} fill="currentColor" />播放全部</button>
           <button className="command" disabled={!ready} onClick={() => onDialog({ type: 'link', playlist })}><Plus size={16} />添加视频</button>
           <button className="command" disabled={!ready} onClick={onImport}><Music2 size={16} />导入本地歌曲</button>
-          <button className="icon-button" title="清除失效视频歌曲" aria-label="清除失效视频歌曲"
-            disabled={!ready || !playlist.tracks.some(track => track.kind !== 'local')} onClick={() => onDialog({ type: 'cleanup', playlist })}><ListX size={17} /></button>
+          <button className="command" title="清除失效视频歌曲" aria-label="清除失效视频歌曲"
+            disabled={!ready || !playlist.tracks.some(track => track.kind !== 'local')} onClick={() => onDialog({ type: 'cleanup', playlist })}><ListX size={16} />清除失效歌曲</button>
           {playlist.id !== 'favorites' && <>
-            <button className="icon-button" title="重命名歌单" aria-label="重命名歌单" onClick={() => onDialog({ type: 'rename', playlist })}><Pencil size={16} /></button>
-            <button className="icon-button" title="删除歌单" aria-label="删除歌单" onClick={() => onDialog({ type: 'delete', playlist })}><Trash2 size={16} /></button>
+            <button className="command" title="重命名歌单" aria-label="重命名歌单" onClick={() => onDialog({ type: 'rename', playlist })}><Pencil size={16} />重命名歌单</button>
+            <button className="command" title="删除歌单" aria-label="删除歌单" onClick={() => onDialog({ type: 'delete', playlist })}><Trash2 size={16} />删除歌单</button>
           </>}
         </div>
       </div>
@@ -200,6 +231,11 @@ export function PlaylistView({ playlist, ready, loadError, activeUrl, playing, o
     <div className="playlist-list-heading">
       {selected.length > 0 ? <div className="track-selection-bar" role="region" aria-label="批量操作">
         <span>已选 {selected.length} 首</span>
+        <button className="icon-button" disabled={!ready || selected.length === playlist.tracks.length}
+          aria-label="全选所有歌曲" title="全选所有歌曲"
+          onClick={() => setSelection(new Set(playlist.tracks.map(track => track.url)))}><CheckCheck size={16} /></button>
+        <button className="icon-button" disabled={!ready || downloading || !selected.some(track => track.kind !== 'local' && !downloadedUrls.has(track.url))}
+          aria-label="下载所选歌曲" title="下载所选歌曲" onClick={() => onDownloadMany(selected)}><Download size={16} /></button>
         <button className="icon-button" disabled={!ready} aria-label="将所选歌曲加入歌单" title="加入歌单" onClick={() => onDialog({ type: 'collect-many', tracks: selected, selectedId: playlist.id })}><ListPlus size={16} /></button>
         <button className="icon-button" disabled={!ready} aria-label="将所选歌曲移入回收站" title="移入回收站" onClick={() => onRemove(selected.map(track => track.url))}><Trash2 size={16} /></button>
         <button className="icon-button" aria-label="取消选择" title="取消选择" onClick={clearSelection}><X size={16} /></button>
@@ -264,7 +300,14 @@ export function PlaylistView({ playlist, ready, loadError, activeUrl, playing, o
           if (ready && !(event.target as HTMLElement).closest('button, input')) onPlay(index);
         }}>
         <td className="track-number"><button aria-label={`播放第 ${index + 1} 首歌曲`} title="播放" onClick={event => { if (event.detail < 2) onPlay(index); }}><span>{track.url === activeUrl && playing ? <span className="playing-bars"><i /><i /><i /></span> : String(index + 1).padStart(2, '0')}</span><Play size={13} /></button></td>
-        <td><div className="track-title" title={track.title}>{track.cover && <img draggable={false} src={track.cover} alt="" referrerPolicy="no-referrer" loading="lazy" />}<span className="track-title-name"><span>{track.title}</span><button className="track-title-edit" disabled={!ready} title="重命名歌曲" aria-label={`重命名歌曲：${track.title}`} onClick={() => onDialog({ type: 'rename-track', playlist, track })}><Pencil size={11} /></button></span></div></td>
+        <td><div className="track-title" title={track.title}>
+          <span className="track-cover">
+            {track.cover ? <img draggable={false} src={track.cover} alt="" referrerPolicy="no-referrer" loading="lazy" /> : <Music2 size={17} />}
+          </span>
+          <span className="track-download-status">{track.kind !== 'local' && downloadedUrls.has(track.url) &&
+            <span className="track-downloaded" role="img" aria-label="已下载" title="已下载"><Check size={12} strokeWidth={2.8} /></span>}</span>
+          <span className="track-title-name"><span>{track.title}</span><button className="track-title-edit" disabled={!ready} title="重命名歌曲" aria-label={`重命名歌曲：${track.title}`} onClick={() => onDialog({ type: 'rename-track', playlist, track })}><Pencil size={11} /></button></span>
+        </div></td>
         <td className="track-artist"><button className="track-artist-edit" title={track.artist || '编辑 UP主 / 歌手'} aria-label={`编辑 UP主 / 歌手：${track.title}`} onClick={() => onDialog({ type: 'rename-artist', playlist, track })}>{track.artist || '-'}<Pencil size={11} /></button></td>
         <td className="track-duration">{track.duration ? formatTime(track.duration) : '--:--'}</td>
         <td className="track-menu-cell"><div className="track-actions">
@@ -281,7 +324,9 @@ export function PlaylistView({ playlist, ready, loadError, activeUrl, playing, o
     {menu && menuTrack && <ActionMenu position={menu} onClose={closeMenu} actions={[
       { label: '播放', icon: Play, run: () => onPlay(menuIndex) },
       { label: '下一首播放', icon: SkipForward, run: () => onPlayNext(menuTrack) },
-      ...(menuTrack.kind !== 'local' ? [{ label: '导出歌曲音频', icon: Download, disabled: exporting, run: () => onExport(menuTrack) }] : []),
+      ...(menuTrack.kind !== 'local' ? [{ label: '查看B站评论', icon: MessageCircle, run: () => onComments(menuTrack) }] : []),
+      ...(menuTrack.kind !== 'local' ? [{ label: downloadedUrls.has(menuTrack.url) ? '已下载' : '下载歌曲', icon: Download,
+        disabled: downloading || downloadedUrls.has(menuTrack.url), run: () => onDownload(menuTrack) }] : []),
       { label: menuHasSelection ? '将所选歌曲加入歌单' : '加入其他歌单', icon: ListPlus,
         run: () => onDialog(menuHasSelection ? { type: 'collect-many', tracks: selected, selectedId: playlist.id }
           : { type: 'collect', track: menuTrack, selectedId: playlist.id }) },

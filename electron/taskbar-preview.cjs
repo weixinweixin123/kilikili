@@ -60,7 +60,8 @@ function fitThumbnail(image, width, height) {
   return image.resize({ width: Math.max(1, Math.round(size.width * scale)), height: Math.max(1, Math.round(size.height * scale)), quality: 'best' });
 }
 
-function createTaskbarPreview(window, { nativeImage, platform = process.platform, api, fetch: request = globalThis.fetch, onError = console.error } = {}) {
+function createTaskbarPreview(window, { nativeImage, platform = process.platform, api, fetch: request = globalThis.fetch,
+  fallbackImage, onThumbnailRequested = () => {}, onError = console.error } = {}) {
   if (platform !== 'win32') return { update() {}, dispose() {} };
   try { api ||= createWindowsThumbnailApi(); }
   catch (error) { onError('Taskbar cover unavailable:', error); return { update() {}, dispose() {} }; }
@@ -74,6 +75,7 @@ function createTaskbarPreview(window, { nativeImage, platform = process.platform
   };
   const refresh = () => { if (!disposed && enabled && !window.isDestroyed()) api.invalidate(handle); };
   const show = (_wParam, lParam) => {
+    if (!disposed && !window.isDestroyed()) onThumbnailRequested();
     if (disposed || !image || !enabled || window.isDestroyed()) return;
     const bounds = lParam.readUInt32LE(0);
     const width = Math.min(1024, bounds >>> 16) || 320;
@@ -86,15 +88,24 @@ function createTaskbarPreview(window, { nativeImage, platform = process.platform
   };
   window.hookWindowMessage(THUMBNAIL_MESSAGE, show);
   window.on('show', refresh);
+  const fallback = fallbackImage && !fallbackImage.isEmpty() ? fallbackImage : undefined;
+  if (fallback) {
+    try { image = fallback; api.enable(handle, true); enabled = true; refresh(); }
+    catch (error) { onError('Failed to initialize taskbar preview:', error); }
+  }
   return {
+    invalidate: refresh,
     update(value) {
       const url = safeCover(value);
       if (disposed || window.isDestroyed() || current === url) return;
       current = url;
       pending?.abort();
-      image = undefined;
-      if (enabled) {
+      image = fallback;
+      if (enabled && !fallback) {
         try { restore(); } catch (error) { onError('Failed to restore taskbar preview:', error); }
+      }
+      if (fallback) {
+        try { api.enable(handle, true); enabled = true; refresh(); } catch (error) { onError('Failed to refresh taskbar preview:', error); }
       }
       if (!url) return;
       const controller = new AbortController();
@@ -108,7 +119,7 @@ function createTaskbarPreview(window, { nativeImage, platform = process.platform
         refresh();
       }).catch(error => {
         if (!controller.signal.aborted && !disposed) {
-          try { restore(); } catch { /* Leave normal preview available when possible. */ }
+          if (!fallback) try { restore(); } catch { /* Leave normal preview available when possible. */ }
           onError('Failed to load taskbar cover:', error);
         }
       }).finally(() => { clearTimeout(timeout); });

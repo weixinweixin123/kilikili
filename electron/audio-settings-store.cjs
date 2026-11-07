@@ -7,6 +7,8 @@ function normalize(value) {
     volume: typeof value?.volume === 'number' && Number.isFinite(value.volume)
       ? Math.max(0, Math.min(1, value.volume)) : 0.75,
     muted: typeof value?.muted === 'boolean' ? value.muted : false,
+    volumeLeveling: value?.volumeLeveling === true,
+    pauseOnLeaveVideo: value?.pauseOnLeaveVideo === true,
   };
 }
 

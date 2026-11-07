@@ -1,4 +1,4 @@
-function createListeningBrowser({ createView, attach, allowed, videoUrl, onSelect, onState, onChange }) {
+function createListeningBrowser({ createView, attach, allowed, videoUrl, onSelect, onState, onChange, onActivate }) {
   let view;
   let active = false;
   let revision = 0;
@@ -6,7 +6,9 @@ function createListeningBrowser({ createView, attach, allowed, videoUrl, onSelec
   const emit = (extra = {}) => onState({ active, loading: false, ...extra });
   function activate() {
     if (disposed) return;
+    const entering = !active;
     active = true;
+    if (entering) onActivate?.();
     onChange();
     emit();
   }
@@ -47,10 +49,10 @@ function createListeningBrowser({ createView, attach, allowed, videoUrl, onSelec
     wc.on('did-stop-loading', () => { if (active) emit({ url: wc.getURL() }); });
     wc.on('did-finish-load', () => { if (active) onChange(); });
     wc.on('did-fail-load', (_event, code, _description, _url, isMainFrame) => {
-      if (active && isMainFrame && code !== -3) emit({ error: 'B站网页加载失败，当前歌曲仍会继续播放' });
+      if (active && isMainFrame && code !== -3) emit({ error: 'B站网页加载失败，请刷新重试' });
     });
     wc.on('render-process-gone', () => {
-      if (active) emit({ error: 'B站网页已退出，请刷新；当前歌曲仍会继续播放' });
+      if (active) emit({ error: 'B站网页已退出，请刷新重试' });
     });
     return view;
   }
@@ -65,7 +67,7 @@ function createListeningBrowser({ createView, attach, allowed, videoUrl, onSelec
     try { await wc.loadURL(url); return !disposed && revision === id; }
     catch (error) {
       if (disposed || revision !== id || error.code === 'ERR_ABORTED') return false;
-      emit({ error: 'B站网页加载失败，当前歌曲仍会继续播放' });
+      emit({ error: 'B站网页加载失败，请刷新重试' });
       return false;
     }
   }

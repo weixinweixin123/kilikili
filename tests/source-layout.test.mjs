@@ -115,3 +115,18 @@ test('layout sent before view creation is retained', () => {
   layout.apply();
   assert.deepEqual(applied, { x: 200, y: 100, width: 800, height: 500 });
 });
+
+test('renderer CSS bounds follow native page zoom without scaling screen fullscreen twice', () => {
+  let scale = 1.25, applied;
+  const host = { isDestroyed: () => false, getContentSize: () => [1200, 800],
+    webContents: { getZoomFactor: () => scale }, isFullScreen: () => false, setFullScreen() {} };
+  const view = { setBounds: bounds => { applied = bounds; }, setVisible() {} };
+  const layout = createSourceLayout(host, () => view);
+  layout.update({ x: 200, y: 40, width: 600, height: 400 }, true);
+  assert.deepEqual(applied, { x: 250, y: 50, width: 750, height: 500 });
+  scale = 0.8;
+  layout.apply();
+  assert.deepEqual(applied, { x: 160, y: 32, width: 480, height: 320 });
+  layout.enter('screen');
+  assert.deepEqual(applied, { x: 0, y: 0, width: 1200, height: 800 });
+});

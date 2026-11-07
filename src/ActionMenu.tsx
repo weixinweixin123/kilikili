@@ -4,8 +4,8 @@ import type { LucideIcon } from 'lucide-react';
 
 export interface MenuAction { label: string; icon: LucideIcon; run(): void; disabled?: boolean; danger?: boolean; }
 
-export function ActionMenu({ position, actions, onClose }: {
-  position: { x: number; y: number }; actions: MenuAction[]; onClose(): void;
+export function ActionMenu({ position, actions, onClose, label = '歌曲操作' }: {
+  position: { x: number; y: number }; actions: MenuAction[]; onClose(): void; label?: string;
 }) {
   const menu = useRef<HTMLDivElement>(null);
   const [location, setLocation] = useState(position);
@@ -27,7 +27,7 @@ export function ActionMenu({ position, actions, onClose }: {
       if (previous?.isConnected) previous.focus();
     };
   }, [position.x, position.y, onClose]);
-  return createPortal(<div className="action-menu" role="menu" aria-label="歌曲操作" ref={menu}
+  return createPortal(<div className="action-menu" role="menu" aria-label={label} ref={menu}
     style={{ left: location.x, top: location.y }} onContextMenu={event => event.preventDefault()}
     onKeyDown={event => {
       if (event.key === 'Escape' || event.key === 'Tab') { if (event.key === 'Escape') event.preventDefault(); onClose(); return; }

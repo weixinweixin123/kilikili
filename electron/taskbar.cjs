@@ -1,4 +1,5 @@
-const emptyState = { title: '', cover: '', playing: false, available: false, canPrevious: false, canNext: false, locked: false };
+const emptyState = { title: '', artist: '', cover: '', playing: false, available: false, canPrevious: false, canNext: false, locked: false,
+  time: 0, duration: 0, volume: 0.75, muted: false, audioReady: false, sourceKey: '' };
 
 function safeCover(input) {
   if (typeof input !== 'string' || input.length > 2000) return '';
@@ -12,6 +13,8 @@ function safeCover(input) {
 
 function normalizeTaskbarState(input) {
   const state = input && typeof input === 'object' ? input : {};
+  const finite = (value, fallback = 0) => typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+  const duration = Math.max(0, finite(state.duration));
   return {
     title: typeof state.title === 'string' ? state.title.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 300) : '',
     cover: safeCover(state.cover),
@@ -20,6 +23,13 @@ function normalizeTaskbarState(input) {
     canPrevious: state.canPrevious === true,
     canNext: state.canNext === true,
     locked: state.locked === true,
+    artist: typeof state.artist === 'string' ? state.artist.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 300) : '',
+    time: Math.max(0, Math.min(duration, finite(state.time))),
+    duration,
+    volume: Math.max(0, Math.min(1, finite(state.volume, 0.75))),
+    muted: state.muted === true,
+    audioReady: state.audioReady === true,
+    sourceKey: typeof state.sourceKey === 'string' ? state.sourceKey.slice(0, 2400) : '',
   };
 }
 
@@ -38,7 +48,8 @@ function createTaskbarController(window, { icons, dispatch, preview, platform = 
 
   function apply(force = false) {
     if (disposed || window.isDestroyed()) return;
-    const key = JSON.stringify(state);
+    const { title: name, cover, playing, available, canPrevious, canNext, locked } = state;
+    const key = JSON.stringify({ title: name, cover, playing, available, canPrevious, canNext, locked });
     if (!force && key === applied) return;
     const title = state.title ? `${state.title} - kilikili` : 'kilikili';
     window.setTitle(title);

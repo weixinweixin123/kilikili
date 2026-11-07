@@ -5,7 +5,7 @@ import { createRequire } from 'node:module';
 import { canonicalVideoUrl } from '../shared/library.mjs';
 import { isBilibiliUrl } from '../shared/bilibili.mjs';
 const { createListeningBrowser } = createRequire(import.meta.url)('../electron/listening-browser.cjs');
-function fixture() {
+function fixture(onActivate = () => {}) {
   const states = [], selected = [], calls = [];
   const wc = new EventEmitter();
   let current = '', destroyed = false;
@@ -22,7 +22,7 @@ function fixture() {
   let created = 0;
   const browser = createListeningBrowser({ createView: () => { created++; return view; }, attach: () => {},
     allowed: isBilibiliUrl, videoUrl: canonicalVideoUrl, onSelect: url => selected.push(url),
-    onState: state => states.push(state), onChange: () => {} });
+    onState: state => states.push(state), onChange: () => {}, onActivate });
   return { browser, wc, calls, selected, states, count: () => created };
 }
 const search = 'https://search.bilibili.com/all?keyword=music';
@@ -65,8 +65,31 @@ test('unsafe navigation and browser failures do not select tracks or affect play
   assert.equal(prevented, true);
   assert.equal(await browser.open('https://evil.test/'), false);
   wc.emit('did-fail-load', {}, -105, 'offline', search, true);
-  assert.match(states.at(-1).error, /仍会继续播放/);
+  assert.match(states.at(-1).error, /请刷新重试/);
   wc.emit('render-process-gone');
   assert.equal(browser.active, true);
   assert.equal(selected.length, 0);
+});
+test('leaving playback emits once per browser activation, including hidden back and reload', async () => {
+  let activations = 0;
+  const { browser } = fixture(() => activations++);
+  assert.equal(browser.back(), false);
+  assert.equal(browser.reload(), false);
+  await browser.open(video);
+  assert.equal(activations, 0, 'selecting another song does not leave playback for browsing');
+  await browser.open(search);
+  assert.equal(activations, 1);
+  await browser.open(`${search}&page=2`);
+  browser.back();
+  browser.reload();
+  assert.equal(activations, 1, 'continued browsing does not repeatedly pause manual playback');
+  browser.hide();
+  browser.back();
+  assert.equal(activations, 2);
+  browser.hide();
+  browser.reload();
+  assert.equal(activations, 3);
+  browser.close();
+  assert.equal(await browser.open(search), false);
+  assert.equal(activations, 3);
 });

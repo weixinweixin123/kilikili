@@ -47,6 +47,12 @@ test('appearance bridge exposes initial theme and narrow persistence commands', 
   await bridge.saveTheme('light');
   assert.deepEqual(calls, [['appearance:load'], ['appearance:save', 'light']]);
 });
+test('web appearance bridge exposes only named load/save commands', async () => {
+  const { bridge, calls } = fixture();
+  await bridge.loadWebTheme();
+  await bridge.saveWebTheme('dark');
+  assert.deepEqual(calls, [['ui-settings:web-theme:load'], ['ui-settings:web-theme:save', 'dark']]);
+});
 test('workspace bridge exposes only workspace load and save commands', async () => {
   const { bridge, calls } = fixture();
   const state = { version: 1, mode: 'listen', queue: null };
@@ -60,6 +66,13 @@ test('video metadata and restart playback use narrow named bridge commands', asy
   await bridge.checkVideo('https://www.bilibili.com/video/av1/');
   await bridge.control('restart', undefined, 'queue-token');
   assert.deepEqual(calls, [['library:metadata', 'BV1xx411c7mD'], ['library:check-video', 'https://www.bilibili.com/video/av1/'], ['source:control', 'restart', undefined, 'queue-token']]);
+});
+test('comments expose a read-only named request without arbitrary API access', async () => {
+  const { bridge, calls } = fixture();
+  const input = { url: 'https://www.bilibili.com/video/av1/', sort: 'new', page: 1 };
+  await bridge.videoComments(input);
+  assert.deepEqual(calls, [['video:comments', input]]);
+  assert.equal(bridge.fetch, undefined);
 });
 
 test('window state listeners hide the IPC event and unsubscribe cleanly', () => {
@@ -116,13 +129,37 @@ test('audio download bridge exposes identities and strips private IPC events fro
   const input = { id: 'download-1', url: 'https://www.bilibili.com/video/av1/', title: 'Song' };
   await bridge.downloadAudio(input);
   await bridge.cancelAudioDownload(input.id);
-  assert.deepEqual(calls, [['audio-download:start', input], ['audio-download:cancel', input.id]]);
+  await bridge.listDownloadedAudio();
+  await bridge.openDownloadsFolder();
+  assert.deepEqual(calls, [['audio-download:start', input], ['audio-download:cancel', input.id], ['audio-download:list'], ['audio-download:open-folder']]);
   const events = [];
   const off = bridge.onAudioDownloadProgress((...args) => events.push(args));
   const state = { id: input.id, phase: 'downloading', received: 20, total: 100 };
   listeners.get('audio-download:progress')({ private: true }, state);
   assert.deepEqual(events, [[state]]);
   off();
+  const changes = [];
+  const offChange = bridge.onDownloadedAudioChanged((...args) => changes.push(args));
+  listeners.get('audio-download:changed')({ private: true });
+  assert.deepEqual(changes, [[]]);
+  offChange();
   assert.equal(listeners.size, 0);
   assert.equal(bridge.saveAudioExport, undefined);
+});
+
+test('popup relay hides IPC events, allows only named actions and acknowledges async success and failure', async () => {
+  const { bridge, calls, listeners } = fixture();
+  const received = [];
+  const off = bridge.onTaskbarRequest(async request => { received.push(request); return request.action === 'seek'; });
+  const listener = listeners.get('taskbar:request');
+  const seek = { id: 'seek-1', action: 'seek', value: 30, sourceKey: 'song:1' };
+  listener({ private: true }, seek);
+  listener({ private: true }, { id: 'bad', action: 'eval' });
+  listener({ private: true }, { action: 'seek' });
+  listener({ private: true }, { id: 'volume-1', action: 'volume', value: .4 });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(received, [seek, { id: 'volume-1', action: 'volume', value: .4 }]);
+  assert.deepEqual(calls, [['taskbar:acknowledge', 'seek-1', true], ['taskbar:acknowledge', 'volume-1', false]]);
+  off();
+  assert.equal(listeners.has('taskbar:request'), false);
 });

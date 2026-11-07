@@ -10,9 +10,10 @@ function createSourceLayout(host, getView, onChange = () => {}) {
     const [width, height] = host.getContentSize();
     if (width <= 0 || height <= 0) return;
     const clamp = (value, max) => Math.max(0, Math.min(max, Math.round(Number(value) || 0)));
-    const x = clamp(normal.x, width), y = clamp(normal.y, height);
+    const scale = host.webContents?.getZoomFactor() || 1;
+    const x = clamp(normal.x * scale, width), y = clamp(normal.y * scale, height);
     const bounds = mode === 'screen' ? { x: 0, y: 0, width, height } : {
-      x, y, width: clamp(normal.width, width - x), height: clamp(normal.height, height - y),
+      x, y, width: clamp(normal.width * scale, width - x), height: clamp(normal.height * scale, height - y),
     };
     view.setBounds(bounds);
     view.setVisible(mode === 'screen' || (visible && bounds.width > 0 && bounds.height > 0));

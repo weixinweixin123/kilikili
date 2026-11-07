@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { canonicalVideoUrl, nextTrackIndex, resolvedVideoUrl, refreshTrackMetadata, trackIdentity } from '../shared/library.mjs';
 import type { MusicLibrary, Playlist, VideoTrack } from '../shared/library.mjs';
-import { enqueueNext, normalizeQueue, reorderQueue, replaceQueueTracks, syncQueueTrackEdits } from '../shared/listening.mjs';
+import { enqueueNext, normalizeQueue, reorderQueue, replaceQueueTracks, syncQueueTrackEdits, upcomingTrackIndex } from '../shared/listening.mjs';
 import type { ListeningQueue } from '../shared/listening.mjs';
 import type { SourceState } from './types';
 
@@ -32,10 +32,16 @@ export function useListeningQueue(options: Options) {
   const activeToken = useRef('');
   const stoppedToken = useRef('');
   const completionHeld = useRef(false);
+  const reservedNext = useRef<{ key: string; random: number } | null>(null);
   const callbacks = useRef(options);
   callbacks.current = options;
   const mode = useRef(playMode);
   mode.current = playMode;
+  const upcoming = useCallback((value: Queue, automatic = false) => {
+    const key = JSON.stringify([activeToken.current, value.tracks.map(track => track.url), value.index, value.nextUrl, mode.current]);
+    if (reservedNext.current?.key !== key) reservedNext.current = { key, random: Math.random() };
+    return upcomingTrackIndex(value, mode.current, { automatic, random: () => reservedNext.current!.random });
+  }, []);
 
   const clearPending = useCallback(() => {
     if (pending.current) clearTimeout(pending.current.timer);
@@ -111,11 +117,31 @@ export function useListeningQueue(options: Options) {
     const scheduled = previous.tracks.findIndex(track => track.url === previous.nextUrl);
     const index = direction < 0 && past.length ? past.pop()!
       : direction > 0 && scheduled >= 0 && !(automatic && mode.current === 'single') ? scheduled
+      : direction > 0 ? upcoming(previous, automatic)
       : nextTrackIndex(previous.tracks, previous.index, mode.current, { direction, automatic });
     if (index < 0) { armed.current = false; return; }
     if (direction > 0 && index !== previous.index) past.push(previous.index);
     start({ ...previous, index, past: past.slice(-500), nextUrl: index === scheduled ? undefined : previous.nextUrl });
-  }, [start]);
+  }, [start, upcoming]);
+
+  const prefetchCurrent = queue?.tracks[queue.index]?.url || '';
+  const upcomingIndex = queue ? upcoming(queue, true) : -1;
+  const prefetchNext = queue?.tracks[upcomingIndex]?.url || '';
+  const hasBuffer = Boolean(options.source.cached || options.source.downloaded || queue?.tracks[queue.index]?.kind === 'local' ||
+    (options.source.buffered || 0) >= Math.min(10, Math.max(0, (options.source.duration || 10) - (options.source.time || 0))));
+  useEffect(() => {
+    if (!bridge?.planAudioCache) return;
+    if (!options.active || loading || !options.source.available || !queue || !hasBuffer ||
+        options.source.requestId !== activeToken.current) {
+      void bridge.planAudioCache([]).catch(() => {});
+      return;
+    }
+    // Let the current player buffer before competing for network bandwidth.
+    const timer = setTimeout(() => {
+      void bridge.planAudioCache([prefetchNext, prefetchCurrent].filter(url => canonicalVideoUrl(url))).catch(() => {});
+    }, 2500);
+    return () => clearTimeout(timer);
+  }, [options.active, options.source.available, options.source.requestId, loading, prefetchCurrent, prefetchNext, hasBuffer]);
 
   useEffect(() => bridge?.onEnded(state => {
     const previous = current.current;

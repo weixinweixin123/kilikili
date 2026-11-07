@@ -1,4 +1,4 @@
-const { app, BrowserWindow, WebContentsView, session, ipcMain, dialog, nativeTheme, nativeImage, screen } = require('electron');
+const { app, BrowserWindow, WebContentsView, session, ipcMain, dialog, nativeTheme, nativeImage, screen, shell } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs/promises');
 const { createHash } = require('node:crypto');
@@ -9,19 +9,27 @@ const { loadSourcePage } = require('./source-navigation.cjs');
 const { createRecentStore } = require('./recent-store.cjs');
 const { createAudioSettingsStore } = require('./audio-settings-store.cjs');
 const { createAppearanceStore } = require('./appearance-store.cjs');
+const { createUiSettingsStore, normalizePageScale } = require('./ui-settings-store.cjs');
+const { createWebThemeController } = require('./web-theme.cjs');
 const { createLibraryStore } = require('./library-store.cjs');
 const { getProfilePath } = require('./profile-path.cjs');
 const { exportRecording, allowMicrophone } = require('./recording.cjs');
 const { createTaskbarController } = require('./taskbar.cjs');
 const { createTaskbarPreview } = require('./taskbar-preview.cjs');
+const { createTaskbarPopup } = require('./taskbar-popup.cjs');
+const { createTaskbarHoverProbe } = require('./taskbar-hover-native.cjs');
+const { createPopupOrderApi } = require('./taskbar-popup-order.cjs');
 const { getTaskbarTheme } = require('./windows-theme.cjs');
 const { createVideoMetadataService, createVideoAvailabilityService } = require('./video-metadata.cjs');
-const { createAudioDownloader } = require('./audio-download.cjs');
+const { createVideoCommentsService } = require('./video-comments.cjs');
+const { createAudioTransfer } = require('./audio-download.cjs');
+const { createSongDownloads } = require('./song-downloads.cjs');
+const { createAudioCache } = require('./audio-cache.cjs');
 const { createListeningBrowser } = require('./listening-browser.cjs');
 const { createWorkspaceStore, normalizeWindowState, fitWindowBounds } = require('./workspace-store.cjs');
 
 let mainWindow, sourceView, mediaFrame, timer;
-let taskbar;
+let taskbar, taskbarPopup;
 let armedUntil = 0;
 let polling = false;
 let closing = false;
@@ -38,6 +46,8 @@ let sourceResolvedRevision = -1;
 let sourceEndedRequest = '';
 let sourceGestureUntil = 0;
 let localSourceIdentity = '';
+let cachedSource = null;
+let restoringVideoToken = '';
 const smoke = process.argv.includes('--smoke-test');
 const devUrl = process.env.VITE_DEV_SERVER_URL;
 const appUrl = devUrl || pathToFileURL(path.join(__dirname, '../dist/index.html')).href;
@@ -51,6 +61,9 @@ function localAudioId(filePath) {
 }
 
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
+// The source tab and its captured/processed output belong to one player.
+// Chromium's separate media sessions otherwise suspend the source when output starts.
+app.commandLine.appendSwitch('disable-features', 'MediaSessionService');
 if (process.platform === 'win32') app.setAppUserModelId('local.shengban.karaoke');
 
 // Normal launches share a profile, independent of packaging or installation path.
@@ -62,6 +75,7 @@ app.setPath('sessionData', appDataPath);
 const recentStore = createRecentStore(path.join(appDataPath, 'recent.json'));
 const audioSettingsStore = createAudioSettingsStore(path.join(appDataPath, 'audio-settings.json'));
 const appearanceStore = createAppearanceStore(path.join(appDataPath, 'appearance.json'));
+const uiSettingsStore = createUiSettingsStore(path.join(appDataPath, 'ui-settings.json'));
 const libraryStore = createLibraryStore(path.join(appDataPath, 'library.json'));
 const windowStore = createWorkspaceStore(path.join(appDataPath, 'window-state.json'), normalizeWindowState);
 const instanceLock = app.requestSingleInstanceLock();
@@ -87,12 +101,13 @@ function handle(channel, fn) {
 }
 
 function send(channel, payload) {
-  if (channel === 'source:reset') taskbar?.reset();
+  if (channel === 'source:reset') { taskbar?.reset(); taskbarPopup?.reset(); }
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(channel, payload);
 }
 
 function allowedSource(url) {
   if (playbackIdentity(url) === localSourceIdentity && localSourceIdentity) return true;
+  if (cachedSource && playbackIdentity(url) === cachedSource.url) return true;
   if (tools.isBilibiliUrl(url)) return true;
   if (!smoke || !devUrl) return false;
   try { return new URL(url).origin === new URL(devUrl).origin && ['/test-source.html', '/test-browse.html'].includes(new URL(url).pathname); }
@@ -113,6 +128,8 @@ function playbackIdentity(url) {
   try {
     const page = new URL(url);
     const localPage = new URL(pathToFileURL(path.join(__dirname, 'local-audio.html')).href);
+    if (cachedSource && page.origin === localPage.origin && page.pathname === localPage.pathname &&
+        page.searchParams.get('id') === cachedSource.id) return cachedSource.url;
     if (localSourceIdentity && page.pathname === localPage.pathname &&
         page.searchParams.get('id') === localSourceIdentity.slice('kilikili-local:'.length)) return localSourceIdentity;
   } catch { /* Only registered local playback pages receive a local identity. */ }
@@ -146,7 +163,7 @@ async function readSource() {
   try {
     const pageUrl = sourceView.webContents.getURL();
     const fixture = smoke && devUrl && new URL(pageUrl).pathname === '/test-source.html';
-    const localPage = localSourceIdentity && pageUrl.startsWith(pathToFileURL(path.join(__dirname, 'local-audio.html')).href);
+    const localPage = (localSourceIdentity || cachedSource) && pageUrl.startsWith(pathToFileURL(path.join(__dirname, 'local-audio.html')).href);
     if (!new URL(pageUrl).pathname.startsWith('/video/') && !fixture && !localPage) {
       mediaFrame = undefined;
       send('source:state', { loaded: true, available: false, pageTitle: sourceView.webContents.getTitle(), url: pageUrl, requestId, navigation: revision });
@@ -167,12 +184,14 @@ async function readSource() {
     }
     if (revision !== sourceRevision || requestId !== sourceRequestId || pageUrl !== sourceView.webContents.getURL()) return;
     mediaFrame = found?.frame;
-    const publicUrl = localPage ? localSourceIdentity : fixture ? libraryTools.canonicalVideoUrl(new URL(pageUrl).searchParams.get('video')) : pageUrl;
+    const publicUrl = localPage ? cachedSource?.url || localSourceIdentity : fixture ? libraryTools.canonicalVideoUrl(new URL(pageUrl).searchParams.get('video')) : pageUrl;
     send('source:state', {
       loaded: true,
       available: Boolean(found),
       pageTitle: sourceView.webContents.getTitle(),
       ...(found?.state || {}),
+      ...(cachedSource && localPage ? { title: cachedSource.title, artist: cachedSource.artist, cover: cachedSource.cover,
+        cached: !cachedSource.downloaded, downloaded: cachedSource.downloaded } : {}),
       ...(appMode === 'listen' && requestId && sourceEndedRequest === requestId ? { ended: true, paused: true } : {}),
       url: publicUrl || pageUrl,
       requestId, navigation: revision,
@@ -187,6 +206,7 @@ async function readSource() {
 }
 
 async function createWindow() {
+  let pauseOnLeaveVideo = (await audioSettingsStore.load().catch(() => null))?.pauseOnLeaveVideo === true;
   const savedWindow = await windowStore.load().catch(() => normalizeWindowState(null));
   const restoredBounds = fitWindowBounds(savedWindow.bounds, screen.getAllDisplays());
   const taskbarTheme = getTaskbarTheme(nativeTheme);
@@ -195,6 +215,17 @@ async function createWindow() {
     return null;
   });
   currentTheme = savedTheme || (nativeTheme.shouldUseDarkColors ? 'dark' : 'light');
+  let currentWebTheme = await uiSettingsStore.loadWebTheme().catch(error => {
+    console.error('Failed to load webpage appearance:', error.message);
+    return 'app';
+  });
+  const webTheme = createWebThemeController({ appTheme: currentTheme, preference: currentWebTheme });
+  const themePreloadId = session.defaultSession.registerPreloadScript({
+    type: 'frame', filePath: path.join(__dirname, 'web-theme-preload.cjs'),
+  });
+  const initialWebTheme = event => { event.returnValue = webTheme.initialTheme(event); };
+  ipcMain.on('web-theme:initial', initialWebTheme);
+  let currentPageScale = await uiSettingsStore.loadPageScale().catch(() => 1);
   nativeTheme.themeSource = currentTheme;
   mainWindow = new BrowserWindow({
     width: 1480, height: 940, minWidth: 600, minHeight: 480,
@@ -205,6 +236,7 @@ async function createWindow() {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true, sandbox: true, nodeIntegration: false,
       backgroundThrottling: false,
+      zoomFactor: currentPageScale,
       additionalArguments: [`--kilikili-theme=${currentTheme}`],
     },
   });
@@ -228,8 +260,24 @@ async function createWindow() {
   };
   const scheduleWindowSave = () => { clearTimeout(windowSaveTimer); windowSaveTimer = setTimeout(saveWindow, 250); };
   for (const event of ['resize', 'move', 'maximize', 'unmaximize']) mainWindow.on(event, scheduleWindowSave);
+  const preview = createTaskbarPreview(mainWindow, { nativeImage,
+    fallbackImage: nativeImage.createFromPath(path.join(__dirname, '../assets/kilikili.png')),
+    onThumbnailRequested: () => taskbarPopup?.thumbnailRequested() });
+  let hoverProbe;
+  if (process.platform === 'win32') {
+    try { hoverProbe = createTaskbarHoverProbe(); }
+    catch (error) { console.error('Taskbar hover detection unavailable:', error); }
+  }
+  taskbarPopup = createTaskbarPopup({
+    host: mainWindow, BrowserWindow, screen, preview, probe: hoverProbe,
+    order: hoverProbe ? createPopupOrderApi() : undefined,
+    platform: hoverProbe ? process.platform : 'disabled',
+    url: `${appUrl}#taskbar-popup`, preload: path.join(__dirname, 'taskbar-popup-preload.cjs'),
+    theme: taskbarTheme, dispatch: request => send('taskbar:request', request),
+  });
+  taskbarPopup.prepare();
   taskbar = createTaskbarController(mainWindow, {
-    preview: createTaskbarPreview(mainWindow, { nativeImage }),
+    preview,
     icons: Object.fromEntries(['light', 'dark'].map(theme => [theme, Object.fromEntries(
       ['previous', 'play', 'pause', 'next'].map(name =>
         [name, nativeImage.createFromPath(path.join(__dirname, `../assets/taskbar/${theme}/${name}.png`))]),
@@ -237,28 +285,69 @@ async function createWindow() {
     dispatch: action => send('taskbar:action', action),
     dark: taskbarTheme === 'dark',
   });
-  const updateTaskbarTheme = () => taskbar?.setSystemTheme(getTaskbarTheme(nativeTheme));
+  const updateTaskbarTheme = () => {
+    const theme = getTaskbarTheme(nativeTheme);
+    taskbar?.setSystemTheme(theme); taskbarPopup?.setSystemTheme(theme);
+  };
   nativeTheme.on('updated', updateTaskbarTheme);
   mainWindow.on('closed', () => nativeTheme.removeListener('updated', updateTaskbarTheme));
+  mainWindow.on('closed', () => {
+    session.defaultSession.unregisterPreloadScript(themePreloadId);
+    ipcMain.removeListener('web-theme:initial', initialWebTheme);
+  });
   mainWindow.on('page-title-updated', event => event.preventDefault());
-  mainWindow.webContents.on('did-start-loading', () => taskbar.reset());
-  mainWindow.webContents.on('render-process-gone', () => taskbar.reset());
-  mainWindow.on('closed', () => taskbar.dispose());
+  const resetTaskbar = () => { taskbar.reset(); taskbarPopup.reset(); };
+  mainWindow.webContents.on('did-start-loading', resetTaskbar);
+  mainWindow.webContents.on('render-process-gone', resetTaskbar);
+  mainWindow.on('closed', () => { taskbar.dispose(); taskbarPopup.dispose(); });
   ipcMain.on('taskbar:state', (event, state) => {
-    if (trusted(event)) taskbar.update(state);
+    if (trusted(event)) { taskbar.update(state); taskbarPopup.update(state); }
+  });
+  ipcMain.on('taskbar:acknowledge', (event, id, success) => {
+    if (trusted(event) && typeof id === 'string') taskbarPopup.acknowledge(id, success);
+  });
+  ipcMain.handle('taskbar-popup:snapshot', event => {
+    if (!taskbarPopup.isTrusted(event)) throw new Error('不允许的页面请求');
+    return taskbarPopup.snapshot();
+  });
+  ipcMain.handle('taskbar-popup:request', (event, input) => {
+    if (!taskbarPopup.isTrusted(event)) return false;
+    return taskbarPopup.request(input);
+  });
+  ipcMain.on('taskbar-popup:interacting', (event, value) => {
+    if (taskbarPopup.isTrusted(event)) taskbarPopup.setInteracting(value);
+  });
+  ipcMain.on('taskbar-popup:hide', event => { if (taskbarPopup.isTrusted(event)) taskbarPopup.hide(); });
+  ipcMain.on('taskbar-popup:open-main', event => {
+    if (!taskbarPopup.isTrusted(event) || mainWindow.isDestroyed()) return;
+    taskbarPopup.hide();
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show(); mainWindow.focus();
   });
   let sourceLayout;
   const browser = createListeningBrowser({
     createView: () => {
       const view = new WebContentsView({ webPreferences: { session: session.defaultSession, contextIsolation: true, sandbox: true,
-        nodeIntegration: false, backgroundThrottling: false, disableHtmlFullscreenWindowResize: true } });
-      view.setBackgroundColor('#ffffff');
+        nodeIntegration: false, backgroundThrottling: false, disableHtmlFullscreenWindowResize: true, zoomFactor: currentPageScale } });
+      webTheme.attach(view);
       return view;
     },
     attach: view => mainWindow.contentView.addChildView(view),
     allowed: allowedSource, videoUrl: videoIdentity,
     onSelect: url => send('source:selected', url),
     onState: state => send('browser:state', state),
+    onActivate: () => {
+      if (!pauseOnLeaveVideo || appMode !== 'listen' || localSourceIdentity ||
+          !sourceView || sourceView.webContents.isDestroyed() || !playbackIdentity(sourceView.webContents.getURL())) return;
+      const revision = sourceRevision;
+      // Dispatch before navigation can replace the source; never pause a later song after an await.
+      const frames = mediaFrame ? [mediaFrame] : sourceView.webContents.mainFrame.framesInSubtree;
+      for (const frame of frames) {
+        void frame.executeJavaScript(controlMedia('pause'), true).then(() => {
+          if (revision === sourceRevision) void readSource();
+        }).catch(error => console.error('Failed to pause when leaving video:', error.message));
+      }
+    },
     onChange: () => { presentationRequest++; sourceLayout?.exit(); sourceLayout?.apply(); },
   });
   const displayedView = () => {
@@ -275,7 +364,8 @@ async function createWindow() {
   const ownsListeningPlayback = () => appMode === 'listen' && Boolean(sourceRequestId);
   const playbackPolicy = () => {
     if (sourceView && !sourceView.webContents.isDestroyed()) {
-      sourceView.webContents.send('source:playback-policy', { requestId: sourceRequestId, active: ownsListeningPlayback() });
+      sourceView.webContents.send('source:playback-policy', { requestId: sourceRequestId, active: ownsListeningPlayback(),
+        hold: Boolean(restoringVideoToken && restoringVideoToken === sourceRequestId) });
     }
   };
   const trustedSource = event => sourceView && !sourceView.webContents.isDestroyed()
@@ -340,9 +430,9 @@ async function createWindow() {
     if (sourceView) return sourceView;
     sourceView = new WebContentsView({
       webPreferences: { session: session.defaultSession, preload: path.join(__dirname, 'source-preload.cjs'),
-        contextIsolation: true, sandbox: true, nodeIntegration: false, backgroundThrottling: false, disableHtmlFullscreenWindowResize: true },
+        contextIsolation: true, sandbox: true, nodeIntegration: false, backgroundThrottling: false, disableHtmlFullscreenWindowResize: true, zoomFactor: currentPageScale },
     });
-    sourceView.setBackgroundColor('#ffffff');
+    webTheme.attach(sourceView);
     sourceView.setVisible(false);
     mainWindow.contentView.addChildView(sourceView);
     sourceLayout.apply();
@@ -403,6 +493,23 @@ async function createWindow() {
   };
   mainWindow.webContents.on('before-input-event', exitOnEscape);
   const ses = session.defaultSession;
+  const audioDownloader = createSongDownloads({
+    directory: path.join(smoke || devUrl ? appDataPath : app.getPath('music'), 'kilikili'),
+    canonicalVideoUrl: libraryTools.canonicalVideoUrl,
+    transfer: createAudioTransfer({ fetch: (url, options) => ses.fetch(url, options) }),
+    onProgress: state => send('audio-download:progress', state),
+    onChange: () => {
+      send('audio-download:changed');
+      void audioDownloader.list().then(urls => audioCache.exclude(urls)).catch(() => {});
+    },
+  });
+  const audioCache = createAudioCache({
+    directory: path.join(appDataPath, 'audio-cache'),
+    canonicalVideoUrl: libraryTools.canonicalVideoUrl,
+    transfer: createAudioTransfer({ fetch: (url, options) => ses.fetch(url, options) }),
+    shouldSkip: url => audioDownloader.find(url).then(Boolean).catch(() => false),
+  });
+  const cacheEnabled = !smoke || process.argv.includes('--test-audio-cache');
   let cookieFlushTimer;
   const persistCookies = () => {
     clearTimeout(cookieFlushTimer);
@@ -445,12 +552,13 @@ async function createWindow() {
   });
   handle('window:close', () => mainWindow.close());
   handle('window:is-maximized', () => mainWindow.isMaximized());
-  handle('source:mode', mode => {
+  handle('source:mode', async mode => {
     if (!['karaoke', 'listen'].includes(mode)) throw new Error('无效的应用模式');
+    if (mode === 'karaoke' && cachedSource) await ensureOnlineVideo();
     appMode = mode;
     sourceGestureUntil = 0;
     playbackPolicy();
-    if (mode === 'karaoke') browser.hide();
+    if (mode === 'karaoke') { browser.hide(); audioCache.plan([]); }
   });
   handle('source:browse', async query => {
     if (appMode !== 'listen') throw new Error('请先切换到听歌模式');
@@ -463,8 +571,9 @@ async function createWindow() {
     return browser.open(url);
   });
 
-  handle('source:open', async (query, accompaniment, requestId) => {
+  const openOnline = async (query, accompaniment, requestId) => {
     localSourceIdentity = '';
+    cachedSource = null;
     const canonical = libraryTools.canonicalVideoUrl(query);
     let url = tools.sourceUrl(query, accompaniment);
     if (smoke && devUrl && (query === '__test__' || canonical)) {
@@ -487,8 +596,121 @@ async function createWindow() {
     sourceResolvedUrl = smoke && devUrl ? canonical : libraryTools.canonicalVideoUrl(sourceView.webContents.getURL());
     sourceResolvedRevision = sourceRevision;
     playbackPolicy();
+    void audioCache.release().catch(() => {});
     return true;
+  };
+  handle('source:open', openOnline);
+  handle('source:open-listening', async (input, requestId, showVideo) => {
+    const track = libraryTools.normalizeTrack(input);
+    if (appMode !== 'listen' || !track || track.kind === 'local') throw new Error('请选择有效的 B站歌曲');
+    const openingSequence = ++sourceOpenSequence;
+    const downloadedFile = !showVideo ? await audioDownloader.find(track.url).catch(() => null) : null;
+    const cachedFile = downloadedFile || (cacheEnabled && !showVideo ? await audioCache.acquire(track.url).catch(() => null) : null);
+    if (openingSequence !== sourceOpenSequence) return false;
+    if (!cachedFile) return openOnline(track.url, false, requestId);
+    const token = typeof requestId === 'string' ? requestId.slice(0, 100) : '';
+    const id = createHash('sha256').update(track.url).digest('hex');
+    sourceRequestId = token;
+    sourceRequestedUrl = track.url;
+    sourceResolvedUrl = '';
+    sourceResolvedRevision = -1;
+    sourceEndedRequest = '';
+    sourceGestureUntil = 0;
+    localSourceIdentity = '';
+    cachedSource = { ...track, id, downloaded: Boolean(downloadedFile) };
+    sourceRevision++;
+    mediaFrame = undefined;
+    ensureSourceView();
+    const player = pathToFileURL(path.join(__dirname, 'local-audio.html'));
+    player.searchParams.set('id', id);
+    player.searchParams.set('src', pathToFileURL(cachedFile).href);
+    player.searchParams.set('title', track.title);
+    send('source:reset');
+    try {
+      if (!await loadSourcePage(sourceView.webContents, player.href, () => sourceOpenSequence === openingSequence)) return false;
+      const valid = await sourceView.webContents.executeJavaScript(`new Promise(resolve => {
+        const audio = document.querySelector('audio');
+        if (audio.readyState >= 1) return resolve(true);
+        if (audio.error) return resolve(false);
+        const timer = setTimeout(() => resolve(false), 4000);
+        audio.addEventListener('loadedmetadata', () => { clearTimeout(timer); resolve(true); }, { once: true });
+        audio.addEventListener('error', () => { clearTimeout(timer); resolve(false); }, { once: true });
+      })`);
+      if (openingSequence !== sourceOpenSequence) return false;
+      if (!valid) {
+        if (downloadedFile) await audioDownloader.invalidate(track.url).catch(() => {});
+        else await audioCache.invalidate(track.url).catch(() => {});
+        return openOnline(track.url, false, token);
+      }
+      sourceResolvedUrl = track.url;
+      sourceResolvedRevision = sourceRevision;
+      if (downloadedFile) void audioCache.release().catch(() => {});
+      else void audioCache.sweep().catch(() => {});
+      playbackPolicy();
+      await readSource();
+      return true;
+    } catch (error) {
+      if (openingSequence !== sourceOpenSequence) return false;
+      return openOnline(track.url, false, token);
+    }
   });
+  let videoHandoff;
+  const ensureOnlineVideo = () => {
+    if (videoHandoff) return videoHandoff;
+    if (!cachedSource || appMode !== 'listen') return Promise.resolve(true);
+    const original = cachedSource;
+    const token = sourceRequestId;
+    const sequence = sourceOpenSequence;
+    videoHandoff = (async () => {
+      const snapshot = await sourceView.webContents.executeJavaScript(`(() => {
+        const media = document.querySelector('audio');
+        return { time: media.currentTime, paused: media.paused, volume: media.volume, muted: media.muted,
+          rate: media.playbackRate, loop: media.loop };
+      })()`);
+      if (sequence !== sourceOpenSequence || cachedSource !== original) return false;
+      await sourceView.webContents.executeJavaScript('document.querySelector("audio").pause()');
+      if (sequence !== sourceOpenSequence) return false;
+      restoringVideoToken = token;
+      if (!await openOnline(original.url, false, token)) return false;
+      const opened = sourceOpenSequence;
+      for (let attempt = 0; attempt < 100; attempt++) {
+        if (opened !== sourceOpenSequence || token !== sourceRequestId) return false;
+        for (const frame of sourceView.webContents.mainFrame.framesInSubtree) {
+          try {
+            if (!await frame.executeJavaScript(readMedia)) continue;
+            restoringVideoToken = '';
+            playbackPolicy();
+            const restored = await frame.executeJavaScript(`(async () => {
+              const media = [...document.querySelectorAll('video,audio')].find(m => Number.isFinite(m.duration) && m.duration > 0);
+              if (!media) return false;
+              const state = ${JSON.stringify(snapshot)};
+              media.pause(); media.volume = state.volume; media.muted = state.muted;
+              media.playbackRate = state.rate; media.loop = state.loop;
+              media.currentTime = Math.min(state.time, Math.max(0, media.duration - .1));
+              if (!state.paused) {
+                await media.play();
+                media.currentTime = Math.min(state.time, Math.max(0, media.duration - .1));
+              }
+              return true;
+            })()`);
+            if (restored && opened === sourceOpenSequence && token === sourceRequestId) {
+              mediaFrame = frame;
+              await readSource();
+              return true;
+            }
+          } catch { /* Retry while the remote player initializes. */ }
+        }
+        await new Promise(resolve => setTimeout(resolve, 100));
+      }
+      throw new Error('视频加载较慢，请稍后重试');
+    })().finally(() => {
+      restoringVideoToken = '';
+      playbackPolicy();
+      videoHandoff = undefined;
+    });
+    return videoHandoff;
+  };
+  handle('source:ensure-video', ensureOnlineVideo);
   handle('library:load', async () => {
     const library = await libraryStore.load();
     for (const track of library?.playlists.flatMap(item => item.tracks) || []) {
@@ -521,6 +743,7 @@ async function createWindow() {
     if (!authorizedPath || path.resolve(authorizedPath).toLowerCase() !== resolvedPath.toLowerCase()
         || identity !== `kilikili-local:${localAudioId(resolvedPath)}`) throw new Error('本地歌曲未导入或文件路径已更改，请重新导入');
     sourceRequestId = typeof requestId === 'string' ? requestId.slice(0, 100) : '';
+    cachedSource = null;
     localSourceIdentity = identity;
     sourceRequestedUrl = localSourceIdentity;
     sourceResolvedUrl = '';
@@ -540,6 +763,7 @@ async function createWindow() {
     sourceResolvedUrl = localSourceIdentity;
     sourceResolvedRevision = sourceRevision;
     playbackPolicy();
+    void audioCache.release().catch(() => {});
     return true;
   });
   handle('source:control-local', async (identity, action, value) => {
@@ -553,6 +777,9 @@ async function createWindow() {
   });
   handle('source:presentation', async (mode, revealPlayback = false) => {
     if (!['page', 'stage', 'screen'].includes(mode)) throw new Error('无效的显示模式');
+    if ((cachedSource || videoHandoff) && (revealPlayback || mode !== 'page')) {
+      if (!await ensureOnlineVideo()) return sourceLayout.mode;
+    }
     if (browser.active && mode !== 'page' && revealPlayback !== true) return sourceLayout.mode;
     if (mode === 'stage' && sourceLayout.mode === 'screen') return restoreStage();
     if (browser.active && (revealPlayback === true || mode !== 'page')) browser.hide();
@@ -588,14 +815,37 @@ async function createWindow() {
   handle('recent:load', () => recentStore.load((url) => tools.isBilibiliUrl(url)));
   handle('recent:save', (tracks) => recentStore.save(tracks, (url) => tools.isBilibiliUrl(url)));
   handle('audio-settings:load', () => audioSettingsStore.load());
-  handle('audio-settings:save', (settings) => audioSettingsStore.save(settings));
+  handle('audio-settings:save', async settings => {
+    const saved = await audioSettingsStore.save(settings);
+    pauseOnLeaveVideo = saved.pauseOnLeaveVideo;
+    return saved;
+  });
   handle('appearance:load', () => currentTheme);
   handle('appearance:save', async (theme) => {
     await appearanceStore.save(theme);
     currentTheme = theme;
     nativeTheme.themeSource = theme;
     mainWindow.setBackgroundColor(theme === 'dark' ? '#1c1c1f' : '#ffffff');
+    await webTheme.setAppTheme(theme);
     return theme;
+  });
+  handle('ui-settings:font-scale:load', () => uiSettingsStore.loadFontScale());
+  handle('ui-settings:font-scale:save', value => uiSettingsStore.saveFontScale(value));
+  handle('ui-settings:page-scale:load', () => currentPageScale);
+  handle('ui-settings:page-scale:save', value => {
+    currentPageScale = normalizePageScale(value);
+    for (const wc of [mainWindow.webContents, sourceView?.webContents, browser.view?.webContents]) {
+      if (wc && !wc.isDestroyed()) wc.setZoomFactor(currentPageScale);
+    }
+    sourceLayout.apply();
+    return uiSettingsStore.savePageScale(currentPageScale);
+  });
+  handle('ui-settings:web-theme:load', () => currentWebTheme);
+  handle('ui-settings:web-theme:save', async value => {
+    await uiSettingsStore.saveWebTheme(value);
+    currentWebTheme = value;
+    await webTheme.setPreference(value);
+    return value;
   });
   handle('library:save', async (library) => {
     const saved = await libraryStore.save(library);
@@ -610,6 +860,8 @@ async function createWindow() {
   handle('library:metadata', url => videoMetadata.get(url));
   const videoAvailability = createVideoAvailabilityService({ ...libraryTools, fetch: (url, options) => ses.fetch(url, options) });
   handle('library:check-video', url => videoAvailability.check(url));
+  const videoComments = createVideoCommentsService({ ...libraryTools, fetch: (url, options) => ses.fetch(url, options) });
+  handle('video:comments', input => videoComments.get(input));
   handle('source:control', async (action, value, requestId) => {
     if (!['toggle', 'play', 'restart', 'pause', 'seek', 'volume', 'loop'].includes(action)) return false;
     if (typeof requestId === 'string' && sourceRequestId !== requestId) return false;
@@ -645,17 +897,18 @@ async function createWindow() {
       });
     } finally { savingRecording = false; }
   });
-  const audioDownloader = createAudioDownloader({
-    canonicalVideoUrl: libraryTools.canonicalVideoUrl,
-    fetch: (url, options) => ses.fetch(url, options),
-    onProgress: state => send('audio-download:progress', state),
-    choosePath: filename => dialog.showSaveDialog(mainWindow, {
-      title: '导出歌曲音频', defaultPath: path.join(app.getPath('music'), filename),
-      filters: [{ name: 'M4A 音频', extensions: ['m4a'] }],
-      properties: ['showOverwriteConfirmation'],
-    }),
-  });
   handle('audio-download:start', input => audioDownloader.download(input));
+  handle('audio-download:list', () => audioDownloader.list());
+  handle('audio-download:open-folder', async () => {
+    await fs.mkdir(audioDownloader.directory, { recursive: true });
+    const error = await shell.openPath(audioDownloader.directory);
+    if (error) throw new Error('无法打开下载文件夹');
+  });
+  handle('audio-cache:plan', urls => {
+    if (cacheEnabled && appMode === 'listen') audioCache.plan(urls);
+  });
+  handle('audio-cache:stats', () => audioCache.stats());
+  handle('audio-cache:clear', () => audioCache.clear());
   handle('audio-download:cancel', id => {
     if (typeof id === 'string' && /^[a-zA-Z0-9_-]{1,80}$/.test(id)) audioDownloader.cancel(id);
   });
@@ -682,7 +935,8 @@ async function createWindow() {
       try {
         const results = await Promise.allSettled([
           audioDownloader.dispose(),
-          recentStore.flush(), audioSettingsStore.flush(), appearanceStore.flush(), libraryStore.flush(), workspaceStore.flush(), windowStore.flush(), ses.cookies.flushStore(),
+          audioCache.dispose(),
+          recentStore.flush(), audioSettingsStore.flush(), appearanceStore.flush(), uiSettingsStore.flush(), libraryStore.flush(), workspaceStore.flush(), windowStore.flush(), ses.cookies.flushStore(),
         ]);
         if (results.some(result => result.status === 'rejected')) console.error('Some application data could not be flushed.');
         ses.flushStorageData();

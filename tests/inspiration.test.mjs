@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createInspirationDeck } from '../shared/inspiration.mjs';
+import { createInspirationDeck, inspirationGeometry, inspirationOrbits, normalizeInspirationStyle } from '../shared/inspiration.mjs';
 
 function random(seed = 17) {
   return () => {
@@ -41,5 +41,42 @@ test('identical random permutations cannot freeze a multi-song playlist into one
     const order = deck.take(4);
     if (previous) assert.notDeepEqual(order, previous);
     previous = order;
+  }
+});
+
+test('style preference accepts only supported styles and defaults safely', () => {
+  for (const style of ['horizontal', 'vertical', 'diagonal', 'vortex']) assert.equal(normalizeInspirationStyle(style), style);
+  for (const invalid of ['', null, 'spiral', {}, 4]) assert.equal(normalizeInspirationStyle(invalid), 'horizontal');
+});
+
+test('conveyor geometry fills its cross axis and rotated planes include every viewport corner', () => {
+  for (const [width, height] of [[600, 480], [760, 560], [1480, 940], [1920, 1080], [480, 900]]) {
+    for (const style of ['horizontal', 'vertical', 'diagonal']) {
+      const geometry = inspirationGeometry(width, height, style);
+      const cross = geometry.vertical ? geometry.planeWidth : geometry.planeHeight;
+      assert.ok(Math.abs(geometry.lanes * geometry.coverSize + (geometry.lanes - 1) * 16 - cross) < .001);
+      const angle = geometry.angle * Math.PI / 180;
+      for (const x of [-width / 2, width / 2]) {
+        for (const y of [-height / 2, height / 2]) {
+          const localX = x * Math.cos(angle) + y * Math.sin(angle);
+          const localY = -x * Math.sin(angle) + y * Math.cos(angle);
+          assert.ok(Math.abs(localX) <= geometry.planeWidth / 2);
+          assert.ok(Math.abs(localY) <= geometry.planeHeight / 2);
+        }
+      }
+    }
+  }
+});
+
+test('orbit tiles keep clear gaps, cover the corners, and keep rendering bounded', () => {
+  for (const [width, height] of [[600, 480], [1480, 940], [1920, 1080]]) {
+    const { coverSize, rings } = inspirationOrbits(width, height);
+    assert.ok(rings.at(-1).radius >= Math.hypot(width, height) / 2);
+    assert.ok(rings.reduce((sum, ring) => sum + ring.count, 0) < 220);
+    for (let index = 1; index < rings.length; index++) {
+      const ring = rings[index];
+      assert.ok(ring.radius - rings[index - 1].radius > coverSize * Math.SQRT2 + 16);
+      assert.ok(2 * ring.radius * Math.sin(Math.PI / ring.count) > coverSize * Math.SQRT2);
+    }
   }
 });

@@ -17,6 +17,7 @@ export interface SourceState {
   pageTitle?: string;
   artist?: string;
   time?: number;
+  buffered?: number;
   duration?: number;
   paused?: boolean;
   ended?: boolean;
@@ -30,25 +31,49 @@ export interface SourceState {
   navigation?: number;
   requestedUrl?: string;
   resolvedUrl?: string;
+  cached?: boolean;
+  downloaded?: boolean;
 }
 
+export interface AudioCacheStats { bytes: number; count: number; limitBytes: number; active: string; }
 export interface RecentTrack { title: string; url: string; }
 export interface SourceCompletion { requestId: string; url: string; }
 export interface BrowserState { active: boolean; loading?: boolean; url?: string; error?: string; }
-export interface AudioSettings { volume: number; muted: boolean; }
+export interface AudioSettings { volume: number; muted: boolean; volumeLeveling: boolean; pauseOnLeaveVideo: boolean; }
+export interface VideoComment {
+  id: string;
+  author: string;
+  avatar: string;
+  message: string;
+  created: number;
+  likes: number;
+  replyCount: number;
+  emotes: { text: string; url: string }[];
+  replies: VideoComment[];
+  pinned: boolean;
+}
+export interface VideoCommentsPage { items: VideoComment[]; page: number; total: number; hasMore: boolean; nextCursor?: number; }
+export interface VideoCommentsRequest { url: string; sort: 'hot' | 'new'; page: number; root?: string; cursor?: number; refresh?: boolean; }
 export interface VideoAvailability {
   status: 'valid' | 'invalid' | 'unknown';
   reason: 'available' | 'not-found' | 'missing-part' | 'network' | 'restricted' | 'unverified' | 'rate-limited';
 }
 export interface AudioDownloadProgress {
   id: string;
-  phase: 'resolving' | 'choosing' | 'downloading' | 'saving';
+  phase: 'resolving' | 'downloading' | 'saving';
   received: number;
   total: number;
 }
 export type Presentation = 'page' | 'stage' | 'screen';
 export type Theme = 'light' | 'dark';
+export type WebTheme = 'app' | Theme;
 export type TaskbarAction = 'previous' | 'toggle' | 'next';
+export interface TaskbarRequest {
+  id: string;
+  action: TaskbarAction | 'seek' | 'volume' | 'mute';
+  value?: number | boolean;
+  sourceKey?: string;
+}
 export interface TaskbarState {
   title: string;
   cover?: string;
@@ -57,13 +82,40 @@ export interface TaskbarState {
   canPrevious: boolean;
   canNext: boolean;
   locked: boolean;
+  artist?: string;
+  time?: number;
+  duration?: number;
+  volume?: number;
+  muted?: boolean;
+  audioReady?: boolean;
+  sourceKey?: string;
+}
+export interface TaskbarPopupState extends TaskbarState { theme: Theme; }
+export interface TaskbarPopupBridge {
+  snapshot(): Promise<TaskbarPopupState>;
+  request(input: Omit<TaskbarRequest, 'id'>): Promise<boolean>;
+  interacting(value: boolean): void;
+  hide(): void;
+  openMain(): void;
+  onState(callback: (state: TaskbarPopupState) => void): () => void;
 }
 
 export interface DesktopBridge {
   initialTheme: Theme;
   loadTheme(): Promise<Theme>;
   saveTheme(theme: Theme): Promise<Theme>;
+  loadFontScale(): Promise<number>;
+  saveFontScale(value: number): Promise<number>;
+  loadPageScale(): Promise<number>;
+  savePageScale(value: number): Promise<number>;
+  loadWebTheme(): Promise<WebTheme>;
+  saveWebTheme(value: WebTheme): Promise<WebTheme>;
   open(query: string, accompaniment: boolean, requestId?: string): Promise<boolean>;
+  openListening(track: VideoTrack, requestId: string, showVideo: boolean): Promise<boolean>;
+  ensureVideo(): Promise<boolean>;
+  planAudioCache(urls: string[]): Promise<void>;
+  audioCacheStats(): Promise<AudioCacheStats>;
+  clearAudioCache(): Promise<AudioCacheStats>;
   openLocal(path: string, title: string, identity: string, requestId?: string): Promise<boolean>;
   importAudio(): Promise<VideoTrack[]>;
   browse(query: string): Promise<boolean>;
@@ -85,6 +137,7 @@ export interface DesktopBridge {
   saveWorkspace(state: WorkspaceState): Promise<WorkspaceState>;
   videoMetadata(url: string): Promise<VideoTrack | null>;
   checkVideo(url: string): Promise<VideoAvailability>;
+  videoComments(input: VideoCommentsRequest): Promise<VideoCommentsPage>;
   onPresentation(callback: (mode: Presentation) => void): () => void;
   armCapture(): Promise<boolean>;
   disarmCapture(): Promise<void>;
@@ -93,6 +146,9 @@ export interface DesktopBridge {
   recordingGuard(dirty: boolean): void;
   saveRecording(bytes: Uint8Array, title: string): Promise<string | null>;
   downloadAudio(input: { id: string; url: string; title: string }): Promise<{ canceled: boolean; filePath?: string }>;
+  listDownloadedAudio(): Promise<string[]>;
+  openDownloadsFolder(): Promise<void>;
+  onDownloadedAudioChanged(callback: () => void): () => void;
   cancelAudioDownload(id: string): Promise<void>;
   onAudioDownloadProgress(callback: (state: AudioDownloadProgress) => void): () => void;
   minimizeWindow(): Promise<void>;
@@ -102,10 +158,11 @@ export interface DesktopBridge {
   onWindowState(callback: (maximized: boolean) => void): () => void;
   updateTaskbar(state: TaskbarState): void;
   onTaskbarAction(callback: (action: TaskbarAction) => void): () => void;
+  onTaskbarRequest(callback: (request: TaskbarRequest) => Promise<boolean>): () => void;
   onState(callback: (state: SourceState) => void): () => void;
   onEnded(callback: (state: SourceCompletion) => void): () => void;
   onReset(callback: () => void): () => void;
 }
 declare global {
-  interface Window { shengban?: DesktopBridge; }
+  interface Window { shengban?: DesktopBridge; kilikiliTaskbar?: TaskbarPopupBridge; }
 }

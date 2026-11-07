@@ -73,13 +73,15 @@ try {
   const nav = title => page.locator(`.playlist-links > button[title="${title}"]`);
   const reveal = async () => {
     await page.mouse.move(await page.evaluate(() => innerWidth - 25), 25);
-    await page.waitForFunction(() => getComputedStyle(document.querySelector('.inspiration-reveal')).opacity === '1');
+    await page.waitForFunction(() => getComputedStyle(document.querySelector('.inspiration-reveal')).opacity === '1', undefined, { polling: 25 });
   };
   const enter = async () => { await button('灵感模式').click(); await page.locator('.inspiration-stage').waitFor(); };
   const exit = async () => { await page.keyboard.press('Escape'); await button('灵感模式').waitFor(); };
   const hoverTile = async tile => {
     const rect = await tile.boundingBox();
     await page.mouse.move(rect.x + rect.width / 2, rect.y + rect.height / 2);
+    await page.waitForFunction(point => document.elementFromPoint(point.x, point.y)?.closest('.inspiration-tile')?.matches(':hover'),
+      { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 }, { polling: 25 });
   };
   const shot = name => page.screenshot({ path: path.join(output, `${name}.png`), scale: 'css' });
   const transforms = () => page.locator('.inspiration-belt').evaluateAll(belts => belts.map(belt => new DOMMatrix(getComputedStyle(belt).transform).m41));
@@ -93,7 +95,11 @@ try {
     await page.mouse.move(point.x, point.y);
   };
   const resize = async (width, height) => {
-    await app.evaluate(({ BrowserWindow }, size) => BrowserWindow.getAllWindows().find(win => win.isVisible()).setContentSize(...size), [width, height]);
+    await app.evaluate(({ BrowserWindow }, size) => {
+      const window = BrowserWindow.getAllWindows().find(win => win.isVisible());
+      window.setContentSize(...size);
+      window.setPosition(0, 0);
+    }, [width, height]);
     await page.waitForTimeout(200);
   };
   const fit = async () => {
@@ -219,7 +225,7 @@ try {
   for (const index of [0, 1]) {
     await nav(`光晕 ${index}`).click();
     await enter();
-    await page.waitForFunction(() => [...document.querySelectorAll('.inspiration-glow-tile img')].every(img => img.complete && img.naturalWidth > 0));
+    await page.waitForFunction(() => [...document.querySelectorAll('.inspiration-glow-texture')].some(canvas => canvas.dataset.ready === 'true'));
     await reveal();
     await button('暂停流动').click();
     await unhover();

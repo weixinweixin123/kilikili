@@ -18,7 +18,7 @@ function fixture() {
     window: { addEventListener: (name, listener, capture) => { assert.equal(capture, true); handlers.set(name, listener); } },
     HTMLMediaElement: Media, document: { querySelectorAll: () => elements }, location: { href: url },
   });
-  function policy(active = true, requestId = 'first') { ipc.get('source:playback-policy')({}, { active, requestId }); }
+  function policy(active = true, requestId = 'first', hold = false) { ipc.get('source:playback-policy')({}, { active, requestId, hold }); }
   function emit(name, target = media, values = {}) {
     const event = { target, isTrusted: true, stopped: false, stopImmediatePropagation() { this.stopped = true; }, ...values };
     handlers.get(name)(event);
@@ -27,6 +27,19 @@ function fixture() {
   return { media, elements, Media, sent, emit, policy, url };
 }
 
+test('video handoff holds site autoplay until progress restoration can begin', () => {
+  const f = fixture();
+  f.media.paused = false;
+  f.policy(true, 'first', true);
+  assert.equal(f.media.paused, true);
+  f.media.paused = false;
+  f.emit('play');
+  assert.equal(f.media.paused, true);
+  f.policy(true, 'first', false);
+  f.media.paused = false;
+  f.emit('play');
+  assert.equal(f.media.paused, false);
+});
 test('managed media ends before site listeners, notifies once, and supports replay of the same video', () => {
   const f = fixture();
   assert.deepEqual(f.sent, [['source:media-ready']]);

@@ -79,6 +79,23 @@ export function normalizeTrack(value) {
   };
 }
 
+/** @param {Playlist[]} playlists @param {VideoTrack} track @param {string} preferredPlaylistId */
+export function findTrackInPlaylists(playlists, track, preferredPlaylistId = '') {
+  const normalized = normalizeTrack(track);
+  if (!normalized) return null;
+  const identities = new Set([normalized.url, ...(normalized.aliases || [])]);
+  const preferred = playlists.find(playlist => playlist.id === preferredPlaylistId);
+  const candidates = preferred ? [preferred, ...playlists.filter(playlist => playlist !== preferred)] : playlists;
+  for (const playlist of candidates) {
+    const match = playlist.tracks.find(item => trackIdentity(item) === normalized.url) || playlist.tracks.find(item => {
+      const value = normalizeTrack(item);
+      return value && [value.url, ...(value.aliases || [])].some(url => identities.has(url));
+    });
+    if (match) return { playlist, track: match };
+  }
+  return null;
+}
+
 /** @param {VideoTrack} track @param {VideoTrack} metadata @returns {VideoTrack} */
 export function refreshTrackMetadata(track, metadata) {
   const aliases = [...new Set([...(metadata.aliases || []), ...(track.aliases || []),
