@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { mkdtemp, mkdir, readFile, readdir, unlink } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, readdir, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createServer } from 'vite';
@@ -11,10 +11,28 @@ const root = path.resolve(import.meta.dirname, '..');
 const packaged = Boolean(process.env.KILIKILI_ELECTRON_PATH);
 const output = path.join(root, `output/playwright/audio-download${packaged ? '-packaged' : ''}`);
 const profile = await mkdtemp(path.join(tmpdir(), 'kilikili-download-qa-'));
-const directory = path.join(profile, 'kilikili');
-const server = await createServer({ root, server: { host: '127.0.0.1', port: 5195 } });
+let directory = path.join(profile, 'kilikili');
+const server = await createServer({ root, server: { host: '127.0.0.1', port: 5195,
+  watch: { ignored: ['**/release/**', '**/output/**'] } } });
 let app, audio;
 const errors = [];
+async function mainPage() {
+  await app.firstWindow();
+  const deadline = Date.now() + 15000;
+  while (Date.now() < deadline) {
+    const page = app.windows().find(window => /^(https?:|file:)/.test(window.url()) && !window.url().endsWith('#taskbar-popup'));
+    if (page) return page;
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  throw new Error('Primary window was not created');
+}
+async function capture(name) {
+  const png = await app.evaluate(async ({ BrowserWindow }) => {
+    const window = BrowserWindow.getAllWindows().find(win => !win.webContents.getURL().endsWith('#taskbar-popup'));
+    return (await window.webContents.capturePage()).toPNG().toString('base64');
+  });
+  await writeFile(path.join(output, `${name}.png`), Buffer.from(png, 'base64'));
+}
 try {
   await mkdir(output, { recursive: true });
   await server.listen();
@@ -25,13 +43,15 @@ try {
     args: [...(packaged ? [] : ['.']), '--smoke-test', '--test-audio-cache'], cwd: root, env,
   });
   const setup = async () => {
-    const page = await app.firstWindow();
+    const page = await mainPage();
     await page.route('**/download-qa.png', route => route.fulfill({ contentType: 'image/png', path: path.join(root, 'assets/kilikili.png') }));
     page.on('pageerror', error => errors.push(error.message));
     await page.waitForFunction(() => !document.querySelector('.mode-switch button')?.disabled);
     await app.evaluate(({ dialog, shell, session, ipcMain }, base64) => {
-      globalThis.downloadQA = { mode: 'success', requested: [], saveDialogs: 0, folder: '' };
+      globalThis.downloadQA = { mode: 'success', requested: [], saveDialogs: 0, folder: '', choice: null };
       dialog.showSaveDialog = async () => { globalThis.downloadQA.saveDialogs++; return { canceled: true }; };
+      dialog.showOpenDialog = async () => globalThis.downloadQA.choice
+        ? { canceled: false, filePaths: [globalThis.downloadQA.choice] } : { canceled: true, filePaths: [] };
       shell.openPath = async folder => { globalThis.downloadQA.folder = folder; return ''; };
       ipcMain.removeHandler('library:metadata');
       ipcMain.handle('library:metadata', () => null);
@@ -65,7 +85,7 @@ try {
     return page;
   };
   app = await launch();
-  let page = await app.firstWindow();
+  let page = await mainPage();
   await page.waitForFunction(() => Boolean(window.shengban));
   // A real decodable MP4 verifies local playback, not merely a simulated download flag.
   audio = await page.evaluate(async () => {
@@ -83,6 +103,11 @@ try {
   page = await setup();
   const button = name => page.getByRole('button', { name, exact: true });
   const menuitem = name => page.getByRole('menuitem', { name, exact: true });
+  const theme = async name => {
+    await button('设置').click();
+    await page.getByRole('group', { name: '颜色主题', exact: true }).getByRole('button', { name, exact: true }).click();
+    await button('返回主页面').click();
+  };
   const row = aid => page.getByRole('row', { name: `下载歌曲 ${aid}`, exact: true });
   const menu = async aid => button(`歌曲操作：下载歌曲 ${aid}`).click();
   const download = async aid => { await menu(aid); await menuitem('下载歌曲').click(); };
@@ -119,10 +144,16 @@ try {
   await app.evaluate(() => { globalThis.downloadQA.mode = 'hold'; });
   await download(801);
   await page.locator('.audio-export-status').filter({ hasText: '正在下载' }).waitFor();
-  if (await button('切换浅色模式').count()) await button('切换浅色模式').click();
-  await fit(); await page.screenshot({ path: path.join(output, 'download-light.png'), scale: 'css' });
-  await button('切换深色模式').click();
-  await fit(); await page.screenshot({ path: path.join(output, 'download-dark.png'), scale: 'css' });
+  await app.evaluate((_, folder) => { globalThis.downloadQA.choice = folder; }, path.join(profile, 'chosen-downloads'));
+  const switchError = await page.evaluate(async () => {
+    try { await window.shengban.chooseDownloadsDirectory(); return ''; } catch (error) { return error.message; }
+  });
+  assert.match(switchError, /正在下载/);
+  assert.equal(await page.evaluate(() => window.shengban.downloadsDirectory()), directory);
+  await theme('浅色');
+  await fit(); await capture('download-light');
+  await theme('深色');
+  await fit(); await capture('download-dark');
   await menu(802); assert.ok(await menuitem('下载歌曲').isDisabled()); await page.keyboard.press('Escape');
   await row(802).locator('.track-number button').click(); await ready();
   assert.ok(await button('下一首').isEnabled());
@@ -137,9 +168,32 @@ try {
   await page.locator('.toast').filter({ hasText: '音轨下载失败' }).waitFor();
   await app.evaluate(() => { globalThis.downloadQA.mode = 'success'; });
   await download(801); await badge(801).waitFor();
+  await row(801).getByRole('img', { name: '来自B站', exact: true }).waitFor();
+  await button('设置').click();
+  await page.getByRole('switch', { name: '显示已下载标志', exact: true }).click();
+  await button('返回主页面').click();
+  assert.equal(await badge(801).count(), 0, 'download badge can be hidden independently');
+  assert.equal(await row(801).getByRole('img', { name: '来自B站', exact: true }).count(), 1);
+  await menu(801); assert.ok(await menuitem('已下载').isDisabled()); await page.keyboard.press('Escape');
+  assert.ok((await page.evaluate(() => window.shengban.listDownloadedAudio())).includes('https://www.bilibili.com/video/av801/'));
+  await button('设置').click();
+  await page.getByRole('switch', { name: '显示歌曲来源标志', exact: true }).click();
+  await button('返回主页面').click();
+  assert.equal(await page.locator('.track-badges').count(), 0, 'both disabled reclaim title space');
+  await page.reload(); await row(801).waitFor();
+  assert.equal(await page.locator('.track-badges').count(), 0, 'hidden badges survive reload');
+  await button('设置').click();
+  await page.getByRole('switch', { name: '显示已下载标志', exact: true }).click();
+  await button('返回主页面').click();
+  await badge(801).waitFor();
+  assert.equal(await page.locator('.track-source').count(), 0);
+  await button('设置').click();
+  await page.getByRole('switch', { name: '显示歌曲来源标志', exact: true }).click();
+  await button('返回主页面').click();
+  await row(801).getByRole('img', { name: '来自B站', exact: true }).waitFor();
   assert.equal(await app.evaluate(() => globalThis.downloadQA.saveDialogs), 0);
   const index = JSON.parse(await readFile(path.join(directory, '.downloads.json'), 'utf8'));
-  const target = path.join(directory, index.entries[0].filename);
+  let target = path.join(directory, index.entries[0].filename);
   assert.equal((await readFile(target)).toString('ascii', 4, 8), 'ftyp');
   await page.locator('.playlist-links button[title="第二歌单"]').click(); await badge(801).waitFor();
   await page.reload(); await badge(801).waitFor();
@@ -165,21 +219,37 @@ try {
   await row(801).locator('.track-number button').click(); await ready();
   await button('当前歌曲更多操作').click();
   assert.ok(await menuitem('已下载').isDisabled());
-  await menuitem('打开下载文件夹').click();
+  await page.keyboard.press('Escape');
+  await button('设置').click();
+  await button('打开文件夹').click();
   assert.equal(await app.evaluate(() => globalThis.downloadQA.folder), directory);
+  await button('返回主页面').click();
   await button('暂停').click();
-  await fit(); await page.screenshot({ path: path.join(output, 'downloaded-dark.png'), scale: 'css' });
-  await button('切换浅色模式').click();
-  await fit(); await page.screenshot({ path: path.join(output, 'downloaded-light.png'), scale: 'css' });
+  await fit(); await capture('downloaded-dark');
+  await theme('浅色');
+  await fit(); await capture('downloaded-light');
   await app.evaluate(({ BrowserWindow }) => {
     const win = BrowserWindow.getAllWindows().find(win => win.isVisible());
     win.setContentSize(600, 480); win.setPosition(0, 0);
   });
   await page.waitForTimeout(300);
-  await button('音频缓存').click(); await menuitem('打开下载文件夹').waitFor();
-  await fit(); await page.screenshot({ path: path.join(output, 'downloaded-minimum.png'), scale: 'css' });
+  await button('当前歌曲更多操作').click(); await menuitem('已下载').waitFor();
+  await fit(); await capture('downloaded-minimum');
   await page.keyboard.press('Escape');
+  const originalTarget = target;
+  const nextDirectory = path.join(profile, 'chosen-downloads');
+  await app.evaluate((_, folder) => { globalThis.downloadQA.choice = folder; }, nextDirectory);
+  assert.equal(await page.evaluate(() => window.shengban.chooseDownloadsDirectory()), nextDirectory);
+  await badge(801).waitFor({ state: 'hidden' });
+  assert.ok((await readFile(originalTarget)).length > 1000, 'switch preserves original download');
+  await download(801); await badge(801).waitFor();
+  directory = nextDirectory;
+  const nextIndex = JSON.parse(await readFile(path.join(directory, '.downloads.json'), 'utf8'));
+  target = path.join(directory, nextIndex.entries[0].filename);
+  assert.notEqual(target, originalTarget);
+  assert.ok((await readFile(target)).length > 1000);
   await app.close(); app = await launch(); page = await setup();
+  assert.equal(await page.evaluate(() => window.shengban.downloadsDirectory()), nextDirectory, 'folder preference survives full restart');
   await badge(801).waitFor();
   await row(801).locator('.track-number button').click(); await ready();
   await page.getByRole('img', { name: '已下载歌曲播放', exact: true }).waitFor();
@@ -203,12 +273,13 @@ try {
   await app.close(); app = null;
   assert.equal((await readdir(directory)).some(name => name.endsWith('.part')), false);
   assert.deepEqual(errors, []);
-  console.log(JSON.stringify({ result: 'passed', packaged, checks: ['fixed directory', 'no save dialog', 'cancel and errors',
+  console.log(JSON.stringify({ result: 'passed', packaged, checks: ['chosen directory + full restart persistence',
+    'directory switch refused during download', 'old files preserved on switch', 'no save dialog', 'cancel and errors',
     'unlocked playback', 'local hidden', 'cross-playlist badges', 'reload and restart persistence',
     'real MP4 playback from zero', 'skip downloaded cache', 'cache clear preserves downloads',
     'video progress handoff', 'folder action', 'light/dark/minimum UI', 'missing file fallback', 'reload/close cleanup'], output }, null, 2));
 } catch (error) {
-  if (app) await (await app.firstWindow()).screenshot({ path: path.join(output, 'failure.png') }).catch(() => {});
+  if (app) await capture('failure').catch(() => {});
   throw error;
 } finally {
   if (app) await app.close().catch(() => {});

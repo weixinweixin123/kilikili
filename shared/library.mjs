@@ -292,7 +292,7 @@ export function trashTracks(library, playlistId, urls, { now = Date.now(), makeI
   const selected = new Set(urls);
   const removed = playlist.tracks.filter(track => selected.has(track.url));
   if (!removed.length) return library;
-  if (library.trash.length + removed.length > MAX_TRASH_TRACKS) throw new Error('回收站已满，请先恢复部分歌曲');
+  if (library.trash.length + removed.length > MAX_TRASH_TRACKS) throw new Error('回收站已满，请先恢复部分歌曲或清空回收站');
   // Keep deleted neighbours in the chain when songs are removed in separate operations.
   const liveUrls = new Set(playlist.tracks.map(track => track.url));
   const pending = library.trash.filter(entry => entry.playlistId === playlistId && !liveUrls.has(entry.track.url));

@@ -1,0 +1,133 @@
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import { mkdtemp, mkdir } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { mainPage, installSourceFixture, selectTestTheme } from './electron-test-helpers.mjs';
+import { installRecognitionFixtures, cleanupRecognitionFixtures } from './song-recognition-test-fixtures.mjs';
+
+const require = createRequire(import.meta.url);
+const { _electron } = require(process.env.KILIKILI_PLAYWRIGHT_PATH || 'playwright');
+const root = path.resolve(import.meta.dirname, '..');
+const packaged = Boolean(process.env.KILIKILI_ELECTRON_PATH);
+const output = path.join(root, 'output/playwright', `song-recognition${packaged ? '-packaged' : ''}`);
+const profile = await mkdtemp(path.join(tmpdir(), 'kilikili-recognition-'));
+const env = { ...process.env, SHENGBAN_TEST_DATA_DIR: profile };
+delete env.ELECTRON_RUN_AS_NODE;
+delete env.VITE_DEV_SERVER_URL;
+let app, page;
+try {
+  await mkdir(output, { recursive: true });
+  app = await _electron.launch({ executablePath: process.env.KILIKILI_ELECTRON_PATH || require('electron'),
+    args: [...(packaged ? [] : ['.']), '--smoke-test'], cwd: root, env, timeout: 15000 });
+  page = await mainPage(app);
+  page.setDefaultTimeout(5000);
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await installRecognitionFixtures(app, page);
+  await installSourceFixture(app);
+  const open = () => page.getByRole('button', { name: '听歌识曲', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: '听歌识曲' });
+  const button = name => dialog.getByRole('button', { name, exact: true });
+  const screenshot = async name => {
+    await dialog.evaluate(element => Promise.all(element.getAnimations().map(animation => animation.finished)));
+    await page.screenshot({ path: path.join(output, name) });
+  };
+  const finished = () => dialog.getByText('找到了这些歌曲', { exact: true }).waitFor({ timeout: 24000 });
+  const setCapture = mode => page.evaluate(mode => { captureQA.mode = mode; }, mode);
+  const setMatch = mode => app.evaluate((_electron, mode) => { recognitionQA.mode = mode; }, mode);
+  const stopped = async () => assert.ok(await page.evaluate(() => captureQA.streams.every(stream =>
+    stream.getTracks().every(track => track.readyState === 'ended'))));
+
+  await open();
+  assert.equal(await button('系统声音').getAttribute('aria-pressed'), 'true');
+  await screenshot('idle.png');
+  await button('开始识别').click();
+  await dialog.getByText('正在聆听…', { exact: true }).waitFor();
+  assert.ok(await button('麦克风').isDisabled());
+  await screenshot('listening.png');
+  await finished();
+  await stopped();
+  await screenshot('results.png');
+  assert.deepEqual(await app.evaluate(() => recognitionQA.calls.map(call => call.name)), ['audio_match']);
+  await button('网易云').click();
+  await page.getByRole('textbox', { name: '搜索网易云音乐' }).waitFor();
+  assert.equal(await page.getByRole('textbox', { name: '搜索网易云音乐' }).inputValue(), '合成识曲测试 测试歌手');
+  await page.getByText('合成识曲测试', { exact: true }).first().waitFor();
+
+  await open();
+  await button('麦克风').click();
+  await button('开始识别').click();
+  await dialog.getByText('正在聆听…', { exact: true }).waitFor();
+  await button('取消识别').click();
+  await stopped();
+  await setCapture('denied');
+  await button('开始识别').click();
+  await dialog.getByRole('alert').waitFor();
+  assert.match(await dialog.getByRole('alert').innerText(), /权限/);
+  await screenshot('permission-error.png');
+  await setCapture('missing');
+  await button('重新识别').click();
+  await dialog.getByRole('alert').filter({ hasText: '未找到' }).waitFor();
+  await setCapture('pending');
+  await button('重新识别').click();
+  await dialog.getByText('正在连接音源…', { exact: true }).waitFor();
+  await page.waitForFunction(() => typeof captureQA.resolve === 'function');
+  await button('取消识别').click();
+  await page.evaluate(() => captureQA.resolve());
+  await stopped();
+  await setCapture('sound');
+  await setMatch('hold');
+  await button('开始识别').click();
+  await dialog.getByText('正在匹配歌曲…', { exact: true }).waitFor({ timeout: 24000 });
+  await button('取消识别').click();
+  await app.evaluate(() => recognitionQA.release?.());
+  await dialog.getByText('识别正在播放的歌曲', { exact: true }).waitFor();
+  await setMatch('empty');
+  await button('开始识别').click();
+  await dialog.getByText('暂未识别到歌曲', { exact: true }).waitFor({ timeout: 24000 });
+  await setMatch('error');
+  await button('重新识别').click();
+  await dialog.getByRole('alert').waitFor({ timeout: 24000 });
+  assert.match(await dialog.getByRole('alert').innerText(), /网络/);
+  await setCapture('silent');
+  await button('重新识别').click();
+  await dialog.getByRole('alert').filter({ hasText: '没有听到' }).waitFor({ timeout: 24000 });
+  await setCapture('sound');
+  await setMatch('success');
+  await button('重新识别').click();
+  await finished();
+  await button('B站').click();
+  await page.getByRole('textbox', { name: '搜索B站视频' }).waitFor();
+  await page.waitForFunction(() => !document.querySelector('[role="dialog"]'));
+  await open();
+  assert.ok(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()
+    .filter(window => !window.webContents.getURL().endsWith('#taskbar-popup'))
+    .every(window => window.contentView.children.every(view => !view.getVisible()))));
+  await page.keyboard.press('Escape');
+  await dialog.waitFor({ state: 'hidden' });
+  await selectTestTheme(page, '浅色');
+  await app.evaluate(({ BrowserWindow }) => {
+    const window = BrowserWindow.getAllWindows().find(w => !w.webContents.getURL().endsWith('#taskbar-popup'));
+    window.setSize(960, 650);
+  });
+  await open();
+  await screenshot('minimum-light.png');
+  const bounds = await dialog.boundingBox();
+  const viewport = await page.evaluate(() => ({ width: innerWidth, height: innerHeight }));
+  assert.ok(bounds.x >= 0 && bounds.y >= 0 && bounds.x + bounds.width <= viewport.width && bounds.y + bounds.height <= viewport.height);
+  await button('关闭听歌识曲').click();
+  await selectTestTheme(page, '深色');
+  await open();
+  await button('麦克风').click();
+  await button('开始识别').click();
+  await finished();
+  await screenshot('minimum-results-dark.png');
+  await page.keyboard.press('Escape');
+  await stopped();
+  assert.deepEqual(errors, []);
+  console.log(JSON.stringify({ packaged, output, checks: 'sources, capture, cancel in all phases, permissions, empty, error, silence, both searches, overlay, themes, minimum window', pageErrors: errors }));
+} finally {
+  if (page && !page.isClosed()) await cleanupRecognitionFixtures(page).catch(() => {});
+  await app?.close();
+}

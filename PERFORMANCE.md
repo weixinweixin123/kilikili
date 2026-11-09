@@ -115,3 +115,106 @@ consumers. User data and running older releases are not modified by the tests.
   pointer hover over the Windows taskbar was not reverified in this final run.
   A long real-microphone recording/mix was not repeated; its lifecycle and
   export tests pass.
+
+## Follow-Up: Current Feature Set (2026-11-07)
+
+This comparison is separate from the older measurements above. The baseline
+is `kilikili-popup-toggle-20261107-r1`, with all current account, lyric, playlist
+and popup features. The runtime candidate is `kilikili-performance-20261107-r1`.
+The delivery build, `kilikili-performance-20261107-r2`, has identical active
+renderer assets and the five changed Electron modules, verified byte for byte.
+It additionally excludes accumulated obsolete build assets.
+
+### Runtime Changes
+
+- Cache popup state while hidden, but do not send it to the renderer. Publish
+  the latest snapshot on the native window show event. Retain prewarming,
+  appearance delays, native hover detection frequency and topmost behavior.
+- Deduplicate complete, identical source snapshots. Keep the 350 ms media
+  polling interval and all-frame source selection. Every metadata, playback,
+  buffering, navigation and error field participates in comparison. Reset on
+  source reset, renderer lifecycle and a new renderer subscription, including
+  subscriptions made while paused.
+- Memoize playlist navigation, the NetEase page's stable callback props, trash
+  and comments. Event callbacks retain the latest library and selection state.
+- Memoize timed lyric content independently from the live playback clock;
+  preserve timed highlights, smooth following, search and click-to-seek.
+- Avoid unchanged cache-index writes on release, sweep and absent invalidation.
+  Keep LRU use timestamps, pinned-file discard persistence, startup repair and
+  external-file validation. Trimming uses a running byte total rather than
+  repeatedly reducing the entire index.
+
+### Measurements
+
+Fresh-profile runs were ordered baseline 1, candidate 1, baseline 2, candidate 2.
+General fixtures use `scripts/measure-performance.mjs` with
+`KILIKILI_VERIFY_OPTIMIZATIONS=1` for both versions. Content fixtures use
+`scripts/measure-content-performance.mjs`: 40 sidebar playlists, 1,500 timed
+lyric lines, 50 long comments and 500 trash entries, with real PCM playback.
+The table averages two approximately five-second content samples per version.
+These are main-renderer script execution times, not frame times or total CPU.
+
+| Playing Surface | Before Script ms | After Script ms | Reduction |
+| --- | ---: | ---: | ---: |
+| 40 sidebar playlists | 40.74 | 23.98 | 41.1% |
+| 1,500 lyric lines | 100.40 | 34.39 | 65.7% |
+| Lyrics plus 50 comments | 103.05 | 33.83 | 67.2% |
+| 500 trash entries | 192.79 | 22.33 | 88.4% |
+
+Both general runs recorded 14 hidden-popup state messages per roughly five
+seconds of playback before optimization and zero afterwards. Paused source
+messages likewise fell from 14 to zero. Playing source messages remained 14;
+polling and playback timeline resolution were not reduced. The harness also
+checks that a newly subscribed listener receives the unchanged paused state.
+Unit tests separately cover live popup updates and immediate fresh state on
+showing, source changes, hide/reset and reopening.
+
+Ordinary 500-track playback did not show a meaningful aggregate memory or CPU
+improvement: mean private memory was 671.55 versus 675.67 MiB, and CPU was
+3.35 versus 3.35 in the existing Electron metric. Minimized-playback CPU
+averaged 0.415 versus 0.344, while private memory was 647.79 versus 640.71 MiB.
+Rendering/painting and GPU work still dominate visible playback. No broad
+memory-reduction or startup-speed claim is made. Candidate first launch took
+2812.6 ms and its warmed launch 844.2 ms; baseline launches took 934.8/890.3 ms.
+
+Raw results are under `output/playwright/performance/`:
+`before-current-{1,2}.json`, `after-current-{1,2}.json`,
+`before-content-{1,2}.json` and `after-content-{1,2}.json`.
+To reproduce content measurements, select the executable as above and run
+`node scripts/measure-content-performance.mjs <result-name>`.
+
+### Package Size
+
+Historical hashed JS/CSS bundles had accumulated in generated `dist/assets`
+and were included in releases. The `prebuild` step now cleans only the
+project's generated `dist` directory, refusing symlinked or redirected output.
+It does not touch source files, profiles, downloads or earlier release folders.
+The fresh build contains 11 current assets totaling 592,467 bytes. All current
+assets and the Electron changes match the measured runtime candidate. The
+intermediate r1 installation can be discarded; its raw measurements remain,
+and the final r2 executable is used for packaged regression checks.
+
+| Unpacked Installation | Bytes | MiB |
+| --- | ---: | ---: |
+| Previous delivered build | 488,102,835 | 465.49 |
+| Clean performance build r2 | 433,623,417 | 413.54 |
+| Saved | 54,479,418 | 51.96 |
+
+The complete installation is 11.16% smaller. No Chromium runtime, codecs,
+locales, current artwork, fonts or current audio processing code was removed.
+
+### Verification Scope
+
+312 unit tests and the production build pass. Measurements also verify
+long-list bounded rendering, full-list selection, keyboard navigation,
+long-distance drag, current-song location, browser disposal/history/scroll
+restoration, continuous playback and paused-state resubscription.
+Source popup integration passes release-only seek without snapback, output
+volume/mute, minimized controls, collection, timing and the enable switch.
+All eight final-package UI regressions pass: taskbar popup, NetEase content,
+settings, playlist drag, playlist trash, NetEase integration, track location
+and Bilibili comments. Results and screenshots stay in
+`output/playwright/`. No real user account or profile is modified. Long
+microphone recording/export and physical pointer hover on the taskbar were
+not repeated in this pass; unit coverage and simulated native hover checks
+remain in place.

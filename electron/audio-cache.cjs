@@ -49,12 +49,15 @@ function createAudioCache({ directory, canonicalVideoUrl, transfer, limitBytes =
     entries.delete(url);
   }
   async function trim() {
-    for (const entry of [...entries.values()].sort((a, b) => a.used - b.used)) {
-      if (bytes() <= limitBytes && !entry.discard) break;
-      if (entry.url !== pinned && (bytes() > limitBytes || entry.discard)) await remove(entry.url);
+    let changed = false, total = bytes();
+    const candidates = [...entries.values()];
+    if (total > limitBytes) candidates.sort((a, b) => a.used - b.used);
+    for (const entry of candidates) {
+      if (entry.url !== pinned && (total > limitBytes || entry.discard)) {
+        await remove(entry.url); total -= entry.bytes; changed = true;
+      }
     }
-    // A pinned entry marked by clear may not be the oldest.
-    for (const entry of [...entries.values()]) if (entry.discard && entry.url !== pinned) await remove(entry.url);
+    return changed;
   }
   function pump() {
     if (active || disposed) return;
@@ -112,15 +115,16 @@ function createAudioCache({ directory, canonicalVideoUrl, transfer, limitBytes =
       });
     },
     async release() {
-      return serial(async () => { pinned = ''; await trim(); await save(); });
+      return serial(async () => { pinned = ''; if (await trim()) await save(); });
     },
     async sweep() {
-      return serial(async () => { await trim(); await save(); });
+      return serial(async () => { if (await trim()) await save(); });
     },
     invalidate(input) {
       return serial(async () => {
         const entry = entries.get(canonicalVideoUrl(input));
-        if (entry) entry.discard = true;
+        if (!entry) { if (await trim()) await save(); return; }
+        entry.discard = true;
         await trim();
         await save();
       });

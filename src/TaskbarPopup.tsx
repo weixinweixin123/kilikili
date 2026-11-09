@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import { ArrowUpRight, Music2, Pause, Play, SkipBack, SkipForward, Volume2, VolumeX, X } from 'lucide-react';
+import { ListPlus, Music2, Pause, Play, SkipBack, SkipForward, Volume2, VolumeX } from 'lucide-react';
 import { SeekBar } from './SeekBar';
+import { fontStack } from '../shared/fonts.mjs';
 import type { TaskbarPopupState, TaskbarRequest } from './types';
 import './taskbar-popup.css';
 
@@ -15,6 +16,7 @@ export function TaskbarPopup() {
   const [artFailed, setArtFailed] = useState(false);
   const volumeDragging = useRef(false);
   const volumeRequest = useRef(0);
+  const blankPress = useRef<{ x: number; y: number } | null>(null);
   useEffect(() => {
     let active = true, received = false;
     const off = bridge.onState(next => { received = true; if (active) setState(next); });
@@ -23,10 +25,13 @@ export function TaskbarPopup() {
   }, []);
   useEffect(() => {
     const cancel = () => { volumeDragging.current = false; setVolumePreview(null); bridge.interacting(false); };
+    const keydown = (event: KeyboardEvent) => { if (event.key === 'Escape') bridge.hide(); };
     window.addEventListener('blur', cancel);
-    return () => window.removeEventListener('blur', cancel);
+    window.addEventListener('keydown', keydown);
+    return () => { window.removeEventListener('blur', cancel); window.removeEventListener('keydown', keydown); };
   }, []);
   useEffect(() => { document.documentElement.dataset.theme = state.theme; }, [state.theme]);
+  useEffect(() => { document.documentElement.style.setProperty('--app-font-family', fontStack(state.fontFamily)); }, [state.fontFamily]);
   useEffect(() => { setArtFailed(false); }, [state.cover]);
   useEffect(() => {
     if (!volumeDragging.current) setVolumePreview(null);
@@ -51,15 +56,28 @@ export function TaskbarPopup() {
   }
   function release() { bridge.interacting(false); }
   const volume = volumePreview ?? (state.muted ? 0 : state.volume ?? 0.75);
-  return <main className="taskbar-popup" aria-label="任务栏播放控制"
-    onPointerDown={() => bridge.interacting(true)} onPointerUp={release} onPointerCancel={release}
-    onKeyDown={event => { if (event.key === 'Escape') bridge.hide(); }}>
+  return <main className="taskbar-popup" aria-label="任务栏播放控制" tabIndex={0}
+    onPointerDown={event => {
+      bridge.interacting(true);
+      blankPress.current = event.button === 0 && !(event.target as Element).closest('button,input,.progress-row,.taskbar-popup-volume')
+        ? { x: event.clientX, y: event.clientY } : null;
+    }}
+    onPointerUp={release} onPointerCancel={() => { blankPress.current = null; release(); }}
+    onClick={event => {
+      const start = blankPress.current;
+      blankPress.current = null;
+      if (start && Math.hypot(event.clientX - start.x, event.clientY - start.y) < 5 &&
+          !(event.target as Element).closest('button,input,.progress-row,.taskbar-popup-volume')) bridge.openMain();
+    }}
+    onKeyDown={event => {
+      if (event.target === event.currentTarget && ['Enter', ' '].includes(event.key)) { event.preventDefault(); bridge.openMain(); }
+    }}>
     <header className="taskbar-popup-heading">
       <span className="taskbar-popup-brand">kilikili</span>
-      <div>
-        <button className="icon-button" aria-label="打开主窗口" title="打开主窗口" onClick={() => bridge.openMain()}><ArrowUpRight size={15} /></button>
-        <button className="icon-button" aria-label="关闭悬浮窗" title="关闭悬浮窗" onClick={() => bridge.hide()}><X size={15} /></button>
-      </div>
+      <button className="command taskbar-popup-collect" aria-label="加入歌单" title="加入歌单"
+        disabled={!state.canCollect || state.locked} onClick={() => void request('collect')}>
+        <ListPlus size={14} />加入歌单
+      </button>
     </header>
     <section className="taskbar-popup-track">
       <div className="taskbar-popup-art">

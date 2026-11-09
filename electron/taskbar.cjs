@@ -1,4 +1,4 @@
-const emptyState = { title: '', artist: '', cover: '', playing: false, available: false, canPrevious: false, canNext: false, locked: false,
+const emptyState = { title: '', artist: '', cover: '', playing: false, available: false, canPrevious: false, canNext: false, canCollect: false, locked: false,
   time: 0, duration: 0, volume: 0.75, muted: false, audioReady: false, sourceKey: '' };
 
 function safeCover(input) {
@@ -22,6 +22,7 @@ function normalizeTaskbarState(input) {
     available: state.available === true,
     canPrevious: state.canPrevious === true,
     canNext: state.canNext === true,
+    canCollect: state.canCollect === true,
     locked: state.locked === true,
     artist: typeof state.artist === 'string' ? state.artist.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 300) : '',
     time: Math.max(0, Math.min(duration, finite(state.time))),

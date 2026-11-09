@@ -33,13 +33,24 @@ export interface SourceState {
   resolvedUrl?: string;
   cached?: boolean;
   downloaded?: boolean;
+  localFile?: boolean;
 }
 
 export interface AudioCacheStats { bytes: number; count: number; limitBytes: number; active: string; }
+export interface NeteaseLocalStatus {
+  enabled: boolean; scanning: boolean; directories: string[]; count: number;
+  ncmCount: number; encrypted: number; errors: number; truncated: boolean; scannedAt: number; error: string;
+}
 export interface NeteaseProfile { id: string; name: string; avatar: string; }
-export interface NeteaseCollection { id: string; name: string; cover: string; count: number; owner: string; }
+export interface AccountState { profile: NeteaseProfile | null; }
+export interface NeteaseCollection { id: string; name: string; cover: string; count: number; owner: string; creatorId?: string; canManage?: boolean; }
 export interface NeteaseSongs { tracks: VideoTrack[]; page: number; total: number; hasMore: boolean; }
-export interface NeteasePlaylist extends NeteaseSongs { id: string; name: string; cover: string; }
+export interface NeteasePlaylist extends NeteaseSongs { id: string; name: string; cover: string; creatorId?: string; canManage?: boolean; }
+export interface NeteaseMutation { account: string; id: string; operation: string; warning?: string; }
+export type NeteaseMetadataUpdate = { account: string; kind: 'playlist'; result: NeteasePlaylist }
+  | { account: string; kind: 'invalidated'; id: string; ids?: string[]; deleted?: boolean; created?: NeteaseCollection }
+  | { account: string; kind: 'directory'; pages: { items: NeteaseCollection[]; page: number; hasMore: boolean }[] };
+export interface NeteaseLyrics { original: string; translation: string; romanized: string; instrumental: boolean; }
 export interface RecentTrack { title: string; url: string; }
 export interface SourceCompletion { requestId: string; url: string; }
 export interface BrowserState { active: boolean; loading?: boolean; url?: string; error?: string; }
@@ -71,10 +82,22 @@ export interface AudioDownloadProgress {
 export type Presentation = 'page' | 'stage' | 'screen';
 export type Theme = 'light' | 'dark';
 export type WebTheme = 'app' | Theme;
+export type PlaylistDisplayMode = 'list' | 'tile' | 'minimal';
+export interface PlaylistDisplay { local: PlaylistDisplayMode; netease: PlaylistDisplayMode; }
+export interface TrackIndicators { source: boolean; download: boolean; }
+export interface PopupTiming { enabled: boolean; showDelay: number; hideDelay: number; }
 export type TaskbarAction = 'previous' | 'toggle' | 'next';
+export type GlobalShortcutAction = TaskbarAction | 'volumeUp' | 'volumeDown' | 'mute';
+export interface GlobalShortcutSettings { enabled: boolean; bindings: Record<GlobalShortcutAction, string>; }
+export interface GlobalShortcutStatus {
+  settings: GlobalShortcutSettings;
+  errors: Partial<Record<GlobalShortcutAction, string>>;
+  error: string;
+  recording: boolean;
+}
 export interface TaskbarRequest {
   id: string;
-  action: TaskbarAction | 'seek' | 'volume' | 'mute';
+  action: TaskbarAction | 'seek' | 'volume' | 'mute' | 'collect';
   value?: number | boolean;
   sourceKey?: string;
 }
@@ -85,6 +108,7 @@ export interface TaskbarState {
   available: boolean;
   canPrevious: boolean;
   canNext: boolean;
+  canCollect?: boolean;
   locked: boolean;
   artist?: string;
   time?: number;
@@ -94,7 +118,7 @@ export interface TaskbarState {
   audioReady?: boolean;
   sourceKey?: string;
 }
-export interface TaskbarPopupState extends TaskbarState { theme: Theme; }
+export interface TaskbarPopupState extends TaskbarState { theme: Theme; fontFamily?: string; }
 export interface TaskbarPopupBridge {
   snapshot(): Promise<TaskbarPopupState>;
   request(input: Omit<TaskbarRequest, 'id'>): Promise<boolean>;
@@ -110,21 +134,67 @@ export interface DesktopBridge {
   saveTheme(theme: Theme): Promise<Theme>;
   loadFontScale(): Promise<number>;
   saveFontScale(value: number): Promise<number>;
+  loadFontFamily(): Promise<string>;
+  saveFontFamily(value: string): Promise<string>;
+  loadPlaylistDisplay(): Promise<PlaylistDisplay>;
+  savePlaylistDisplay(value: PlaylistDisplay): Promise<PlaylistDisplay>;
+  loadTrackIndicators(): Promise<TrackIndicators>;
+  loadTrackLocateSelection(): Promise<boolean>;
+  saveTrackLocateSelection(value: boolean): Promise<boolean>;
+  loadReorderAnimation(): Promise<boolean>;
+  saveReorderAnimation(value: boolean): Promise<boolean>;
+  loadNeteaseRefreshMinutes(): Promise<number>;
+  saveNeteaseRefreshMinutes(value: number): Promise<number>;
+  saveTrackIndicators(value: TrackIndicators): Promise<TrackIndicators>;
   loadPageScale(): Promise<number>;
   savePageScale(value: number): Promise<number>;
   loadWebTheme(): Promise<WebTheme>;
   saveWebTheme(value: WebTheme): Promise<WebTheme>;
+  loadPopupTiming(): Promise<PopupTiming>;
+  savePopupTiming(value: PopupTiming): Promise<PopupTiming>;
+  loadGlobalShortcuts(): Promise<GlobalShortcutStatus>;
+  saveGlobalShortcuts(value: GlobalShortcutSettings): Promise<GlobalShortcutStatus>;
+  setGlobalShortcutRecording(value: boolean): Promise<GlobalShortcutStatus>;
+  onGlobalShortcutAction(callback: (action: GlobalShortcutAction) => void): () => void;
   open(query: string, accompaniment: boolean, requestId?: string): Promise<boolean>;
   openListening(track: VideoTrack, requestId: string, showVideo: boolean): Promise<boolean>;
   openNetease(track: VideoTrack, requestId: string): Promise<boolean>;
-  neteaseAccount(): Promise<{ profile: NeteaseProfile | null }>;
+  bilibiliAccount(): Promise<AccountState>;
+  bilibiliLogin(): Promise<AccountState>;
+  bilibiliLogout(): Promise<AccountState | null>;
+  onBilibiliAccountChanged(callback: () => void): () => void;
+  onNeteaseAccountChanged(callback: (state: AccountState) => void): () => void;
+  neteaseLogoutConfirm(): Promise<AccountState | null>;
+  neteaseAccount(force?: boolean): Promise<{ profile: NeteaseProfile | null }>;
   neteaseLoginStart(): Promise<{ image: string } | null>;
   neteaseLoginCheck(): Promise<{ status: 'expired' | 'waiting' | 'scanned' | 'authorized'; profile?: NeteaseProfile | null }>;
   neteaseLoginCancel(): Promise<void>;
   neteaseLogout(): Promise<{ profile: null }>;
-  neteasePlaylists(page?: number): Promise<{ items: NeteaseCollection[]; page: number; hasMore: boolean }>;
+  onNeteaseMetadataChanged(callback: (update: NeteaseMetadataUpdate) => void): () => void;
+  neteasePlaylists(page?: number, force?: boolean): Promise<{ items: NeteaseCollection[]; page: number; hasMore: boolean }>;
+  loadNeteaseOrder(accountId: string): Promise<string[]>;
+  saveNeteaseOrder(accountId: string, order: string[]): Promise<string[]>;
+  loadNeteaseVisibility(accountId: string): Promise<string[] | null>;
+  saveNeteaseVisibility(accountId: string, selected: string[]): Promise<string[]>;
+  neteaseLocalStatus(): Promise<NeteaseLocalStatus>;
+  setNeteaseLocalEnabled(enabled: boolean): Promise<NeteaseLocalStatus>;
+  scanNeteaseLocal(): Promise<NeteaseLocalStatus>;
+  addNeteaseLocalDirectory(): Promise<NeteaseLocalStatus>;
+  removeNeteaseLocalDirectory(directory: string): Promise<NeteaseLocalStatus>;
+  openNeteaseLocalDirectory(directory: string): Promise<void>;
   neteaseSearch(query: string, page?: number): Promise<NeteaseSongs>;
-  neteasePlaylist(input: string, page?: number, all?: boolean): Promise<NeteasePlaylist>;
+  beginRecognition(mode: 'system' | 'microphone'): Promise<string>;
+  cancelRecognition(id: string): Promise<void>;
+  recognizeSong(id: string, samples: ArrayBuffer): Promise<VideoTrack[]>;
+  neteasePlaylist(input: string, page?: number, all?: boolean, force?: boolean): Promise<NeteasePlaylist>;
+  neteaseChangeTracks(input: { account: string; id: string; operation: 'add' | 'del'; urls: string[] }):
+    Promise<{ account: string; id: string; operation: 'add' | 'del'; count: number }>;
+  neteaseManagePlaylist(input: { account: string; operation: 'create' | 'rename' | 'delete'; id?: string; name?: string }): Promise<NeteaseMutation>;
+  neteaseMoveTracks(input: { account: string; source: string; target: string; urls: string[] }): Promise<NeteaseMutation>;
+  neteaseReorderTracks(input: { account: string; id: string; url: string; direction?: number; target?: string; after?: boolean }): Promise<NeteaseMutation>;
+  neteaseLyrics(url: string, refresh?: boolean): Promise<NeteaseLyrics>;
+  copyLyrics(text: string): Promise<void>;
+  neteaseComments(input: VideoCommentsRequest): Promise<VideoCommentsPage>;
   ensureVideo(): Promise<boolean>;
   planAudioCache(urls: string[]): Promise<void>;
   audioCacheStats(): Promise<AudioCacheStats>;
@@ -140,6 +210,8 @@ export interface DesktopBridge {
   reload(): Promise<void>;
   control(action: 'toggle' | 'play' | 'restart' | 'pause' | 'seek' | 'volume' | 'loop', value?: number | boolean, requestId?: string): Promise<boolean>;
   presentation(mode: Presentation, revealPlayback?: boolean): Promise<Presentation>;
+  lyricsPresentation(mode: Presentation): Promise<Presentation>;
+  onLyricsPresentation(callback: (mode: Presentation) => void): () => void;
   loadRecent(): Promise<RecentTrack[] | null>;
   saveRecent(tracks: RecentTrack[]): Promise<RecentTrack[]>;
   loadAudioSettings(): Promise<AudioSettings>;
@@ -161,6 +233,8 @@ export interface DesktopBridge {
   downloadAudio(input: { id: string; url: string; title: string }): Promise<{ canceled: boolean; filePath?: string }>;
   listDownloadedAudio(): Promise<string[]>;
   openDownloadsFolder(): Promise<void>;
+  downloadsDirectory(): Promise<string>;
+  chooseDownloadsDirectory(): Promise<string | null>;
   onDownloadedAudioChanged(callback: () => void): () => void;
   cancelAudioDownload(id: string): Promise<void>;
   onAudioDownloadProgress(callback: (state: AudioDownloadProgress) => void): () => void;

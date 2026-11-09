@@ -203,6 +203,26 @@ export function useMusicLibrary(source: SourceState, inform: (message: string) =
     setLibrary(next);
     inform(`已将 ${library.trash.length - next.trash.length} 首歌曲恢复到原歌单`);
   }
+  async function emptyTrash(ids: string[]) {
+    if (!ready) throw new Error('歌单尚未读取完成');
+    const selected = new Set(ids);
+    const original = currentLibrary.current;
+    const trash = original.trash.filter(entry => !selected.has(entry.id));
+    if (trash.length === original.trash.length) return;
+    const next: MusicLibrary = { ...original, trash };
+    if (bridge) await persist(next);
+    else {
+      try { localStorage.setItem('shengban:library', JSON.stringify(next)); }
+      catch { throw new Error('回收站清空失败，浏览器存储空间不足'); }
+      storedLibrary.current = next;
+    }
+    // Keep edits that arrived while saving; discard only the confirmed records.
+    const latest = currentLibrary.current;
+    const committed = latest === original ? next : { ...latest, trash: latest.trash.filter(entry => !selected.has(entry.id)) };
+    currentLibrary.current = committed;
+    setLibrary(committed);
+    inform(`已清空回收站，移除 ${original.trash.length - trash.length} 首歌曲记录`);
+  }
   function toggleFavorite(value: VideoTrack) {
     if (!ready) return;
     const normalized = normalizeTrack(value);
@@ -247,5 +267,5 @@ export function useMusicLibrary(source: SourceState, inform: (message: string) =
     storedLibrary.current = next;
     inform(`已导入 ${tracks.length} 首网易云歌曲${tracks.length > MAX_PLAYLIST_TRACKS ? '，已拆分为多个歌单' : ''}`);
   }
-  return { library, ready, loadError, selected, select: setSelectedId, create, rename, renameTrack, renameArtist, remove, add, addMany, importCollection, removeTracks, restore, moveTrack, reorder, reorderLists, toggleFavorite };
+  return { library, ready, loadError, selected, select: setSelectedId, create, rename, renameTrack, renameArtist, remove, add, addMany, importCollection, removeTracks, restore, emptyTrash, moveTrack, reorder, reorderLists, toggleFavorite };
 }

@@ -1,4 +1,5 @@
 let sharedApi;
+const { createTaskbarButtonProbe } = require('./taskbar-button-probe.cjs');
 const inside = (rect, point) => point.x >= rect.x && point.x <= rect.x + rect.width &&
   point.y >= rect.y && point.y <= rect.y + rect.height;
 function needsWindowScan(now, lastScan, taskbars, thumbnails, cursor) {
@@ -6,6 +7,7 @@ function needsWindowScan(now, lastScan, taskbars, thumbnails, cursor) {
 }
 
 function createTaskbarHoverProbe() {
+  if (sharedApi) { sharedApi.resume(); return sharedApi; }
   if (!sharedApi) {
     const koffi = require('koffi');
     const user = koffi.load('user32.dll');
@@ -16,32 +18,13 @@ function createTaskbarHoverProbe() {
     const bounds = user.func('int __stdcall GetWindowRect(void *window, _Out_ void *rectangle)');
     const cursor = user.func('int __stdcall GetCursorPos(_Out_ void *point)');
     const key = user.func('int16_t __stdcall GetAsyncKeyState(int key)');
-    let buttonWorker, checking = false, buttonResult, buttonAt = 0, buttonFailed = false;
+    const { Worker } = require('node:worker_threads');
+    const buttonProbe = createTaskbarButtonProbe({
+      createWorker: () => new Worker(require.resolve('./taskbar-button-worker.cjs')),
+    });
     const point = Buffer.alloc(8), name = Buffer.alloc(512), rect = Buffer.alloc(16);
     let lastScan = -Infinity, taskbars = [], thumbnails = [];
-    function prepareButtonWorker() {
-      if (buttonFailed) return;
-      if (!buttonWorker) {
-        const { Worker } = require('node:worker_threads');
-        buttonWorker = new Worker(require.resolve('./taskbar-button-worker.cjs'));
-        buttonWorker.on('message', result => {
-          checking = false; buttonResult = result.button?.bounds; buttonAt = Date.now();
-        });
-        buttonWorker.on('error', error => {
-          buttonFailed = true; checking = false; buttonResult = undefined;
-          console.error('Taskbar button accessibility unavailable:', error);
-        });
-        buttonWorker.on('exit', () => { buttonFailed = true; checking = false; buttonResult = undefined; });
-        buttonWorker.unref();
-      }
-    }
-    function checkButton(point) {
-      if (checking || buttonFailed) return;
-      prepareButtonWorker();
-      checking = true;
-      buttonWorker.postMessage({ point, appId: 'local.shengban.karaoke' });
-    }
-    prepareButtonWorker();
+    buttonProbe.prepare();
     sharedApi = {
       snapshot() {
         if (!cursor(point)) throw new Error('Cannot read cursor position');
@@ -65,13 +48,18 @@ function createTaskbarHoverProbe() {
           taskbars = result.taskbars; thumbnails = result.thumbnails; lastScan = now;
         }
         if (result.taskbars.some(rect => inside(rect, result.cursor))) {
-          checkButton(result.cursor);
-          if (buttonResult && Date.now() - buttonAt < 600 && inside(buttonResult, result.cursor)) {
+          buttonProbe.check(result.cursor);
+          const buttonResult = buttonProbe.read();
+          if (buttonResult && inside(buttonResult, result.cursor)) {
             result.button = buttonResult;
           }
-        } else { buttonResult = undefined; }
+        } else { buttonProbe.clear(); }
         return result;
       },
+      reset() { buttonProbe.reset(); lastScan = -Infinity; taskbars = []; thumbnails = []; },
+      pause() { buttonProbe.dispose(); },
+      resume() { buttonProbe.resume(); },
+      dispose() { buttonProbe.dispose(); },
     };
   }
   return sharedApi;

@@ -1,5 +1,6 @@
 const { randomUUID } = require('node:crypto');
 const { normalizeTaskbarState } = require('./taskbar.cjs');
+const { normalizePopupTiming } = require('./ui-settings-store.cjs');
 
 const contains = (rect, point, padding = 0) => point.x >= rect.x - padding && point.y >= rect.y - padding &&
   point.x <= rect.x + rect.width + padding && point.y <= rect.y + rect.height + padding;
@@ -25,6 +26,7 @@ function normalizePopupAction(input, state) {
     return typeof value === 'number' && Number.isFinite(value) ? { action, value: Math.max(0, Math.min(1, value)) } : null;
   }
   if (state.locked || !state.sourceKey || sourceKey !== state.sourceKey) return null;
+  if (action === 'collect') return state.available && state.canCollect ? { action, sourceKey } : null;
   if (action === 'seek') {
     return state.available && state.duration > 0 && typeof value === 'number' && Number.isFinite(value)
       ? { action, value: Math.max(0, Math.min(state.duration, value)), sourceKey } : null;
@@ -36,14 +38,18 @@ function normalizePopupAction(input, state) {
 }
 
 function createTaskbarPopup({ host, BrowserWindow, screen, url, preload, dispatch, probe, preview,
-  order, theme = 'light', platform = process.platform, onError = console.error }) {
+  createProbe, order, createOrder, timing, theme = 'light', fontFamily = '', platform = process.platform, onError = console.error }) {
+  let delays = normalizePopupTiming(timing);
   let state = normalizeTaskbarState(null), popup, ready = false, disposed = false, disabled = platform !== 'win32';
   let requestedAt = 0, lastInvalidate = 0, outsideAt = 0, lastInside = 0, anchor, interacting = false, previousCursor;
   let hoverStart = 0, hoverButton, dismissedButton;
-  let raiseRequested = false;
+  let raiseRequested = false, monitor;
+  let retryTimer, failures = 0, lastErrorAt = -Infinity;
   const pending = new Map();
-  const snapshot = () => ({ ...state, theme });
-  const publish = () => { if (ready && popup && !popup.isDestroyed()) popup.webContents.send('taskbar-popup:state', snapshot()); };
+  const snapshot = () => ({ ...state, theme, fontFamily });
+  const publish = () => {
+    if (ready && popup && !popup.isDestroyed() && popup.isVisible()) popup.webContents.send('taskbar-popup:state', snapshot());
+  };
   const clearRequests = () => { for (const request of pending.values()) { clearTimeout(request.timer); request.resolve(false); } pending.clear(); };
   function hide() {
     if (anchor?.button) dismissedButton = anchor.button;
@@ -53,6 +59,7 @@ function createTaskbarPopup({ host, BrowserWindow, screen, url, preload, dispatc
   }
   function ensureWindow() {
     if (popup && !popup.isDestroyed()) return popup;
+    if (!order && createOrder) order = createOrder();
     popup = new BrowserWindow({
       width: 360, height: 228, show: false, frame: false, resizable: false, movable: false,
       minimizable: false, maximizable: false, fullscreenable: false, skipTaskbar: true, alwaysOnTop: true,
@@ -60,15 +67,23 @@ function createTaskbarPopup({ host, BrowserWindow, screen, url, preload, dispatc
       webPreferences: { preload, contextIsolation: true, sandbox: true, nodeIntegration: false,
         partition: 'kilikili-taskbar-popup', backgroundThrottling: false, zoomFactor: 1 },
     });
-    popup.setAlwaysOnTop(true, 'screen-saver');
-    order?.protectFromPeek(popup.getNativeWindowHandle());
-    popup.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-    popup.webContents.on('will-navigate', event => event.preventDefault());
-    popup.webContents.on('did-finish-load', () => { ready = true; publish(); });
-    popup.on('closed', () => { ready = false; popup = undefined; clearRequests(); });
-    popup.on('blur', () => { interacting = false; });
-    void popup.loadURL(url).catch(error => { onError('Failed to load taskbar popup:', error); hide(); });
-    return popup;
+    const window = popup;
+    window.on('closed', () => {
+      if (popup !== window) return;
+      ready = false; popup = undefined; clearRequests();
+    });
+    window.setAlwaysOnTop(true, 'screen-saver');
+    order?.protectFromPeek(window.getNativeWindowHandle());
+    window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    window.webContents.on('will-navigate', event => event.preventDefault());
+    window.webContents.on('did-finish-load', () => { if (popup === window) { ready = true; publish(); } });
+    window.webContents.on('render-process-gone', (_event, details) => {
+      if (popup === window && !disposed) fail(new Error(`Popup renderer exited (${details?.reason || 'unknown'})`), true);
+    });
+    window.on('show', publish);
+    window.on('blur', () => { interacting = false; });
+    void window.loadURL(url).catch(error => { if (popup === window && !disposed) fail(error, true); });
+    return window;
   }
   function show(thumbnail, taskbar, cursor, button) {
     const window = ensureWindow();
@@ -79,11 +94,11 @@ function createTaskbarPopup({ host, BrowserWindow, screen, url, preload, dispatc
     window.setBounds(bounds);
     window.showInactive();
     window.moveTop();
-    publish();
   }
   function tick() {
-    if (disposed || disabled || host.isDestroyed()) return;
+    if (disposed || disabled || !delays.enabled || host.isDestroyed()) return;
     try {
+      if (!probe && createProbe) probe = createProbe();
       const native = probe.snapshot();
       const cursor = screen.screenToDipPoint(native.cursor);
       const convert = rect => screen.screenToDipRect(null, rect);
@@ -112,36 +127,71 @@ function createTaskbarPopup({ host, BrowserWindow, screen, url, preload, dispatc
           outsideAt = 0;
         } else {
           outsideAt ||= now;
-          if (now - outsideAt > 260) hide();
+          if (now - outsideAt >= delays.hideDelay) hide();
         }
       } else {
         if (dismissedButton && !contains(dismissedButton, cursor)) dismissedButton = undefined;
-        if (taskbar && button && contains(button, cursor) && !native.pressed && !dismissedButton) {
-          if (!hoverButton || hoverButton.x !== button.x || hoverButton.y !== button.y ||
-              hoverButton.width !== button.width || hoverButton.height !== button.height) {
-            hoverButton = button; hoverStart = now;
-          } else if (now - hoverStart >= 60) {
-            show(button, taskbar, cursor, button);
-            previousCursor = cursor;
-            return;
-          }
-        } else { hoverButton = undefined; hoverStart = 0; }
         if (taskbar && now - lastInvalidate > 400) { lastInvalidate = now; preview.invalidate?.(); }
-        if (!dismissedButton && requestedAt && now - requestedAt < 1200) {
+        let candidate, bar, ownButton;
+        if (taskbar && button && contains(button, cursor)) {
+          candidate = button; bar = taskbar; ownButton = button;
+        } else if (requestedAt && now - requestedAt < Math.max(1200, delays.showDelay + 1200)) {
           const thumbnail = thumbnails.find(rect => contains(rect, cursor, 12)) ||
             (taskbar ? thumbnails.find(rect => cursor.x >= rect.x - 120 && cursor.x <= rect.x + rect.width + 120) : null);
-          const bar = taskbar || taskbars.find(rect => contains(rect, previousCursor || cursor, 2));
-          if (thumbnail && bar) show(thumbnail, bar, cursor);
+          bar = taskbar || taskbars.find(rect => contains(rect, previousCursor || cursor, 2));
+          if (bar) candidate = thumbnail;
+        }
+        if (candidate && !native.pressed && !dismissedButton) {
+          if (!hoverButton || hoverButton.x !== candidate.x || hoverButton.y !== candidate.y ||
+              hoverButton.width !== candidate.width || hoverButton.height !== candidate.height) {
+            hoverButton = candidate; hoverStart = now;
+          }
+          if (now - hoverStart >= delays.showDelay) show(candidate, bar, cursor, ownButton);
+        } else {
+          hoverButton = undefined; hoverStart = 0;
         }
       }
       previousCursor = cursor;
+      if (ready) failures = 0;
     } catch (error) {
-      disabled = true; hide();
-      onError('Interactive taskbar popup unavailable; native controls remain active:', error);
+      fail(error);
     }
   }
-  const timer = setInterval(tick, 40);
-  timer.unref?.();
+  function fail(error, discardWindow = false) {
+    discardWindow ||= Boolean(popup && !ready);
+    stopMonitor(); clearRequests(); hide();
+    dismissedButton = undefined; previousCursor = undefined;
+    if (discardWindow && popup) {
+      const window = popup;
+      popup = undefined; ready = false;
+      if (!window.isDestroyed()) window.destroy();
+    }
+    if (disposed || disabled || !delays.enabled || host.isDestroyed()) return;
+    if (Date.now() - lastErrorAt >= 30000) {
+      lastErrorAt = Date.now();
+      onError('Interactive taskbar popup will retry; native controls remain active:', error);
+    }
+    clearTimeout(retryTimer);
+    retryTimer = setTimeout(() => {
+      retryTimer = undefined;
+      if (disposed || disabled || !delays.enabled || host.isDestroyed()) return;
+      prepare();
+      startMonitor();
+    }, Math.min(4000, 250 * 2 ** Math.min(failures++, 4)));
+    retryTimer.unref?.();
+  }
+  function prepare() {
+    if (disabled || disposed || !delays.enabled || host.isDestroyed()) return;
+    try { ensureWindow(); }
+    catch (error) { fail(error, true); }
+  }
+  function stopMonitor() { clearInterval(monitor); monitor = undefined; }
+  function startMonitor() {
+    if (disposed || disabled || !delays.enabled || monitor || retryTimer) return;
+    monitor = setInterval(tick, 40);
+    monitor.unref?.();
+  }
+  startMonitor();
   return {
     update(input) {
       const next = normalizeTaskbarState(input);
@@ -154,12 +204,31 @@ function createTaskbarPopup({ host, BrowserWindow, screen, url, preload, dispatc
       popup?.setBackgroundColor(theme === 'dark' ? '#202023' : '#ffffff');
       publish();
     },
-    thumbnailRequested() {
-      if (disabled || disposed) return;
-      if (popup?.isVisible()) raiseRequested = true;
-      else requestedAt = Date.now();
+    setFontFamily(value) {
+      fontFamily = value;
+      publish();
     },
-    prepare() { if (!disabled && !disposed) ensureWindow(); },
+    setTiming(value) {
+      const wasEnabled = delays.enabled;
+      delays = normalizePopupTiming(value);
+      if (!delays.enabled) {
+        clearTimeout(retryTimer); retryTimer = undefined;
+        stopMonitor(); clearRequests(); hide();
+        probe?.pause?.();
+        dismissedButton = undefined; previousCursor = undefined;
+        lastInside = 0; lastInvalidate = 0; raiseRequested = false;
+      } else if (!wasEnabled && !disposed && !disabled) {
+        clearTimeout(retryTimer); retryTimer = undefined; failures = 0;
+        probe?.reset?.();
+        prepare(); startMonitor();
+      }
+    },
+    thumbnailRequested() {
+      if (disabled || disposed || !delays.enabled) return;
+      if (popup?.isVisible()) raiseRequested = true;
+      else if (!requestedAt || Date.now() - requestedAt >= Math.max(1200, delays.showDelay + 1200)) requestedAt = Date.now();
+    },
+    prepare,
     isTrusted(event) {
       return !disposed && popup && !popup.isDestroyed() && event.sender === popup.webContents &&
         event.senderFrame === popup.webContents.mainFrame && event.senderFrame.url === url;
@@ -167,7 +236,7 @@ function createTaskbarPopup({ host, BrowserWindow, screen, url, preload, dispatc
     snapshot,
     async request(input) {
       const action = normalizePopupAction(input, state);
-      if (disposed || !action) return false;
+      if (disposed || disabled || !delays.enabled || !action) return false;
       const id = randomUUID();
       return new Promise(resolve => {
         const timer = setTimeout(() => { pending.delete(id); resolve(false); }, 4500);
@@ -180,12 +249,14 @@ function createTaskbarPopup({ host, BrowserWindow, screen, url, preload, dispatc
       if (!request) return;
       pending.delete(id); clearTimeout(request.timer); request.resolve(success === true);
     },
-    setInteracting(value) { interacting = value === true; },
+    setInteracting(value) { interacting = !disposed && !disabled && delays.enabled && value === true; },
     reset() { state = normalizeTaskbarState(null); clearRequests(); hide(); publish(); },
     hide,
     dispose() {
       if (disposed) return;
-      disposed = true; clearInterval(timer); clearRequests(); hide();
+      disposed = true; stopMonitor(); clearRequests(); hide();
+      clearTimeout(retryTimer); retryTimer = undefined;
+      probe?.dispose?.();
       if (popup && !popup.isDestroyed()) popup.destroy();
     },
   };

@@ -12,13 +12,52 @@ This project uses:
   Source: https://github.com/TanStack/virtual
   Used without source modifications for bounded playlist rendering.
 - Lucide, ISC. Source: https://github.com/lucide-icons/lucide
+- lrc-kit 1.2.1, MIT. Source: https://github.com/weirongxu/lrc-kit
+  Used without source modifications to parse synchronized lyrics and timestamp offsets.
 - Koffi, MIT. Source: https://github.com/Koromix/koffi
   Used to call Windows DWM/GDI for video-cover taskbar thumbnails.
 - NeteaseCloudMusicApi 4.32.0, MIT. Source: https://github.com/Binaryify/NeteaseCloudMusicApi
-  Used for account QR login, playlists, music search and authorized stream resolution.
+  Used for account QR login, playlists, music search, lyrics, read-only song comments
+  and authorized stream resolution.
   No HTTP API server is started. Its MIT license is included in the packaged dependency.
+  Song recognition uses its bundled audio_match endpoint and unmodified audio_match_demo
+  fingerprint runtime in a short-lived local worker. The demo credits
+  mos9527/ncm-afp (https://github.com/mos9527/ncm-afp) and NetEase's recognition extension.
+  Only locally generated fingerprints, not audio recordings, are sent for matching.
 - Electron, MIT and Chromium notices. Source: https://github.com/electron/electron
   Electron's bundled LICENSE and LICENSES.chromium.html must remain with the distributed executable.
+- music-metadata and strtok3, MIT. Source: https://github.com/Borewit/music-metadata
+  and https://github.com/Borewit/strtok3
+  Used without source modifications for bounded, random-access local audio metadata reading.
+
+## NCM Format Reference
+
+The local NCM reader's format and audio-mask implementation are based on
+taurusxin/ncmdump, https://github.com/taurusxin/ncmdump (MIT).
+Only user-owned local files are read, without modifying or uploading the originals.
+The upstream license is reproduced below:
+
+MIT License
+
+Copyright (c) [year] [fullname]
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 
 Bilibili is an independent service. This application is not affiliated with Bilibili.
 NetEase Cloud Music is an independent service. This application is not affiliated with NetEase.

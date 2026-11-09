@@ -1,0 +1,284 @@
+const fs = require('node:fs/promises');
+const path = require('node:path');
+const { randomUUID } = require('node:crypto');
+const { normalizeNeteaseRefreshMinutes } = require('./ui-settings-store.cjs');
+const schema = import('../shared/netease.mjs');
+
+// Persist only public metadata, never cookies, local paths or expiring audio URLs.
+function createNeteaseRefresh({ filePath, service, loadMinutes, onAccount = () => {}, onUpdate = () => {},
+  now = Date.now, setTimer = setTimeout, clearTimer = clearTimeout, startupDelay = 1500 }) {
+  let profile = null, entries = new Map(), generation = 0, minutes = 30;
+  let loading, accountTask, cycle, timer, writeTimer, writes = Promise.resolve(), started = false, disposed = false;
+  let settingsRevision = 0, retryAt = 0, metadataRevision = 0;
+  const pending = new Map(), attempts = new Map();
+  const interval = () => minutes * 60000;
+  const pageNumber = page => Number.isInteger(page) && page > 0 && page <= 1000 ? page : 1;
+  const isCurrent = revision => !disposed && revision === generation;
+  async function cleanProfile(value) {
+    const { neteaseId, neteaseCover } = await schema;
+    return neteaseId(value?.id) ? { id: neteaseId(value.id), name: String(value.name || '网易云用户').slice(0, 100),
+      avatar: neteaseCover(value.avatar) } : null;
+  }
+  async function cleanValue(key, value) {
+    const { neteaseId, neteaseCover, neteaseSongId } = await schema;
+    const parts = key.split(':'), page = Number(parts.at(-1));
+    if (pageNumber(page) !== page || value?.page !== page) return null;
+    // The upstream first page may include extra system playlists beyond its requested limit.
+    if (parts[0] === 'd' && parts.length === 2 && Array.isArray(value.items) && value.items.length <= 100) {
+      const items = value.items.map(item => neteaseId(item?.id) ? {
+        id: neteaseId(item.id), name: String(item.name || '网易云歌单').slice(0, 80), cover: neteaseCover(item.cover),
+        count: Math.max(0, Math.min(10000, Number(item.count) || 0)), owner: String(item.owner || '').slice(0, 100),
+        ...(neteaseId(item.creatorId) ? { creatorId: neteaseId(item.creatorId) } : {}),
+        ...(typeof item.canManage === 'boolean' ? { canManage: item.canManage } : {}),
+      } : null);
+      return items.every(Boolean) ? { page, hasMore: value.hasMore === true, items } : null;
+    }
+    if (parts[0] !== 'p' || parts.length !== 3 || !neteaseId(parts[1]) || neteaseId(parts[1]) !== value?.id ||
+        !Array.isArray(value.tracks) || value.tracks.length > 50 ||
+        !Number.isInteger(value.total) || value.total < 0 || value.total > 10000) return null;
+    const tracks = value.tracks.map(track => {
+      const id = neteaseSongId(track?.url);
+      return id && typeof track.title === 'string' ? { url: `kilikili-netease:${id}`, kind: 'netease',
+        title: track.title.slice(0, 300), artist: String(track.artist || '').slice(0, 100),
+        duration: Math.max(0, Math.min(86400, Number(track.duration) || 0)), cover: neteaseCover(track.cover) } : null;
+    });
+    return tracks.every(Boolean) ? { id: value.id, name: String(value.name || '网易云歌单').slice(0, 80),
+      ...(neteaseId(value.creatorId) ? { creatorId: neteaseId(value.creatorId) } : {}),
+      ...(typeof value.canManage === 'boolean' ? { canManage: value.canManage } : {}),
+      cover: neteaseCover(value.cover), tracks, total: value.total, page, hasMore: value.hasMore === true } : null;
+  }
+  function trim() {
+    for (const prefix of ['p:', 'd:']) {
+      const keys = [...entries.keys()].filter(key => key.startsWith(prefix));
+      while (keys.length > (prefix === 'p:' ? 20 : 100)) {
+        const key = keys.shift(); entries.delete(key); attempts.delete(key);
+      }
+    }
+  }
+  function load() {
+    loading ||= (async () => {
+      try {
+        if ((await fs.stat(filePath)).size > 8 * 1024 * 1024) return;
+        const data = JSON.parse(await fs.readFile(filePath, 'utf8'));
+        if (data?.version !== 1 || !Array.isArray(data.entries)) return;
+        profile = await cleanProfile(data.profile);
+        if (!profile) return;
+        for (const entry of data.entries.slice(-120)) {
+          if (typeof entry?.key !== 'string' || !Number.isFinite(entry.at) || entry.at < 0) continue;
+          const value = await cleanValue(entry.key, entry.value);
+          if (value) entries.set(entry.key, { value, at: Math.min(entry.at, now()) });
+        }
+        trim();
+      } catch (error) {
+        if (error.code !== 'ENOENT') console.warn('NetEase metadata cache unavailable:', error.message);
+      }
+    })();
+    return loading;
+  }
+  function save() {
+    if (writeTimer) clearTimer(writeTimer);
+    writeTimer = setTimer(() => { writeTimer = undefined; queueWrite(); }, 250);
+    writeTimer?.unref?.();
+  }
+  function queueWrite() {
+    const text = JSON.stringify({ version: 1, profile, entries: [...entries].map(([key, entry]) => ({ key, ...entry })) });
+    const task = writes.then(async () => {
+      await fs.mkdir(path.dirname(filePath), { recursive: true });
+      const temporary = `${filePath}.${randomUUID()}.tmp`;
+      try { await fs.writeFile(temporary, text, 'utf8'); await fs.rename(temporary, filePath); }
+      finally { await fs.rm(temporary, { force: true }).catch(() => {}); }
+    });
+    writes = task.catch(error => console.warn('NetEase metadata cache save failed:', error.message));
+    return writes;
+  }
+  async function acceptAccount(state, revision = generation) {
+    await load();
+    const next = await cleanProfile(state.profile);
+    if (!isCurrent(revision)) throw new Error('网易云账号已变更，请刷新歌单');
+    const changed = profile?.id !== next?.id;
+    if (changed) {
+      generation++; entries.clear(); pending.clear(); attempts.clear();
+    }
+    profile = next; save();
+    if (changed && started && minutes) wake(0);
+    return { profile };
+  }
+  async function account(force = false) {
+    await load();
+    if (!force && profile) return { profile };
+    if (accountTask) return accountTask;
+    const revision = generation;
+    const task = service.account().then(async state => {
+      if (!isCurrent(revision)) throw new Error('网易云账号已变更，请刷新歌单');
+      const previous = profile?.id;
+      const result = await acceptAccount(state, revision);
+      if (previous !== profile?.id) onAccount(result);
+      return result;
+    }).finally(() => { if (accountTask === task) accountTask = undefined; });
+    accountTask = task;
+    return task;
+  }
+  async function invalidateAccount() {
+    await load();
+    generation++; profile = null; entries.clear(); pending.clear(); attempts.clear(); accountTask = undefined; retryAt = 0;
+    save();
+  }
+  function due(key) {
+    const entry = entries.get(key);
+    return (!entry || now() - entry.at >= interval()) &&
+      (!attempts.has(key) || now() - attempts.get(key) >= Math.min(interval(), 300000));
+  }
+  function fetchKey(key, notify = false) {
+    const existing = pending.get(key);
+    if (existing) return existing;
+    const revision = generation, accountId = profile?.id;
+    const parts = key.split(':'), page = Number(parts.at(-1));
+    attempts.set(key, now());
+    while (attempts.size > 240) attempts.delete(attempts.keys().next().value);
+    const task = Promise.resolve().then(() => parts[0] === 'd'
+      ? service.playlists(page) : service.playlist(parts[1], page)).then(async result => {
+      const value = await cleanValue(key, result);
+      if (!isCurrent(revision) || accountId !== profile?.id) throw new Error('网易云账号已变更，请刷新歌单');
+      if (pending.get(key) !== task) throw new Error('网易云歌单已更新，请重新读取');
+      if (!value) throw new Error('网易云歌单数据异常，请重试');
+      entries.delete(key); entries.set(key, { value, at: now() }); trim(); save();
+      if (notify && parts[0] === 'p') onUpdate({ account: accountId, kind: 'playlist', result: value });
+      return value;
+    }).finally(() => { if (pending.get(key) === task) pending.delete(key); });
+    pending.set(key, task);
+    return task;
+  }
+  async function playlists(page = 1, force = false) {
+    await load();
+    if (!profile) await account();
+    page = pageNumber(page);
+    const key = `d:${page}`, cached = entries.get(key);
+    if (cached && !force) {
+      entries.delete(key); entries.set(key, cached);
+      if (started && minutes && due(key)) wake(0);
+      return cached.value;
+    }
+    return fetchKey(key);
+  }
+  async function playlist(input, page = 1, all = false, force = false) {
+    await load();
+    const { neteasePlaylistId } = await schema;
+    const id = neteasePlaylistId(input);
+    if (!id) throw new Error('请输入有效的网易云歌单链接或 ID');
+    if (all) return service.playlist(id, page, true);
+    page = pageNumber(page);
+    const key = `p:${id}:${page}`, cached = entries.get(key);
+    if (cached && !force) {
+      entries.delete(key); entries.set(key, cached);
+      if (started && minutes && due(key)) wake(0);
+      return cached.value;
+    }
+    return fetchKey(key);
+  }
+  async function changeTracks(input) {
+    return mutate('changeTracks', input);
+  }
+  async function mutate(method, input) {
+    await load();
+    const revision = generation;
+    const result = await service[method](input);
+    if (!isCurrent(revision) || profile?.id !== result.account) return result;
+    metadataRevision++;
+    const ids = result.ids || [result.id];
+    const affected = key => key.startsWith('d:') || ids.some(id => key.startsWith(`p:${id}:`));
+    for (const map of [entries, pending, attempts]) {
+      for (const key of map.keys()) if (affected(key)) map.delete(key);
+    }
+    save();
+    onUpdate({ account: result.account, kind: 'invalidated', id: result.id,
+      ...(result.ids ? { ids: result.ids } : {}), ...(result.deleted ? { deleted: true } : {}),
+      ...(result.created ? { created: result.created } : {}) });
+    return result;
+  }
+  function wake(delay) {
+    if (!started || disposed) return;
+    if (timer) clearTimer(timer);
+    timer = setTimer(() => {
+      timer = undefined;
+      void refreshDue().catch(() => { retryAt = now() + Math.min(interval(), 300000); })
+        .finally(() => { if (started && minutes && !disposed) schedule(); });
+    }, delay);
+    timer?.unref?.();
+  }
+  function schedule() {
+    const keys = profile ? ['d:1', ...entries.keys(), ...attempts.keys()] : [];
+    const next = keys.map(key => Math.max((entries.get(key)?.at ?? 0) + interval(),
+      attempts.has(key) ? attempts.get(key) + Math.min(interval(), 300000) : 0) - now());
+    wake(Math.max(1000, retryAt - now(), Math.min(interval(), ...next)));
+  }
+  async function runCycle() {
+    await load();
+    if (!minutes || disposed || now() < retryAt) return;
+    // Account verification is background-only; cached UI reads never await this network call.
+    try {
+      if (service.hasCredentials && !await service.hasCredentials()) {
+        if (profile) { await invalidateAccount(); onAccount({ profile: null }); }
+        return;
+      }
+      await account(true); retryAt = 0;
+    }
+    catch { retryAt = now() + Math.min(interval(), 300000); return; }
+    if (!profile || !minutes || disposed) return;
+    const revision = generation, directoryRevision = metadataRevision;
+    const directoryDue = due('d:1') || [...entries.keys(), ...attempts.keys()].some(key => key.startsWith('d:') && due(key));
+    if (directoryDue) {
+      try {
+        const pages = [];
+        for (let page = 1; page <= 100 && isCurrent(revision) && minutes; page++) {
+          const key = `d:${page}`;
+          const value = due(key) ? await fetchKey(key) : entries.get(key)?.value;
+          if (!value) break;
+          pages.push(value);
+          if (!value.hasMore) {
+            for (const key of entries.keys()) if (key.startsWith('d:') && Number(key.slice(2)) > page) entries.delete(key);
+            save(); break;
+          }
+        }
+        if (isCurrent(revision) && directoryRevision === metadataRevision && pages.length) onUpdate({ account: profile.id, kind: 'directory', pages });
+      } catch { /* Keep the last usable directory and retry with backoff. */ }
+    }
+    const keys = [...entries.keys()].filter(key => key.startsWith('p:') && due(key));
+    for (const key of keys) {
+      if (!isCurrent(revision) || !minutes) break;
+      try { await fetchKey(key, true); } catch { /* A failed page must not block other cached playlists. */ }
+    }
+  }
+  function refreshDue() {
+    if (!cycle) cycle = runCycle().finally(() => { cycle = undefined; });
+    return cycle;
+  }
+  return {
+    account, acceptAccount, invalidateAccount, playlists, playlist, changeTracks, refreshDue,
+    managePlaylist: input => mutate('managePlaylist', input),
+    moveTracks: input => mutate('moveTracks', input),
+    reorderTracks: input => mutate('reorderTracks', input),
+    start() {
+      if (started || disposed) return;
+      started = true;
+      const revision = settingsRevision;
+      void Promise.resolve().then(loadMinutes).then(value => {
+        if (revision !== settingsRevision) return;
+        minutes = normalizeNeteaseRefreshMinutes(value);
+        if (minutes && !disposed) wake(startupDelay);
+      }).catch(() => { if (!disposed && minutes && revision === settingsRevision) wake(startupDelay); });
+    },
+    setMinutes(value) {
+      settingsRevision++;
+      minutes = normalizeNeteaseRefreshMinutes(value);
+      if (timer) { clearTimer(timer); timer = undefined; }
+      if (minutes) wake(0);
+    },
+    async dispose() {
+      disposed = true; generation++;
+      if (timer) clearTimer(timer);
+      if (writeTimer) { clearTimer(writeTimer); writeTimer = undefined; }
+      await load(); await queueWrite();
+    },
+  };
+}
+module.exports = { createNeteaseRefresh };

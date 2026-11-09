@@ -9,6 +9,7 @@
     "dev": "node scripts/dev.mjs",
     "dev:web": "vite --host 127.0.0.1",
     "start": "node scripts/launch.mjs",
+    "prebuild": "node scripts/clean-build.mjs",
     "build": "tsc -b && vite build",
     "test": "node --test tests/*.test.mjs",
     "package:win": "npm run build && electron-builder --win --dir",
@@ -19,10 +20,13 @@
     "@soundtouchjs/worklet-base": "2.1.1",
     "@tanstack/react-virtual": "3.14.26",
     "koffi": "^3.3.4",
+    "lrc-kit": "1.2.1",
     "lucide-react": "^0.468.0",
+    "music-metadata": "^11.16.1",
     "NeteaseCloudMusicApi": "4.32.0",
     "react": "^19.0.0",
-    "react-dom": "^19.0.0"
+    "react-dom": "^19.0.0",
+    "strtok3": "10.7.0"
   },
   "devDependencies": {
     "@types/react": "^19.0.0",

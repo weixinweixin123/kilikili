@@ -4,6 +4,7 @@ import { mkdtemp, mkdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createServer } from 'vite';
+import { mainPage } from './electron-test-helpers.mjs';
 
 const require = createRequire(import.meta.url);
 const { _electron } = require(process.env.KILIKILI_PLAYWRIGHT_PATH || 'playwright');
@@ -21,7 +22,8 @@ await writeFile(path.join(profile, 'library.json'), JSON.stringify({ version: 1,
     { url: 'kilikili-local:comments', kind: 'local', localPath: 'C:\\QA\\local.wav', title: '本地歌曲' }] }], trash: [] }));
 await writeFile(path.join(profile, 'workspace.json'), JSON.stringify({ version: 1, mode: 'listen',
   listenPage: 'playlist', selectedPlaylistId: 'favorites', playMode: 'single', queue: null }));
-const server = await createServer({ root, server: { host: '127.0.0.1', port: 5207 } });
+const server = await createServer({ root, server: { host: '127.0.0.1', port: 5207,
+  watch: { ignored: ['**/release/**', '**/output/**'] } } });
 let app;
 try {
   await mkdir(output, { recursive: true });
@@ -33,13 +35,14 @@ try {
     executablePath: process.env.KILIKILI_ELECTRON_PATH || require('electron'),
     args: [...(packaged ? [] : ['.']), '--smoke-test'], cwd: root, env,
   });
-  const page = await app.firstWindow();
+  const page = await mainPage(app);
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   await page.route('**/comments-qa.png', route => route.fulfill({ contentType: 'image/png', path: path.join(root, 'assets/kilikili.png') }));
-  await page.waitForFunction(() => !document.querySelector('.mode-switch button')?.disabled);
+  await page.waitForSelector('.mode-switch button:enabled');
   // Exercise the real IPC/service/session before swapping only comment responses for deterministic UI cases.
-  const live = await page.evaluate(async () => {
+  const skipLive = process.env.KILIKILI_SKIP_LIVE_COMMENTS === '1';
+  const live = skipLive ? { skipped: 'Explicit offline UI regression; live Bilibili may be rate-limited' } : await page.evaluate(async () => {
     const bridge = window.shengban, url = 'https://www.bilibili.com/video/av170001/';
     const hot = await bridge.videoComments({ url, sort: 'hot', page: 1 });
     const latest = await bridge.videoComments({ url, sort: 'new', page: 1 });
@@ -49,8 +52,10 @@ try {
     return { hot: hot.items.length, latest: latest.items.length, next: next.items.length,
       hotTime: hot.items[0]?.created, latestTime: latest.items[0]?.created, replies: replies?.items.length || 0 };
   });
-  assert.ok(live.hot > 0 && live.latest > 0 && live.next > 0 && live.replies > 0);
-  assert.ok(live.latestTime > live.hotTime, 'latest really is chronological, not legacy hot results');
+  if (!skipLive) {
+    assert.ok(live.hot > 0 && live.latest > 0 && live.next > 0 && live.replies > 0);
+    assert.ok(live.latestTime > live.hotTime, 'latest really is chronological, not legacy hot results');
+  }
   await app.evaluate(({ ipcMain, BrowserWindow }) => {
     globalThis.commentsQA = { requests: [], mode: 'normal', waiting: null };
     ipcMain.removeHandler('library:metadata');
@@ -181,11 +186,15 @@ try {
     const before = await sourceState();
     await button('B站评论').click();
     await panel.getByText('夏日来信', { exact: true }).waitFor();
-    await page.waitForTimeout(700);
-    const after = await sourceState();
+    let after = await sourceState();
+    const progressDeadline = Date.now() + 4000;
+    while (after.time <= before.time && Date.now() < progressDeadline) {
+      await page.waitForTimeout(100);
+      after = await sourceState();
+    }
     assert.equal(after.id, before.id);
     assert.equal(after.paused, false);
-    assert.ok(after.time > before.time);
+    assert.ok(after.time > before.time, JSON.stringify({ before, after }));
     await app.evaluate(({ BrowserWindow }) => {
       const win = BrowserWindow.getAllWindows().find(win => win.isVisible());
       win.setContentSize(600, 480); win.setPosition(0, 0);
@@ -218,7 +227,7 @@ try {
   }
   assert.deepEqual(errors, []);
   console.log(JSON.stringify({ result: 'passed', packaged, live, checks: [
-    'live authenticated IPC comments and chronological sorting', 'live nested replies and next cursor',
+    ...(!skipLive ? ['live authenticated IPC comments and chronological sorting', 'live nested replies and next cursor'] : []),
     'row actions and local exclusion', 'read-only text safety', 'hot/latest and pagination',
     'nested replies', 'refresh, restriction and empty states', 'stale response protection',
     'queue/settings/inspiration exclusivity', 'dark/light and minimum-window fit at 130% font',

@@ -6,21 +6,84 @@ contextBridge.exposeInMainWorld('shengban', {
   saveTheme: (theme) => ipcRenderer.invoke('appearance:save', theme),
   loadFontScale: () => ipcRenderer.invoke('ui-settings:font-scale:load'),
   saveFontScale: (value) => ipcRenderer.invoke('ui-settings:font-scale:save', value),
+  loadFontFamily: () => ipcRenderer.invoke('ui-settings:font-family:load'),
+  saveFontFamily: (value) => ipcRenderer.invoke('ui-settings:font-family:save', value),
+  loadPlaylistDisplay: () => ipcRenderer.invoke('ui-settings:playlist-display:load'),
+  savePlaylistDisplay: value => ipcRenderer.invoke('ui-settings:playlist-display:save', value),
+  loadTrackIndicators: () => ipcRenderer.invoke('ui-settings:track-indicators:load'),
+  loadTrackLocateSelection: () => ipcRenderer.invoke('ui-settings:track-locate-selection:load'),
+  saveTrackLocateSelection: value => ipcRenderer.invoke('ui-settings:track-locate-selection:save', value),
+  loadReorderAnimation: () => ipcRenderer.invoke('ui-settings:reorder-animation:load'),
+  saveReorderAnimation: value => ipcRenderer.invoke('ui-settings:reorder-animation:save', value),
+  loadNeteaseRefreshMinutes: () => ipcRenderer.invoke('ui-settings:netease-refresh:load'),
+  saveNeteaseRefreshMinutes: value => ipcRenderer.invoke('ui-settings:netease-refresh:save', value),
+  saveTrackIndicators: value => ipcRenderer.invoke('ui-settings:track-indicators:save', value),
   loadPageScale: () => ipcRenderer.invoke('ui-settings:page-scale:load'),
   savePageScale: (value) => ipcRenderer.invoke('ui-settings:page-scale:save', value),
   loadWebTheme: () => ipcRenderer.invoke('ui-settings:web-theme:load'),
   saveWebTheme: (value) => ipcRenderer.invoke('ui-settings:web-theme:save', value),
+  loadPopupTiming: () => ipcRenderer.invoke('ui-settings:popup-timing:load'),
+  savePopupTiming: value => ipcRenderer.invoke('ui-settings:popup-timing:save', value),
+  loadGlobalShortcuts: () => ipcRenderer.invoke('global-shortcuts:load'),
+  saveGlobalShortcuts: value => ipcRenderer.invoke('global-shortcuts:save', value),
+  setGlobalShortcutRecording: value => ipcRenderer.invoke('global-shortcuts:recording', value),
+  onGlobalShortcutAction: callback => {
+    const listener = (_event, action) => {
+      if (['toggle', 'previous', 'next', 'volumeUp', 'volumeDown', 'mute'].includes(action)) callback(action);
+    };
+    ipcRenderer.on('global-shortcuts:action', listener);
+    return () => ipcRenderer.removeListener('global-shortcuts:action', listener);
+  },
   open: (query, accompaniment, requestId) => ipcRenderer.invoke('source:open', query, accompaniment, requestId),
   openListening: (track, requestId, showVideo) => ipcRenderer.invoke('source:open-listening', track, requestId, showVideo),
   openNetease: (track, requestId) => ipcRenderer.invoke('source:open-netease', track, requestId),
-  neteaseAccount: () => ipcRenderer.invoke('netease:account'),
+  bilibiliAccount: () => ipcRenderer.invoke('bilibili-account:status'),
+  bilibiliLogin: () => ipcRenderer.invoke('bilibili-account:login'),
+  bilibiliLogout: () => ipcRenderer.invoke('bilibili-account:logout'),
+  onBilibiliAccountChanged: callback => {
+    const listener = () => callback();
+    ipcRenderer.on('bilibili-account:changed', listener);
+    return () => ipcRenderer.removeListener('bilibili-account:changed', listener);
+  },
+  neteaseAccount: force => ipcRenderer.invoke('netease:account', ...(force === undefined ? [] : [force])),
   neteaseLoginStart: () => ipcRenderer.invoke('netease:login-start'),
   neteaseLoginCheck: () => ipcRenderer.invoke('netease:login-check'),
   neteaseLoginCancel: () => ipcRenderer.invoke('netease:login-cancel'),
   neteaseLogout: () => ipcRenderer.invoke('netease:logout'),
-  neteasePlaylists: page => ipcRenderer.invoke('netease:playlists', page),
+  neteaseLogoutConfirm: () => ipcRenderer.invoke('netease:logout-confirm'),
+  onNeteaseAccountChanged: callback => {
+    const listener = (_event, state) => callback(state);
+    ipcRenderer.on('netease:account-changed', listener);
+    return () => ipcRenderer.removeListener('netease:account-changed', listener);
+  },
+  onNeteaseMetadataChanged: callback => {
+    const listener = (_event, update) => callback(update);
+    ipcRenderer.on('netease:metadata-changed', listener);
+    return () => ipcRenderer.removeListener('netease:metadata-changed', listener);
+  },
+  neteasePlaylists: (page, force) => ipcRenderer.invoke('netease:playlists', page, ...(force === undefined ? [] : [force])),
+  loadNeteaseOrder: accountId => ipcRenderer.invoke('netease:order:load', accountId),
+  saveNeteaseOrder: (accountId, order) => ipcRenderer.invoke('netease:order:save', accountId, order),
+  loadNeteaseVisibility: accountId => ipcRenderer.invoke('netease:visibility:load', accountId),
+  saveNeteaseVisibility: (accountId, selected) => ipcRenderer.invoke('netease:visibility:save', accountId, selected),
+  neteaseLocalStatus: () => ipcRenderer.invoke('netease:local:status'),
+  setNeteaseLocalEnabled: enabled => ipcRenderer.invoke('netease:local:enabled', enabled),
+  scanNeteaseLocal: () => ipcRenderer.invoke('netease:local:scan'),
+  addNeteaseLocalDirectory: () => ipcRenderer.invoke('netease:local:add-directory'),
+  removeNeteaseLocalDirectory: directory => ipcRenderer.invoke('netease:local:remove-directory', directory),
+  openNeteaseLocalDirectory: directory => ipcRenderer.invoke('netease:local:open-directory', directory),
   neteaseSearch: (query, page) => ipcRenderer.invoke('netease:search', query, page),
-  neteasePlaylist: (input, page, all) => ipcRenderer.invoke('netease:playlist', input, page, all),
+  beginRecognition: mode => ipcRenderer.invoke('recognition:begin', mode),
+  cancelRecognition: id => ipcRenderer.invoke('recognition:cancel', id),
+  recognizeSong: (id, samples) => ipcRenderer.invoke('recognition:match', id, samples),
+  neteasePlaylist: (input, page, all, force) => ipcRenderer.invoke('netease:playlist', input, page, all, ...(force === undefined ? [] : [force])),
+  neteaseChangeTracks: input => ipcRenderer.invoke('netease:playlist-tracks', input),
+  neteaseManagePlaylist: input => ipcRenderer.invoke('netease:playlist-manage', input),
+  neteaseMoveTracks: input => ipcRenderer.invoke('netease:playlist-move-tracks', input),
+  neteaseReorderTracks: input => ipcRenderer.invoke('netease:playlist-reorder-tracks', input),
+  neteaseLyrics: (url, refresh) => ipcRenderer.invoke('netease:lyrics', url, refresh),
+  copyLyrics: text => ipcRenderer.invoke('lyrics:copy', text),
+  neteaseComments: input => ipcRenderer.invoke('netease:comments', input),
   ensureVideo: () => ipcRenderer.invoke('source:ensure-video'),
   planAudioCache: (urls) => ipcRenderer.invoke('audio-cache:plan', urls),
   audioCacheStats: () => ipcRenderer.invoke('audio-cache:stats'),
@@ -44,6 +107,12 @@ contextBridge.exposeInMainWorld('shengban', {
   reload: () => ipcRenderer.invoke('source:reload'),
   control: (action, value, requestId) => ipcRenderer.invoke('source:control', action, value, requestId),
   presentation: (mode, revealPlayback) => ipcRenderer.invoke('source:presentation', mode, revealPlayback),
+  lyricsPresentation: mode => ipcRenderer.invoke('lyrics:presentation', mode),
+  onLyricsPresentation: callback => {
+    const listener = (_event, mode) => callback(mode);
+    ipcRenderer.on('lyrics:presentation', listener);
+    return () => ipcRenderer.removeListener('lyrics:presentation', listener);
+  },
   loadRecent: () => ipcRenderer.invoke('recent:load'),
   saveRecent: (tracks) => ipcRenderer.invoke('recent:save', tracks),
   loadAudioSettings: () => ipcRenderer.invoke('audio-settings:load'),
@@ -69,6 +138,8 @@ contextBridge.exposeInMainWorld('shengban', {
   downloadAudio: (input) => ipcRenderer.invoke('audio-download:start', input),
   listDownloadedAudio: () => ipcRenderer.invoke('audio-download:list'),
   openDownloadsFolder: () => ipcRenderer.invoke('audio-download:open-folder'),
+  downloadsDirectory: () => ipcRenderer.invoke('audio-download:directory'),
+  chooseDownloadsDirectory: () => ipcRenderer.invoke('audio-download:choose-directory'),
   onDownloadedAudioChanged: (callback) => {
     const listener = () => callback();
     ipcRenderer.on('audio-download:changed', listener);
@@ -99,7 +170,7 @@ contextBridge.exposeInMainWorld('shengban', {
   },
   onTaskbarRequest: callback => {
     const listener = (_event, request) => {
-      if (!request || typeof request.id !== 'string' || !['previous', 'toggle', 'next', 'seek', 'volume', 'mute'].includes(request.action)) return;
+      if (!request || typeof request.id !== 'string' || !['previous', 'toggle', 'next', 'seek', 'volume', 'mute', 'collect'].includes(request.action)) return;
       void Promise.resolve().then(() => callback(request)).then(
         success => ipcRenderer.send('taskbar:acknowledge', request.id, success === true),
         () => ipcRenderer.send('taskbar:acknowledge', request.id, false),
@@ -111,6 +182,7 @@ contextBridge.exposeInMainWorld('shengban', {
   onState: (callback) => {
     const listener = (_event, state) => callback(state);
     ipcRenderer.on('source:state', listener);
+    ipcRenderer.send('source:subscribe');
     return () => ipcRenderer.removeListener('source:state', listener);
   },
   onEnded: (callback) => {

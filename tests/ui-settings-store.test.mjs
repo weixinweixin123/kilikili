@@ -5,7 +5,66 @@ import path from 'node:path';
 import fs from 'node:fs/promises';
 import { createRequire } from 'node:module';
 
-const { createUiSettingsStore, normalizeFontScale, normalizePageScale } = createRequire(import.meta.url)('../electron/ui-settings-store.cjs');
+const { createUiSettingsStore, normalizeFontScale, normalizePageScale, normalizePopupTiming, normalizePlaylistDisplay, normalizeTrackIndicators } = createRequire(import.meta.url)('../electron/ui-settings-store.cjs');
+
+test('reorder animation defaults on, migrates old preferences and persists off independently', () => fixture(async file => {
+  const store = createUiSettingsStore(file);
+  assert.equal(await store.loadReorderAnimation(), true);
+  for (const value of [undefined, null, 'false', 0, {}]) {
+    await fs.writeFile(file, JSON.stringify({ fontScale: 1.2, reorderAnimation: value }));
+    assert.equal(await store.loadReorderAnimation(), true);
+  }
+  await Promise.all([store.saveReorderAnimation(false), store.savePageScale(1.1), store.saveTrackLocateSelection(true)]);
+  const restored = createUiSettingsStore(file);
+  assert.equal(await restored.loadReorderAnimation(), false);
+  assert.equal(await restored.loadPageScale(), 1.1);
+  assert.equal(await restored.loadTrackLocateSelection(), true);
+  const before = await fs.readFile(file, 'utf8');
+  for (const value of [undefined, null, 'false', 0, [], {}]) await assert.rejects(store.saveReorderAnimation(value));
+  assert.equal(await fs.readFile(file, 'utf8'), before);
+  await fs.rename(file, `${file}.preserved`);
+  await fs.mkdir(file);
+  await assert.rejects(store.saveReorderAnimation(true));
+  await fs.rmdir(file);
+  await fs.rename(`${file}.preserved`, file);
+  assert.equal(await restored.loadReorderAnimation(), false);
+  await store.saveReorderAnimation(true);
+  assert.equal(await restored.loadReorderAnimation(), true);
+}));
+
+test('global shortcuts migrate defaults, persist disabled and unassigned keys, and survive unrelated concurrent saves', () => fixture(async file => {
+  const store = createUiSettingsStore(file);
+  const defaults = await store.loadGlobalShortcuts();
+  assert.equal(defaults.enabled, true);
+  assert.equal(defaults.bindings.toggle, 'Ctrl+Alt+Space');
+  await fs.writeFile(file, JSON.stringify({ fontFamily: 'SimSun', popupTiming: { enabled: false } }));
+  assert.deepEqual(await store.loadGlobalShortcuts(), defaults);
+  const next = { enabled: false, bindings: { ...defaults.bindings, toggle: 'Ctrl+Shift+F8', mute: '' } };
+  await Promise.all([store.saveGlobalShortcuts(next), store.savePageScale(1.2), store.saveFontScale(1.1)]);
+  const reopened = createUiSettingsStore(file);
+  assert.deepEqual(await reopened.loadGlobalShortcuts(), next);
+  assert.equal(await reopened.loadFontFamily(), 'SimSun');
+  assert.equal(await reopened.loadPageScale(), 1.2);
+  assert.equal((await reopened.loadPopupTiming()).enabled, false);
+  await assert.rejects(store.saveGlobalShortcuts({ ...next, bindings: { ...next.bindings, next: next.bindings.previous } }), /重复/);
+  assert.deepEqual(await reopened.loadGlobalShortcuts(), next);
+}));
+
+test('NetEase refresh interval defaults to 30 minutes, supports disabling, clamps and preserves other preferences', () => fixture(async file => {
+  const store = createUiSettingsStore(file);
+  assert.equal(await store.loadNeteaseRefreshMinutes(), 30);
+  await Promise.all([store.saveNeteaseRefreshMinutes(45), store.savePageScale(1.2)]);
+  assert.equal(await createUiSettingsStore(file).loadNeteaseRefreshMinutes(), 45);
+  assert.equal(await store.loadPageScale(), 1.2);
+  assert.equal(await store.saveNeteaseRefreshMinutes(0), 0);
+  assert.equal(await createUiSettingsStore(file).loadNeteaseRefreshMinutes(), 0);
+  assert.equal(await store.saveNeteaseRefreshMinutes(0.2), 1);
+  assert.equal(await store.saveNeteaseRefreshMinutes(9999), 1440);
+  for (const value of [null, '30', NaN, Infinity, -1]) await assert.rejects(store.saveNeteaseRefreshMinutes(value));
+  await fs.writeFile(file, JSON.stringify({ neteaseRefreshMinutes: 'bad', pageScale: 1.1 }));
+  assert.equal(await store.loadNeteaseRefreshMinutes(), 30);
+  assert.equal(await store.loadPageScale(), 1.1);
+}));
 
 async function fixture(run) {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'kilikili-ui-settings-'));
@@ -22,6 +81,30 @@ test('font scale persists and is clamped to the supported range', () => fixture(
   assert.equal(normalizeFontScale(2), 1.3);
   assert.equal(normalizeFontScale(0.2), 0.8);
   assert.equal(normalizeFontScale('1.1'), 1);
+}));
+
+test('font family migrates defaults, persists independently, resets and rejects invalid names', () => fixture(async file => {
+  const store = createUiSettingsStore(file);
+  assert.equal(await store.loadFontFamily(), '');
+  await fs.writeFile(file, JSON.stringify({ fontScale: 1.2, webTheme: 'dark' }));
+  assert.equal(await store.loadFontFamily(), '');
+  await Promise.all([store.saveFontFamily('  宋体  '), store.savePageScale(1.4), store.saveFontScale(1.1)]);
+  const reopened = createUiSettingsStore(file);
+  assert.equal(await reopened.loadFontFamily(), '宋体');
+  assert.equal(await reopened.loadFontScale(), 1.1);
+  assert.equal(await reopened.loadPageScale(), 1.4);
+  assert.equal(await reopened.loadWebTheme(), 'dark');
+  for (const value of [null, 1, {}, 'a'.repeat(129), 'bad\nfont', 'bad\u0000font']) {
+    await assert.rejects(store.saveFontFamily(value));
+    assert.equal(await reopened.loadFontFamily(), '宋体');
+  }
+  assert.equal(await store.saveFontFamily(''), '');
+  assert.equal(await reopened.loadFontFamily(), '');
+  await fs.writeFile(file, JSON.stringify({ fontFamily: ['SimSun'], fontScale: 1.2 }));
+  assert.equal(await reopened.loadFontFamily(), '');
+  assert.equal(await reopened.loadFontScale(), 1.2);
+  await fs.writeFile(file, '{bad');
+  assert.equal(await reopened.loadFontFamily(), '');
 }));
 
 test('rapid font changes flush in order and corrupt data falls back to default', () => fixture(async file => {
@@ -65,4 +148,187 @@ test('page scale persists independently, normalizes invalid values and migrates 
   assert.equal(normalizePageScale(9), 1.5);
   await fs.writeFile(file, '{invalid', 'utf8');
   assert.equal(await reopened.loadPageScale(), 1);
+}));
+
+test('popup timing and download directory persist independently of all existing preferences', () => fixture(async file => {
+  const store = createUiSettingsStore(file);
+  assert.deepEqual(await store.loadPopupTiming(), { enabled: true, showDelay: 60, hideDelay: 260 });
+  assert.equal(await store.loadDownloadsDirectory(), null);
+  const folder = path.join(path.dirname(file), 'songs');
+  await Promise.all([
+    store.savePopupTiming({ showDelay: 300, hideDelay: 1000 }), store.saveDownloadsDirectory(folder),
+    store.saveFontScale(1.2), store.savePageScale(1.4), store.saveWebTheme('dark'),
+  ]);
+  const reopened = createUiSettingsStore(file);
+  assert.deepEqual(await reopened.loadPopupTiming(), { enabled: true, showDelay: 300, hideDelay: 1000 });
+  assert.equal(await reopened.loadDownloadsDirectory(), folder);
+  assert.equal(await reopened.loadFontScale(), 1.2);
+  assert.equal(await reopened.loadPageScale(), 1.4);
+  assert.equal(await reopened.loadWebTheme(), 'dark');
+  await assert.rejects(store.saveDownloadsDirectory('../relative'));
+  assert.deepEqual(normalizePopupTiming({ showDelay: -50, hideDelay: 9000 }), { enabled: true, showDelay: 0, hideDelay: 5000 });
+  assert.deepEqual(normalizePopupTiming({ showDelay: '100', hideDelay: NaN }), { enabled: true, showDelay: 60, hideDelay: 260 });
+  await fs.writeFile(file, JSON.stringify({ fontScale: 1.1 }));
+  assert.deepEqual(await reopened.loadPopupTiming(), { enabled: true, showDelay: 60, hideDelay: 260 });
+  assert.equal(await reopened.loadDownloadsDirectory(), null);
+}));
+
+test('popup enabled defaults on for old settings and persists off without losing delays or unrelated settings', () => fixture(async file => {
+  const store = createUiSettingsStore(file);
+  await fs.writeFile(file, JSON.stringify({ popupTiming: { showDelay: 700, hideDelay: 1400 }, fontScale: 1.2 }));
+  assert.deepEqual(await store.loadPopupTiming(), { enabled: true, showDelay: 700, hideDelay: 1400 });
+  for (const enabled of [null, undefined, 'false', 0, 1]) {
+    assert.equal(normalizePopupTiming({ enabled }).enabled, true);
+  }
+  const disabled = { enabled: false, showDelay: 700, hideDelay: 1400 };
+  await Promise.all([store.savePopupTiming(disabled), store.saveWebTheme('dark')]);
+  const reopened = createUiSettingsStore(file);
+  assert.deepEqual(await reopened.loadPopupTiming(), disabled);
+  assert.equal(await reopened.loadFontScale(), 1.2);
+  assert.equal(await reopened.loadWebTheme(), 'dark');
+  const enabled = { ...disabled, enabled: true };
+  assert.deepEqual(await reopened.savePopupTiming(enabled), enabled);
+  assert.deepEqual(await createUiSettingsStore(file).loadPopupTiming(), enabled);
+}));
+
+test('playlist display preserves existing defaults and normalizes old or malformed settings independently', () => fixture(async file => {
+  const store = createUiSettingsStore(file);
+  const defaults = { local: 'list', netease: 'tile' };
+  assert.deepEqual(await store.loadPlaylistDisplay(), defaults);
+  await fs.writeFile(file, JSON.stringify({ fontScale: 1.2, webTheme: 'dark' }));
+  assert.deepEqual(await store.loadPlaylistDisplay(), defaults);
+  for (const value of [null, undefined, 1, 'tile', [], { local: 'grid', netease: false }]) {
+    assert.deepEqual(normalizePlaylistDisplay(value), defaults);
+  }
+  await fs.writeFile(file, JSON.stringify({ playlistDisplay: { local: 'tile', netease: 'invalid' } }));
+  assert.deepEqual(await store.loadPlaylistDisplay(), { local: 'tile', netease: 'tile' });
+  await fs.writeFile(file, JSON.stringify({ playlistDisplay: { local: 'invalid', netease: 'list' } }));
+  assert.deepEqual(await store.loadPlaylistDisplay(), { local: 'list', netease: 'list' });
+  await fs.writeFile(file, '{invalid');
+  assert.deepEqual(await store.loadPlaylistDisplay(), defaults);
+}));
+
+test('playlist display survives reload, rejects invalid saves and preserves concurrent unrelated preferences', () => fixture(async file => {
+  const store = createUiSettingsStore(file);
+  const folder = path.join(path.dirname(file), 'songs');
+  await Promise.all([
+    store.savePlaylistDisplay({ local: 'tile', netease: 'tile' }),
+    store.saveFontScale(1.2), store.savePageScale(1.4), store.saveWebTheme('dark'),
+    store.saveDownloadsDirectory(folder), store.savePopupTiming({ showDelay: 300, hideDelay: 1000 }),
+    store.savePlaylistDisplay({ local: 'tile', netease: 'list' }),
+  ]);
+  const reopened = createUiSettingsStore(file);
+  assert.deepEqual(await reopened.loadPlaylistDisplay(), { local: 'tile', netease: 'list' });
+  assert.equal(await reopened.loadFontScale(), 1.2);
+  assert.equal(await reopened.loadPageScale(), 1.4);
+  assert.equal(await reopened.loadWebTheme(), 'dark');
+  assert.equal(await reopened.loadDownloadsDirectory(), folder);
+  assert.deepEqual(await reopened.loadPopupTiming(), { enabled: true, showDelay: 300, hideDelay: 1000 });
+  const before = await fs.readFile(file, 'utf8');
+  for (const value of [null, undefined, 'tile', {}, { local: 'list' }, { netease: 'tile' },
+    { local: 'grid', netease: 'list' }, { local: 'tile', netease: false }]) {
+    await assert.rejects(store.savePlaylistDisplay(value));
+  }
+  assert.equal(await fs.readFile(file, 'utf8'), before);
+  await store.savePlaylistDisplay({ local: 'list', netease: 'list' });
+  assert.deepEqual(await reopened.loadPlaylistDisplay(), { local: 'list', netease: 'list' });
+}));
+
+test('cover list, cover tiles and coverless minimal settings persist independently in every combination', () => fixture(async file => {
+  const store = createUiSettingsStore(file);
+  for (const local of ['list', 'tile', 'minimal']) {
+    for (const netease of ['list', 'tile', 'minimal']) {
+      const value = { local, netease };
+      assert.deepEqual(normalizePlaylistDisplay(value), value);
+      assert.deepEqual(await store.savePlaylistDisplay(value), value);
+      assert.deepEqual(await createUiSettingsStore(file).loadPlaylistDisplay(), value);
+    }
+  }
+  assert.deepEqual(normalizePlaylistDisplay({ local: 'minimal', netease: 'invalid' }), { local: 'minimal', netease: 'tile' });
+  assert.deepEqual(normalizePlaylistDisplay({ local: null, netease: 'minimal' }), { local: 'list', netease: 'minimal' });
+  await Promise.all([store.savePlaylistDisplay({ local: 'minimal', netease: 'list' }), store.saveFontScale(1.15),
+    store.saveWebTheme('dark'), store.saveTrackIndicators({ source: false, download: true })]);
+  assert.deepEqual(await store.loadPlaylistDisplay(), { local: 'minimal', netease: 'list' });
+  assert.equal(await store.loadFontScale(), 1.15);
+  assert.equal(await store.loadWebTheme(), 'dark');
+  assert.deepEqual(await store.loadTrackIndicators(), { source: false, download: true });
+}));
+
+test('song indicators default on, migrate older files and normalize each flag independently', () => fixture(async file => {
+  const store = createUiSettingsStore(file);
+  const defaults = { source: true, download: true };
+  assert.deepEqual(await store.loadTrackIndicators(), defaults);
+  await fs.writeFile(file, JSON.stringify({ playlistDisplay: { local: 'tile', netease: 'list' } }));
+  assert.deepEqual(await store.loadTrackIndicators(), defaults);
+  for (const value of [undefined, null, [], 'off', { source: 'false', download: 0 }]) {
+    assert.deepEqual(normalizeTrackIndicators(value), defaults);
+  }
+  await fs.writeFile(file, JSON.stringify({ trackIndicators: { source: false, download: 'false' } }));
+  assert.deepEqual(await store.loadTrackIndicators(), { source: false, download: true });
+  await fs.writeFile(file, '{invalid');
+  assert.deepEqual(await store.loadTrackIndicators(), defaults);
+}));
+
+test('independent song indicators survive concurrent saves, reload, validation failure and disk failure', () => fixture(async file => {
+  const store = createUiSettingsStore(file);
+  await Promise.all([
+    store.saveTrackIndicators({ source: false, download: true }), store.saveFontScale(1.2),
+    store.savePlaylistDisplay({ local: 'tile', netease: 'list' }), store.saveWebTheme('dark'),
+    store.saveTrackIndicators({ source: false, download: false }),
+  ]);
+  const reopened = createUiSettingsStore(file);
+  assert.deepEqual(await reopened.loadTrackIndicators(), { source: false, download: false });
+  assert.equal(await reopened.loadFontScale(), 1.2);
+  assert.equal(await reopened.loadWebTheme(), 'dark');
+  assert.deepEqual(await reopened.loadPlaylistDisplay(), { local: 'tile', netease: 'list' });
+  const before = await fs.readFile(file, 'utf8');
+  for (const value of [null, false, {}, { source: true }, { source: false, download: 'true' }]) {
+    await assert.rejects(store.saveTrackIndicators(value));
+  }
+  assert.equal(await fs.readFile(file, 'utf8'), before);
+  await store.saveTrackIndicators({ source: true, download: false });
+  assert.deepEqual(await reopened.loadTrackIndicators(), { source: true, download: false });
+  await fs.rename(file, `${file}.preserved`);
+  await fs.mkdir(file);
+  await assert.rejects(store.saveTrackIndicators({ source: true, download: true }));
+  await fs.rmdir(file);
+  await fs.rename(`${file}.preserved`, file);
+  assert.deepEqual(await reopened.loadTrackIndicators(), { source: true, download: false });
+}));
+
+test('track location defaults to not selecting and migrates old or malformed settings', () => fixture(async file => {
+  const store = createUiSettingsStore(file);
+  assert.equal(await store.loadTrackLocateSelection(), false);
+  for (const value of [undefined, null, 'true', 1, false]) {
+    await fs.writeFile(file, JSON.stringify({ fontScale: 1.2, selectOnTrackLocate: value }));
+    assert.equal(await store.loadTrackLocateSelection(), false);
+    assert.equal(await store.loadFontScale(), 1.2);
+  }
+  await fs.writeFile(file, '{invalid');
+  assert.equal(await store.loadTrackLocateSelection(), false);
+}));
+
+test('track location selection persists independently and rejects invalid or failed writes', () => fixture(async file => {
+  const store = createUiSettingsStore(file);
+  await Promise.all([store.saveTrackLocateSelection(true), store.savePlaylistDisplay({ local: 'list', netease: 'minimal' }),
+    store.saveFontScale(1.2), store.saveTrackIndicators({ source: false, download: true })]);
+  await store.flush();
+  const restored = createUiSettingsStore(file);
+  assert.equal(await restored.loadTrackLocateSelection(), true);
+  assert.deepEqual(await restored.loadPlaylistDisplay(), { local: 'list', netease: 'minimal' });
+  assert.deepEqual(await restored.loadTrackIndicators(), { source: false, download: true });
+  assert.equal(await restored.loadFontScale(), 1.2);
+  const before = await fs.readFile(file, 'utf8');
+  for (const value of [undefined, null, 'true', 0, {}, []]) await assert.rejects(store.saveTrackLocateSelection(value));
+  assert.equal(await fs.readFile(file, 'utf8'), before);
+  await fs.rename(file, `${file}.preserved`);
+  await fs.mkdir(file);
+  await assert.rejects(store.saveTrackLocateSelection(false));
+  await fs.rmdir(file);
+  await fs.rename(`${file}.preserved`, file);
+  assert.equal(await restored.loadTrackLocateSelection(), true);
+  await Promise.all([store.saveTrackLocateSelection(false), store.saveWebTheme('dark'), store.savePageScale(1.1)]);
+  assert.equal(await restored.loadTrackLocateSelection(), false);
+  assert.equal(await restored.loadWebTheme(), 'dark');
+  assert.equal(await restored.loadPageScale(), 1.1);
 }));

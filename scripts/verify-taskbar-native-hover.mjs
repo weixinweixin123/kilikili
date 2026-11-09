@@ -10,8 +10,9 @@ const { _electron } = require(process.env.KILIKILI_PLAYWRIGHT_PATH || 'playwrigh
 const root = path.resolve(import.meta.dirname, '..');
 const packaged = Boolean(process.env.KILIKILI_ELECTRON_PATH);
 const profile = await mkdtemp(path.join(tmpdir(), 'kilikili-native-hover-'));
-const output = path.join(root, 'output/playwright/taskbar-native-hover');
-const server = await createServer({ root, server: { host: '127.0.0.1', port: 5211 } });
+const output = path.join(root, `output/playwright/taskbar-native-hover${packaged ? '-packaged' : ''}`);
+const server = await createServer({ root, server: { host: '127.0.0.1', port: 5211,
+  watch: { ignored: ['**/release/**', '**/output/**'] } } });
 let app;
 try {
   await mkdir(output, { recursive: true });
@@ -23,7 +24,7 @@ try {
     args: [...(packaged ? [] : ['.']), '--smoke-test'], cwd: root, env });
   const errors = [];
   app.process().stderr.on('data', bytes => {
-    if (/popup unavailable|Failed to load taskbar popup|hover detection unavailable|button accessibility unavailable/.test(String(bytes))) {
+    if (/popup unavailable|popup will retry|Failed to load taskbar popup|hover detection unavailable|button accessibility (unavailable|will retry)/.test(String(bytes))) {
       errors.push(String(bytes));
     }
   });

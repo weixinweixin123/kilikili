@@ -64,12 +64,14 @@ test('deduplicates timeline polling updates but refreshes after window show', ()
 
 test('normalizes untrusted payloads, is inert after destruction and skips Windows APIs elsewhere', () => {
   assert.deepEqual(normalizeTaskbarState(null), {
-    title: '', cover: '', playing: false, available: false, canPrevious: false, canNext: false, locked: false,
+    title: '', cover: '', playing: false, available: false, canPrevious: false, canNext: false, canCollect: false, locked: false,
     artist: '', time: 0, duration: 0, volume: 0.75, muted: false, audioReady: false, sourceKey: '',
   });
   const normalized = normalizeTaskbarState({ title: 'a\nb\u0000', available: 'true' });
   assert.equal(normalized.title, 'a b');
   assert.equal(normalized.available, false);
+  assert.equal(normalizeTaskbarState({ canCollect: 'true' }).canCollect, false);
+  assert.equal(normalizeTaskbarState({ canCollect: true }).canCollect, true);
   const { window, calls, controller, destroy } = fixture('linux');
   controller.update({ title: 'Track' });
   assert.equal(window.title, 'Track - kilikili');

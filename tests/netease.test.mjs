@@ -26,6 +26,17 @@ function fixture(overrides = {}, authOverrides = {}) {
   }, timeout: 100 }), calls, saves };
 }
 
+test('logout invalidates a late playlist response before requesting song details', async () => {
+  const gate = deferred(), entered = deferred();
+  const { service, calls } = fixture({ playlist_detail: () => { entered.resolve(); return gate.promise; } });
+  const request = service.playlist('99');
+  await entered.promise;
+  await service.logout();
+  gate.resolve(await ok({ playlist: { id: 99, trackIds: [{ id: 1 }] } }));
+  await assert.rejects(request, /账号已变更/);
+  assert.equal(calls.filter(call => call.name === 'song_detail').length, 0);
+});
+
 test('NetEase identity accepts official song and playlist forms, never spoofed URLs', () => {
   assert.equal(neteaseSongId('https://music.163.com/#/song?id=168091'), '168091');
   assert.equal(neteaseSongId('https://y.music.163.com/m/song?id=168091'), '168091');

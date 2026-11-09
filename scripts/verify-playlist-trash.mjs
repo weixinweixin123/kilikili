@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { mkdtemp, mkdir, readFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createServer } from 'vite';
@@ -10,8 +10,13 @@ const require = createRequire(import.meta.url);
 const { _electron } = require(process.env.KILIKILI_PLAYWRIGHT_PATH || 'playwright');
 const root = path.resolve(import.meta.dirname, '..');
 const profile = await mkdtemp(path.join(tmpdir(), 'kilikili-trash-qa-'));
-const output = path.join(root, 'output/playwright/playlist-trash');
-const server = await createServer({ root, server: { host: '127.0.0.1', port: 5196 } });
+const output = path.join(root, `output/playwright/playlist-trash${process.env.KILIKILI_ELECTRON_PATH ? '-packaged' : ''}`);
+const localPath = path.join(profile, 'keep-local.flac');
+const downloadedPath = path.join(profile, 'keep-downloaded.m4a');
+await writeFile(localPath, 'local audio file must remain unchanged');
+await writeFile(downloadedPath, 'downloaded audio file must remain unchanged');
+const server = await createServer({ root, server: { host: '127.0.0.1', port: 5196,
+  watch: { ignored: ['**/release/**', '**/output/**'] } } });
 let app;
 try {
   await mkdir(output, { recursive: true });
@@ -31,28 +36,35 @@ try {
   listenErrors();
   await page.waitForFunction(() => !document.querySelector('.mode-switch button')?.disabled);
   await page.getByRole('button', { name: '听歌', exact: true }).click();
-  await page.evaluate(async () => {
+  await page.evaluate(async localPath => {
     const tracks = [1, 2, 3].map(index => ({
       url: `https://www.bilibili.com/video/av${index}/`, title: `Song ${index}`,
       artist: 'QA artist', customTitle: true, customArtist: true, duration: 20, cover: '',
     }));
-    const local = { url: 'kilikili-local:trash-qa', kind: 'local', localPath: 'C:\\QA\\song.flac',
+    const local = { url: 'kilikili-local:trash-qa', kind: 'local', localPath,
       title: 'Local song', artist: 'QA artist', duration: 30, cover: '' };
     await window.shengban.saveLibrary({ version: 1, playlists: [
       { id: 'favorites', name: '我喜欢的', tracks: [...tracks, local] },
       { id: 'origin', name: '原歌单', tracks: [tracks[1]] },
-      { id: 'destination', name: '其他歌单', tracks: [] },
+      { id: 'destination', name: '其他歌单', tracks: [
+        { url: 'kilikili-netease:186016', kind: 'netease', title: 'NetEase song', artist: 'QA artist', duration: 120, cover: '' },
+      ] },
     ] });
-  });
+  }, localPath);
   await page.reload();
   await page.getByRole('row', { name: 'Song 1', exact: true }).waitFor();
   const row = title => page.getByRole('row', { name: title, exact: true });
   const nav = title => page.locator('.playlist-links > button', { has: page.locator('span', { hasText: new RegExp(`^${title}$`) }) });
   const saved = () => page.evaluate(() => window.shengban.loadLibrary());
-  const snapshot = name => page.screenshot({ path: path.join(output, `${name}.png`), scale: 'css' });
+  const snapshot = async name => {
+    await page.evaluate(() => Promise.all([...document.querySelectorAll('.modal')]
+      .flatMap(node => node.getAnimations()).map(animation => animation.finished.catch(() => {}))));
+    await page.screenshot({ path: path.join(output, `${name}.png`), scale: 'css' });
+  };
   const waitTrashCount = count => page.waitForFunction(count =>
     document.querySelector('.playlist-links button[title="回收站"] small')?.textContent === String(count), count);
   const drag = async title => {
+    await row(title).scrollIntoViewIfNeeded();
     const source = await row(title).locator('.track-title-name > span').boundingBox();
     const target = await nav('回收站').boundingBox();
     await page.mouse.move(source.x + 4, source.y + source.height / 2);
@@ -128,11 +140,12 @@ try {
   await app.close();
   app = await launch();
   page = await mainPage(app);
+  if (process.env.KILIKILI_ELECTRON_PATH) await installSourceFixture(app);
   listenErrors();
   await page.getByRole('heading', { name: '回收站', exact: true }).waitFor();
   await waitTrashCount(5);
   stored = await saved();
-  assert.equal(stored.trash.find(entry => entry.track.kind === 'local').track.localPath, 'C:\\QA\\song.flac');
+  assert.equal(stored.trash.find(entry => entry.track.kind === 'local').track.localPath, localPath);
   const countBefore = stored.trash.length;
   const twoOrigins = page.getByRole('row', { name: /^Song 2，原歌单/ });
   await twoOrigins.nth(0).click();
@@ -166,12 +179,103 @@ try {
   assert.equal((await saved()).playlists.find(item => item.id === 'origin').tracks[0].title, 'Song 2');
   const disk = JSON.parse(await readFile(path.join(profile, 'library.json'), 'utf8'));
   assert.deepEqual(disk.trash, []);
+  const button = name => page.getByRole('button', { name, exact: true });
+  const empty = button('清空回收站');
+  assert.equal(await empty.isDisabled(), true, 'empty trash action is disabled');
+  await nav('我喜欢的').click();
+  await button('播放第 1 首歌曲').click();
+  await button('暂停').waitFor();
+  const removeForClear = async title => {
+    await button(`歌曲操作：${title}`).click();
+    await page.getByRole('menuitem', { name: '移入回收站', exact: true }).click();
+  };
+  await removeForClear('Local song');
+  await removeForClear('Song 3');
+  await nav('其他歌单').click();
+  await removeForClear('NetEase song');
+  await waitTrashCount(3);
+  await nav('回收站').click();
+  await page.getByRole('textbox', { name: '搜索回收站', exact: true }).fill('Local');
+  assert.equal(await page.locator('.trash-table tbody tr').count(), 1);
+  const beforeClear = await saved();
+  const clearPlayback = await playback();
+  const dialog = page.getByRole('dialog', { name: '清空回收站', exact: true });
+  await empty.click();
+  await dialog.getByText(/3 首歌曲记录/).waitFor();
+  await snapshot('trash-clear-confirm');
+  await dialog.getByRole('button', { name: '取消', exact: true }).click();
+  assert.equal((await saved()).trash.length, 3, 'cancel keeps filtered and hidden entries');
+  await empty.click();
+  await page.keyboard.press('Escape');
+  await dialog.waitFor({ state: 'hidden' });
+  assert.equal(await empty.evaluate(node => node === document.activeElement), true, 'cancel restores trigger focus');
+  assert.equal((await saved()).trash.length, 3, 'Escape does not empty trash');
+  await app.evaluate(({ ipcMain }) => {
+    const handler = ipcMain._invokeHandlers.get('library:save');
+    globalThis.trashClearQA = { fail: true, hold: false, release: null };
+    ipcMain.removeHandler('library:save');
+    ipcMain.handle('library:save', async (...args) => {
+      const qa = globalThis.trashClearQA;
+      if (!args[1].trash.length) {
+        if (qa.fail) throw new Error('测试：磁盘不可写，记录已保留');
+        if (qa.hold) await new Promise(resolve => { qa.release = resolve; });
+      }
+      return handler(...args);
+    });
+  });
+  await empty.click();
+  await dialog.getByRole('button', { name: '确认清空', exact: true }).click();
+  await dialog.getByRole('alert').waitFor();
+  assert.equal((await saved()).trash.length, 3, 'save failure retains records on disk');
+  assert.equal(await page.locator('.trash-table tbody tr').count(), 1, 'save failure retains filtered rows');
+  await app.evaluate(() => { globalThis.trashClearQA.fail = false; globalThis.trashClearQA.hold = true; });
+  await dialog.getByRole('button', { name: '确认清空', exact: true }).click();
+  await app.evaluate(async () => {
+    for (let i = 0; i < 100 && !globalThis.trashClearQA.release; i++) await new Promise(resolve => setTimeout(resolve, 10));
+    if (!globalThis.trashClearQA.release) throw new Error('Save did not reach hold');
+  });
+  assert.equal(await dialog.getByRole('button', { name: '正在保存', exact: true }).isDisabled(), true);
+  assert.equal(await dialog.getByRole('button', { name: '取消', exact: true }).isDisabled(), true);
+  await page.keyboard.press('Escape');
+  assert.equal(await dialog.isVisible(), true, 'saving dialog cannot be dismissed');
+  await app.evaluate(() => { globalThis.trashClearQA.hold = false; globalThis.trashClearQA.release(); });
+  await dialog.waitFor({ state: 'hidden' });
+  await waitTrashCount(0);
+  await page.getByText('回收站为空', { exact: true }).waitFor();
+  assert.equal(await page.getByRole('textbox', { name: '搜索回收站', exact: true }).inputValue(), '');
+  const cleared = await saved();
+  assert.deepEqual(cleared.trash, [], 'clear removes Bilibili/local/NetEase including hidden rows');
+  assert.deepEqual(cleared.playlists, beforeClear.playlists, 'clear keeps all live playlists unchanged');
+  const afterClearPlayback = await playback();
+  assert.equal(afterClearPlayback.id, clearPlayback.id, 'clearing does not reload playing source');
+  assert.equal(afterClearPlayback.paused, false);
+  assert.equal(await readFile(localPath, 'utf8'), 'local audio file must remain unchanged');
+  assert.equal(await readFile(downloadedPath, 'utf8'), 'downloaded audio file must remain unchanged');
+  assert.equal(await empty.isDisabled(), true);
+  await snapshot('trash-cleared');
+  await page.reload();
+  await waitTrashCount(0);
+  assert.deepEqual((await saved()).trash, []);
+  await app.close();
+  app = await launch();
+  page = await mainPage(app);
+  listenErrors();
+  await page.getByRole('heading', { name: '回收站', exact: true }).waitFor();
+  await waitTrashCount(0);
+  assert.deepEqual((await saved()).trash, [], 'cleared trash survives process restart');
   assert.deepEqual(errors, []);
   console.log(JSON.stringify({ result: 'passed', checks: [
     'single/multi drag removal', 'membership isolation', 'single/batch/all restore', 'context menu removal',
     'local path', 'duplicate URL origins', 'process restart', 'recreated playlist', 'original order',
     'playback continuity', 'light/dark/small layout',
+    'clear entire filtered trash after confirmation; cancel/Escape and focus restoration',
+    'save failure preserves records and permits retry; saving blocks duplicate submission and dismissal',
+    'local/downloaded files and existing playlists preserved; clearing does not reload playback',
+    'empty state and disabled action; clear survives reload and full process restart',
   ], output }, null, 2));
+} catch (error) {
+  if (app) await (await mainPage(app)).screenshot({ path: path.join(output, 'failure.png') }).catch(() => {});
+  throw error;
 } finally {
   if (app) await app.close().catch(() => {});
   await server.close();

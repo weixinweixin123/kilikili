@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { mkdtemp, mkdir, readFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createServer } from 'vite';
@@ -11,7 +11,8 @@ const root = path.resolve(import.meta.dirname, '..');
 const packaged = Boolean(process.env.KILIKILI_ELECTRON_PATH);
 const output = path.join(root, `output/playwright/taskbar-popup${packaged ? '-packaged' : ''}`);
 const profile = await mkdtemp(path.join(tmpdir(), 'kilikili-taskbar-popup-'));
-const server = await createServer({ root, server: { host: '127.0.0.1', port: 5210 } });
+const server = await createServer({ root, server: { host: '127.0.0.1', port: 5210,
+  watch: { ignored: ['**/release/**', '**/output/**'] } } });
 let app;
 try {
   await mkdir(output, { recursive: true });
@@ -24,7 +25,8 @@ try {
   const errors = [];
   app.process().stderr.on('data', bytes => {
     const text = String(bytes);
-    if (/popup unavailable|Failed to load taskbar popup|hover detection unavailable|button accessibility unavailable/.test(text)) errors.push(text);
+    if (/popup unavailable|popup will retry|Failed to load taskbar popup|hover detection unavailable|button accessibility (unavailable|will retry)/.test(text) &&
+        !text.includes('QA transient native probe')) errors.push(text);
   });
   await app.firstWindow();
   let page;
@@ -50,6 +52,10 @@ try {
   assert.ok(popup, 'dedicated popup window was created');
   popup.on('pageerror', error => errors.push(error.message));
   await popup.getByRole('main', { name: '任务栏播放控制' }).waitFor({ state: 'attached' });
+  assert.equal(await popup.getByRole('button', { name: '加入歌单', exact: true }).isDisabled(), true, 'no song cannot be collected');
+  assert.equal(await popup.evaluate(() => window.kilikiliTaskbar.request({ action: 'collect', sourceKey: '' })), false);
+  assert.equal(await popup.getByRole('button', { name: '打开主窗口', exact: true }).count(), 0);
+  assert.equal(await popup.getByRole('button', { name: '关闭悬浮窗', exact: true }).count(), 0);
   assert.equal(await popup.evaluate(() => window.shengban), undefined, 'popup has no unrestricted primary bridge');
   assert.equal(await page.evaluate(() => window.kilikiliTaskbar), undefined, 'primary window has no popup bridge');
   const waitVisible = async visible => {
@@ -62,6 +68,7 @@ try {
     }
     assert.fail(`popup visibility did not become ${visible}`);
   };
+  await page.evaluate(() => window.shengban.savePopupTiming({ showDelay: 400, hideDelay: 800 }));
   const nativeHover = await app.evaluate(({ app, BrowserWindow, screen }) => {
     const require = process.mainModule.require('node:module').createRequire(`${app.getAppPath()}/electron/main.cjs`);
     const probe = require(`${app.getAppPath()}/electron/taskbar-hover-native.cjs`).createTaskbarHoverProbe();
@@ -74,19 +81,61 @@ try {
     const thumbnail = { x: cursor.x - 150, y: work.y + work.height - 220, width: 300, height: 220 };
     const sample = { ...detected, cursor: screen.dipToScreenPoint(cursor), pressed: false,
       thumbnails: [screen.dipToScreenRect(null, thumbnail)] };
-    globalThis.popupHoverQA = { probe, original, sample };
-    probe.snapshot = () => sample;
+    globalThis.popupHoverQA = { probe, original, sample, startedAt: Date.now(), shownAt: 0, scans: 0 };
+    BrowserWindow.getAllWindows().find(win => win.webContents.getURL().endsWith('#taskbar-popup'))
+      .once('show', () => { globalThis.popupHoverQA.shownAt = Date.now(); });
+    probe.snapshot = () => {
+      globalThis.popupHoverQA.scans++;
+      if (globalThis.popupHoverQA.failNext) {
+        globalThis.popupHoverQA.failNext = false;
+        throw new Error('QA transient native probe');
+      }
+      return sample;
+    };
     const host = BrowserWindow.getAllWindows().find(win => !win.webContents.getURL().endsWith('#taskbar-popup'));
     const handle = host.getNativeWindowHandle();
     const hwnd = handle.length === 8 ? handle.readBigUInt64LE() : BigInt(handle.readUInt32LE());
     const post = require('koffi').load('user32.dll').func('int __stdcall PostMessageW(void *window, uint32_t message, uintptr_t wparam, intptr_t lparam)');
+    globalThis.popupHoverQA.requestPreview = () => post(hwnd, 0x323, 0, (320 << 16) | 180);
     if (!post(hwnd, 0x323, 0, (320 << 16) | 180)) throw new Error('Cannot deliver native thumbnail test message');
     return { taskbars: detected.taskbars.length };
   });
   try {
     await waitVisible(true);
+    const dwell = await app.evaluate(() => globalThis.popupHoverQA.shownAt - globalThis.popupHoverQA.startedAt);
+    assert.ok(dwell >= 400 && dwell < 1800, `configured appearance delay reached native popup controller: ${dwell}ms`);
     assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find(win =>
       win.webContents.getURL().endsWith('#taskbar-popup')).isVisible()), true, 'native DWM hook opens popup with simulated hover sensor data');
+    await app.evaluate(({ screen }) => {
+      const qa = globalThis.popupHoverQA;
+      const bar = screen.screenToDipRect(null, qa.sample.taskbars[0]);
+      const cursor = screen.screenToDipPoint(qa.sample.cursor);
+      qa.sample.button = screen.dipToScreenRect(null, { x: cursor.x - 22, y: bar.y, width: 44, height: bar.height });
+      qa.failNext = true;
+    });
+    await waitVisible(false);
+    await waitVisible(true);
+    assert.equal(await popup.evaluate(() => Boolean(window.kilikiliTaskbar)), true,
+      'transient native failure recovers same-hover popup without restarting or toggling settings');
+    await page.getByRole('button', { name: '设置', exact: true }).click();
+    const popupSwitch = page.getByRole('switch', { name: '启用任务栏悬浮窗', exact: true });
+    await page.waitForFunction(() => !document.querySelector('[aria-label="启用任务栏悬浮窗"]').disabled);
+    await popupSwitch.click();
+    await page.waitForFunction(async () => !(await window.shengban.loadPopupTiming()).enabled);
+    await waitVisible(false);
+    const scans = await app.evaluate(() => globalThis.popupHoverQA.scans);
+    await app.evaluate(() => { globalThis.popupHoverQA.requestPreview(); });
+    await page.waitForTimeout(650);
+    await waitVisible(false);
+    assert.equal(await app.evaluate(() => globalThis.popupHoverQA.scans), scans, 'disabled controller stops native hover scans');
+    assert.equal(await popup.evaluate(() => window.kilikiliTaskbar.request({ action: 'volume', value: .3 })), false);
+    assert.equal(await page.getByRole('slider', { name: '悬浮窗出现延时', exact: true }).isDisabled(), true);
+    await popupSwitch.click();
+    await page.waitForFunction(async () => (await window.shengban.loadPopupTiming()).enabled);
+    assert.equal(await page.getByRole('slider', { name: '悬浮窗出现延时', exact: true }).inputValue(), '400');
+    await app.evaluate(() => { globalThis.popupHoverQA.requestPreview(); });
+    await waitVisible(true);
+    await page.getByRole('button', { name: '返回主页面', exact: true }).click();
     await popup.evaluate(() => window.kilikiliTaskbar.interacting(true));
     await app.evaluate(() => {
       globalThis.popupHoverQA.sample.pressed = true;
@@ -97,8 +146,11 @@ try {
     assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find(win =>
       win.webContents.getURL().endsWith('#taskbar-popup')).isVisible()), true, 'drag keeps popup open after native thumbnail disappears');
     await popup.evaluate(() => window.kilikiliTaskbar.interacting(false));
-    await app.evaluate(() => { globalThis.popupHoverQA.sample.pressed = false; });
+    await app.evaluate(() => { globalThis.popupHoverQA.sample.pressed = false; globalThis.popupHoverQA.leftAt = Date.now(); });
     await waitVisible(false);
+    const hideDelay = await app.evaluate(() => Date.now() - globalThis.popupHoverQA.leftAt);
+    assert.ok(hideDelay >= 800, 'configured disappearance delay reached native popup controller');
+    await page.waitForTimeout(100);
     await app.evaluate(({ screen }) => {
       const sample = globalThis.popupHoverQA.sample;
       const bar = screen.screenToDipRect(null, sample.taskbars[0]);
@@ -107,7 +159,7 @@ try {
       sample.cursor = screen.dipToScreenPoint({ x: button.x + 22, y: button.y + button.height / 2 });
     });
     await waitVisible(true);
-    await popup.getByRole('button', { name: '关闭悬浮窗', exact: true }).click();
+    await popup.keyboard.press('Escape');
     await page.waitForTimeout(700);
     assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find(win =>
       win.webContents.getURL().endsWith('#taskbar-popup')).isVisible()), false, 'dismissed button hover does not reopen');
@@ -116,6 +168,7 @@ try {
       globalThis.popupHoverQA.probe.snapshot = globalThis.popupHoverQA.original;
       delete globalThis.popupHoverQA;
     });
+    await page.evaluate(() => window.shengban.savePopupTiming({ showDelay: 60, hideDelay: 260 }));
   }
   const show = async () => app.evaluate(({ BrowserWindow }) => {
     const popup = BrowserWindow.getAllWindows().find(win => win.webContents.getURL().endsWith('#taskbar-popup'));
@@ -142,8 +195,9 @@ try {
   await page.getByRole('textbox', { name: '搜索B站伴奏', exact: true }).fill('https://www.bilibili.com/video/av1/');
   await page.getByRole('button', { name: '搜索', exact: true }).click();
   const seek = popup.getByRole('slider', { name: '播放进度', exact: true });
-  await popup.waitForFunction(() => !document.querySelector('input[aria-label="播放进度"]').disabled);
+  await popup.waitForFunction(async () => (await window.kilikiliTaskbar.snapshot()).available);
   await show();
+  await popup.waitForFunction(() => !document.querySelector('input[aria-label="播放进度"]').disabled);
   await app.evaluate(async ({ ipcMain, webContents }) => {
     const handler = ipcMain._invokeHandlers.get('source:control');
     globalThis.popupQA = { seeks: [] };
@@ -203,6 +257,12 @@ try {
   await page.getByRole('button', { name: '暂停', exact: true }).waitFor();
   await popup.getByRole('button', { name: '暂停', exact: true }).click();
   await page.getByRole('button', { name: '播放', exact: true }).waitFor();
+  const karaokeSong = await popup.evaluate(() => window.kilikiliTaskbar.snapshot());
+  await popup.getByRole('button', { name: '加入歌单', exact: true }).click();
+  const collectDialog = page.getByRole('dialog', { name: '加入歌单', exact: true });
+  await collectDialog.waitFor();
+  assert.equal(await collectDialog.locator('.collect-track-title').textContent(), karaokeSong.title);
+  await collectDialog.getByRole('button', { name: '取消', exact: true }).click();
   await page.getByRole('button', { name: '听歌', exact: true }).click();
   await page.getByRole('button', { name: '播放', exact: true }).click();
   const beforeHome = await app.evaluate(async ({ webContents }) => {
@@ -233,9 +293,21 @@ try {
   await show();
   await popup.getByRole('slider', { name: '音量', exact: true }).fill('0.45');
   await popup.waitForFunction(() => document.querySelector('output')?.textContent === '45%');
+  const minimizedSeek = await seek.boundingBox();
+  await popup.mouse.move(minimizedSeek.x + minimizedSeek.width * .3, minimizedSeek.y + minimizedSeek.height / 2);
+  await popup.mouse.down();
+  await popup.mouse.move(minimizedSeek.x + minimizedSeek.width * .6, minimizedSeek.y + minimizedSeek.height / 2, { steps: 6 });
+  await popup.mouse.up();
   assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find(win =>
     !win.webContents.getURL().endsWith('#taskbar-popup')).isMinimized()), true, 'popup controls do not restore minimized app');
   await popup.screenshot({ path: path.join(output, 'popup.png'), scale: 'css' });
+  const sliderStyle = await seek.evaluate(node => ({
+    hitArea: parseFloat(getComputedStyle(node).height),
+    track: parseFloat(getComputedStyle(node, '::-webkit-slider-runnable-track').height),
+    background: getComputedStyle(node).backgroundColor,
+  }));
+  assert.equal(sliderStyle.hitArea, 24, 'large invisible hit area');
+  assert.equal(sliderStyle.background, 'rgba(0, 0, 0, 0)', 'hit area does not paint a chunky progress rectangle');
   const fit = await popup.evaluate(() => {
     return [...document.querySelectorAll('button,input,output,.taskbar-popup-metadata')].every(node => {
       const r = node.getBoundingClientRect();
@@ -243,22 +315,91 @@ try {
     });
   });
   assert.equal(fit, true, 'all controls fit the compact popup');
-  await popup.getByRole('button', { name: '打开主窗口', exact: true }).click();
+  const currentSong = await popup.evaluate(() => window.kilikiliTaskbar.snapshot());
+  assert.equal(await popup.evaluate(() => window.kilikiliTaskbar.request({ action: 'collect', sourceKey: 'obsolete-song' })), false);
+  assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find(win =>
+    !win.webContents.getURL().endsWith('#taskbar-popup')).isMinimized()), true, 'rejected collect never restores app');
+  await page.evaluate(state => window.shengban.updateTaskbar({ ...state, sourceKey: 'outdated-published-song' }), currentSong);
+  await popup.waitForFunction(async () => (await window.kilikiliTaskbar.snapshot()).sourceKey === 'outdated-published-song');
+  assert.equal(await popup.evaluate(() => window.kilikiliTaskbar.request({
+    action: 'collect', sourceKey: 'outdated-published-song',
+  })), false, 'main renderer also rejects a popup whose published state is outdated');
+  assert.equal(await collectDialog.count(), 0);
+  assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find(win =>
+    !win.webContents.getURL().endsWith('#taskbar-popup')).isMinimized()), true, 'failed renderer acknowledgement never restores app');
+  await page.evaluate(state => window.shengban.updateTaskbar(state), currentSong);
+  await popup.waitForFunction(async key => (await window.kilikiliTaskbar.snapshot()).sourceKey === key, currentSong.sourceKey);
+  await popup.getByRole('button', { name: '加入歌单', exact: true }).click();
+  await collectDialog.waitFor();
+  assert.equal(await collectDialog.locator('.collect-track-title').textContent(), currentSong.title);
+  assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find(win =>
+    !win.webContents.getURL().endsWith('#taskbar-popup')).isMinimized()), false, 'collect restores minimized app');
+  await waitVisible(false);
+  await collectDialog.getByRole('combobox', { name: '目标歌单', exact: true }).selectOption('favorites');
+  await collectDialog.getByRole('button', { name: '确定', exact: true }).click();
+  await collectDialog.waitFor({ state: 'detached' });
+  await page.waitForFunction(async title => (await window.shengban.loadLibrary()).playlists.find(list =>
+    list.id === 'favorites').tracks.some(track => track.url === 'https://www.bilibili.com/video/av1/' && track.title === title), currentSong.title);
+  const afterCollect = await app.evaluate(async ({ webContents }, id) => webContents.fromId(id).executeJavaScript(
+    '({paused:document.querySelector("audio").paused})'), beforeHome.id);
+  assert.equal(afterCollect.paused, false, 'collect never pauses or skips the song');
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find(win => !win.webContents.getURL().endsWith('#taskbar-popup')).minimize());
+  await show();
+  await popup.locator('.taskbar-popup-brand').click();
+  await page.waitForFunction(async () => Boolean(window.shengban));
   await page.waitForTimeout(250);
+  assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find(win =>
+    !win.webContents.getURL().endsWith('#taskbar-popup')).isMinimized()), false, 'blank popup area restores app');
   await page.getByRole('button', { name: '设置', exact: true }).click();
   await page.getByRole('slider', { name: '页面缩放', exact: true }).fill('1.5');
   const popupState = await show();
   assert.equal(popupState.zoom, 1, 'main page scale never resizes the taskbar popup');
-  await popup.getByRole('button', { name: '关闭悬浮窗', exact: true }).click();
+  await popup.keyboard.press('Escape');
   assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find(win =>
     win.webContents.getURL().endsWith('#taskbar-popup')).isVisible()), false);
+  const popupSwitch = page.getByRole('switch', { name: '启用任务栏悬浮窗', exact: true });
+  await popupSwitch.click();
+  await page.waitForFunction(async () => !(await window.shengban.loadPopupTiming()).enabled);
+  await app.close(); app = undefined;
+  app = await _electron.launch({ executablePath: process.env.KILIKILI_ELECTRON_PATH || require('electron'),
+    args: [...(packaged ? [] : ['.']), '--smoke-test'], cwd: root, env });
+  await app.firstWindow();
+  page = app.windows().find(win => /^(https?:|file:)/.test(win.url()) && !win.url().endsWith('#taskbar-popup')) || await app.firstWindow();
+  page.on('pageerror', error => errors.push(error.message));
+  await page.waitForSelector('.mode-switch button:enabled');
+  await page.getByRole('button', { name: '设置', exact: true }).click();
+  const restartedSwitch = page.getByRole('switch', { name: '启用任务栏悬浮窗', exact: true });
+  await page.waitForFunction(() => !document.querySelector('[aria-label="启用任务栏悬浮窗"]').disabled);
+  assert.equal(await restartedSwitch.getAttribute('aria-checked'), 'false', 'popup stays disabled after full process restart');
+  assert.equal(app.windows().some(win => win.url().endsWith('#taskbar-popup')), false, 'disabled startup never creates popup');
+  await page.getByRole('searchbox', { name: '搜索设置', exact: true }).fill('任务栏悬浮窗');
+  await restartedSwitch.scrollIntoViewIfNeeded();
+  await page.waitForTimeout(250);
+  const settingsPng = await app.evaluate(async ({ BrowserWindow }) => {
+    const win = BrowserWindow.getAllWindows().find(win => !win.webContents.getURL().endsWith('#taskbar-popup'));
+    return (await win.webContents.capturePage()).toPNG().toString('base64');
+  });
+  await writeFile(path.join(output, 'settings-popup-disabled-restarted.png'), Buffer.from(settingsPng, 'base64'));
+  await restartedSwitch.click();
+  const restartedUntil = Date.now() + 10000;
+  while (!app.windows().some(win => win.url().endsWith('#taskbar-popup')) && Date.now() < restartedUntil) {
+    await page.waitForTimeout(100);
+  }
+  assert.ok(app.windows().some(win => win.url().endsWith('#taskbar-popup')), 're-enabling after restart prepares popup');
   assert.deepEqual(errors, []);
   console.log(JSON.stringify({ result: 'passed', packaged, nativeHover, checks: ['isolated popup bridge',
     'native DWM hook with simulated hover sensor data', 'button dwell without thumbnail or DWM request',
+    'configured delays apply live to real popup controller',
+    'injected transient native error hides safely and automatically recovers the same hover',
+    'enable switch hides immediately, stops native scans, ignores DWM/actions and re-enables with preserved delays',
+    'full process restart keeps disabled popup uncreated; enabling prewarms it again',
     'drag retention and automatic hide', 'live volume/mute sync and persistence',
     'volume drag outside bounds releases cleanly',
     'real media volume', 'release-only seek', 'no snapback frames', 'play/pause', 'controls work while minimized without restoring',
-    'show/hide/open-main', 'popup independent of page scale', 'compact control layout',
+    'automatic hide/Escape/blank-click restore, no window buttons', 'popup independent of page scale', 'compact control layout',
+    'thin slider with generous transparent hit area',
+    'collect disabled without song, karaoke song identity, stale collect rejection without restoring',
+    'minimized collect opens existing dialog, persists exact song and preserves playback',
     'Bilibili home icon preserves listening playback'], output, profile }, null, 2));
   if (process.env.KILIKILI_KEEP_QA_OPEN === '1') {
     await page.getByRole('button', { name: '返回主页面', exact: true }).click();

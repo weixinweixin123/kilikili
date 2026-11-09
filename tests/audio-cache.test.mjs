@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { mkdtemp, readFile, readdir, writeFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, writeFile, rm, stat, utimes } from 'node:fs/promises';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { canonicalVideoUrl } from '../shared/library.mjs';
@@ -211,5 +211,42 @@ test('managed downloads skip cache requests and completion aborts redundant in-f
     f.service.plan([url(2), url(3)]);
     await idle(f.service);
     assert.deepEqual(f.downloads, [url(2), url(3)]);
+  } finally { await f.close(); }
+});
+
+test('no-op releases, sweeps and absent invalidations do not rewrite the cache index', async () => {
+  const f = await fixture();
+  try {
+    f.service.plan([url(1)]);
+    await idle(f.service);
+    await f.service.acquire(url(1));
+    const index = path.join(f.directory, 'index.json');
+    await utimes(index, 1000, 1000);
+    const before = await stat(index);
+    await f.service.sweep();
+    await f.service.release();
+    await f.service.release();
+    await f.service.invalidate(url(999));
+    assert.equal((await stat(index)).mtimeMs, before.mtimeMs);
+    await f.service.invalidate(url(1));
+    assert.notEqual((await stat(index)).mtimeMs, before.mtimeMs, 'real eviction still persists');
+    assert.equal(JSON.parse(await readFile(index, 'utf8')).entries.length, 0);
+  } finally { await f.close(); }
+});
+
+test('invalidating a pinned file persists discard before any later release', async () => {
+  const f = await fixture();
+  try {
+    f.service.plan([url(1)]);
+    await idle(f.service);
+    const playing = await f.service.acquire(url(1));
+    await f.service.invalidate(url(1));
+    const index = path.join(f.directory, 'index.json');
+    assert.equal(JSON.parse(await readFile(index, 'utf8')).entries[0].discard, true);
+    await f.service.sweep();
+    assert.equal((await readFile(playing)).length, 20);
+    await f.service.release();
+    assert.equal(JSON.parse(await readFile(index, 'utf8')).entries.length, 0);
+    await assert.rejects(readFile(playing), { code: 'ENOENT' });
   } finally { await f.close(); }
 });

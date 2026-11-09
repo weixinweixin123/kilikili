@@ -2,11 +2,16 @@ import { memo, useEffect, useRef, useState } from 'react';
 import { ListMusic, Play, SkipForward, X } from 'lucide-react';
 import type { ListeningQueue } from '../shared/listening.mjs';
 import { formatTime } from '../shared/bilibili.mjs';
+import { TrackBadges } from './TrackBadges';
+import type { TrackIndicators } from './types';
+import { useReorderPreview } from './useReorderPreview';
 
-export const PlaybackQueue = memo(function PlaybackQueue({ queue, playing, onPlay, onNext, onRemove, onReorder, onClose, disabled = false }: {
+export const PlaybackQueue = memo(function PlaybackQueue({ queue, playing, onPlay, onNext, onRemove, onReorder, onClose, indicators, downloadedUrls, reorderAnimation, disabled = false }: {
   queue: ListeningQueue | null; playing: boolean; onPlay(index: number): void;
   onNext(index: number): void; onRemove(url: string): void;
   onReorder(from: string, target: string, after: boolean): void; onClose(): void; disabled?: boolean;
+  indicators: TrackIndicators; downloadedUrls: Set<string>;
+  reorderAnimation: boolean;
 }) {
   const drag = useRef('');
   const dragBlocked = useRef(false);
@@ -14,6 +19,9 @@ export const PlaybackQueue = memo(function PlaybackQueue({ queue, playing, onPla
   const [drop, setDrop] = useState<{ url: string; after: boolean } | null>(null);
   const panel = useRef<HTMLElement>(null);
   function clear() { drag.current = ''; setDragging(''); setDrop(null); }
+  const orderRoot = useRef<HTMLDivElement>(null);
+  useReorderPreview({ root: orderRoot, ids: queue?.tracks.map(track => track.url) || [], dragging, enabled: reorderAnimation && !disabled,
+    context: queue?.playlistId || '', type: 'application/x-kilikili-queue', onReorder, onFinish: clear });
   useEffect(() => {
     const previous = document.activeElement as HTMLElement | null;
     panel.current?.querySelector<HTMLButtonElement>('button')?.focus();
@@ -24,7 +32,7 @@ export const PlaybackQueue = memo(function PlaybackQueue({ queue, playing, onPla
   return <aside className="queue-panel" aria-label="当前播放队列" ref={panel}>
     <header className="queue-heading"><div><h2>播放队列 <span>{queue?.tracks.length || 0}</span></h2></div>
       <button className="icon-button" title="关闭播放队列" aria-label="关闭播放队列" onClick={onClose}><X size={18} /></button></header>
-    <div className="queue-list" inert={disabled ? true : undefined}>{queue?.tracks.map((track, index) => <div key={track.url} data-queue-url={track.url} draggable
+    <div ref={orderRoot} className="queue-list" inert={disabled ? true : undefined}>{queue?.tracks.map((track, index) => <div key={track.url} data-queue-url={track.url} data-reorder-key={track.url} draggable
       className={['queue-track', queue.index === index ? 'current' : '', dragging === track.url ? 'dragging-track' : '',
         drop?.url === track.url ? drop.after ? 'drop-after' : 'drop-before' : ''].join(' ')}
       onPointerDown={event => { dragBlocked.current = Boolean((event.target as HTMLElement).closest('.icon-button')); }}
@@ -47,6 +55,7 @@ export const PlaybackQueue = memo(function PlaybackQueue({ queue, playing, onPla
       }}>
       <button className="queue-track-main" aria-label={`队列播放：${track.title}`} title={track.title} onClick={() => onPlay(index)}>
         <span className="queue-number">{queue.index === index && playing ? <span className="playing-bars"><i /><i /><i /></span> : <><span>{String(index + 1).padStart(2, '0')}</span><Play size={13} /></>}</span>
+        <TrackBadges track={track} indicators={indicators} downloaded={downloadedUrls.has(track.url)} />
         <span className="queue-track-text"><strong>{track.title}</strong><small>{track.artist || '--'}{track.duration ? ` · ${formatTime(track.duration)}` : ''}</small></span>
       </button>
       <button className="icon-button queue-next" aria-label={`队列下一首播放：${track.title}`} title="下一首播放" disabled={index === queue.index} onClick={() => onNext(index)}><SkipForward size={15} /></button>

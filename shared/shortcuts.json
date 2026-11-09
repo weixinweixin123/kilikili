@@ -1,0 +1,8 @@
+[
+  { "action": "toggle", "label": "播放 / 暂停", "accelerator": "Ctrl+Alt+Space" },
+  { "action": "previous", "label": "上一首", "accelerator": "Ctrl+Alt+Left" },
+  { "action": "next", "label": "下一首", "accelerator": "Ctrl+Alt+Right" },
+  { "action": "volumeUp", "label": "音量增加", "accelerator": "Ctrl+Alt+Up" },
+  { "action": "volumeDown", "label": "音量减小", "accelerator": "Ctrl+Alt+Down" },
+  { "action": "mute", "label": "静音 / 取消静音", "accelerator": "Ctrl+Alt+M" }
+]

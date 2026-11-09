@@ -1,8 +1,14 @@
 const schema = import('../shared/netease.mjs');
+const { createNeteaseContent } = require('./netease-content.cjs');
+const writeEndpoints = new Set(['playlist_tracks', 'playlist_create', 'playlist_delete', 'playlist_name_update', 'song_order_update']);
+const management = list => ({ canManage: Number.isInteger(list?.specialType) && list.specialType !== 5 });
 
 function createNeteaseService({ auth, api: suppliedApi, timeout = 15000 }) {
   let api, cookie = '', loaded = false, loadTask, loginTask, profile = null, qrKey = '', loginRevision = 0;
-  let authRevision = 0;
+  let authRevision = 0, editing = false;
+  const checkAuth = revision => {
+    if (revision !== authRevision) throw new Error('网易云账号已变更，请重新选择歌单');
+  };
   const load = async () => {
     if (loaded) return;
     if (!loadTask) {
@@ -14,8 +20,9 @@ function createNeteaseService({ auth, api: suppliedApi, timeout = 15000 }) {
     }
     await loadTask;
   };
-  async function call(name, input = {}, checkCode = true) {
+  async function call(name, input = {}, checkCode = true, revision) {
     await load();
+    if (revision !== undefined) checkAuth(revision);
     api ||= suppliedApi || require('./netease-api.cjs').createNeteaseApi();
     let timer;
     try {
@@ -23,7 +30,9 @@ function createNeteaseService({ auth, api: suppliedApi, timeout = 15000 }) {
         api[name]({ ...input, cookie, timestamp: Date.now() }),
         new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('timeout')), timeout); }),
       ]);
-      const body = response?.body;
+      // playlist_tracks wraps the request result once more on its normal success path.
+      const body = name === 'playlist_tracks' && response?.body?.body
+        ? response.body.body : response?.body;
       if (!body || typeof body !== 'object') throw new Error('response');
       const code = body.code ?? body.data?.code;
       if (checkCode && code !== 200) {
@@ -35,10 +44,13 @@ function createNeteaseService({ auth, api: suppliedApi, timeout = 15000 }) {
     } catch (error) {
       if (error?.expired || [301, 302].includes(error?.body?.code)) throw new Error('网易云登录已失效，请重新扫码登录');
       if (error?.restricted || error?.body?.code === -460) throw new Error('网易云暂时限制了当前网络的请求，请稍后重试');
-      throw new Error('网易云请求失败，请检查网络后重试');
+      throw new Error(writeEndpoints.has(name)
+        ? '未能确认网易云歌单修改结果，请先刷新歌单核实后再操作'
+        : '网易云请求失败，请检查网络后重试');
     } finally { clearTimeout(timer); }
   }
   const pageNumber = value => Number.isInteger(value) && value > 0 && value <= 1000 ? value : 1;
+  const content = createNeteaseContent({ call });
   const safeProfile = async value => {
     const { neteaseId, neteaseCover } = await schema;
     const id = neteaseId(value?.userId);
@@ -48,7 +60,10 @@ function createNeteaseService({ auth, api: suppliedApi, timeout = 15000 }) {
     const revision = authRevision;
     const body = await call('login_status', {}, false);
     const next = await safeProfile(body.data?.profile || body.profile);
-    if (revision === authRevision) profile = next;
+    if (revision === authRevision) {
+      if (profile?.id !== next?.id) content.clear();
+      profile = next;
+    }
     return { profile: revision === authRevision ? next : profile };
   }
   async function startLogin() {
@@ -84,6 +99,7 @@ function createNeteaseService({ auth, api: suppliedApi, timeout = 15000 }) {
       cookie = nextCookie;
       qrKey = '';
       authRevision++;
+      content.clear();
       const state = await account();
       if (revision !== loginRevision) return { status: 'expired' };
       if (!state.profile) throw new Error('网易云登录未完成，请重新扫码');
@@ -98,6 +114,7 @@ function createNeteaseService({ auth, api: suppliedApi, timeout = 15000 }) {
   async function logout() {
     cancelLogin();
     authRevision++;
+    content.clear();
     cookie = ''; profile = null; loaded = true;
     await auth.save('');
     return { profile: null };
@@ -113,7 +130,8 @@ function createNeteaseService({ auth, api: suppliedApi, timeout = 15000 }) {
     return { page, hasMore: body.more === true, items: (body.playlist || []).flatMap(item => {
       const id = neteaseId(item?.id);
       return id ? [{ id, name: String(item.name || '网易云歌单').slice(0, 80), cover: neteaseCover(item.coverImgUrl),
-        count: Math.max(0, Number(item.trackCount) || 0), owner: String(item.creator?.nickname || '').slice(0, 100) }] : [];
+        count: Math.max(0, Number(item.trackCount) || 0), owner: String(item.creator?.nickname || '').slice(0, 100),
+        ...(neteaseId(item.creator?.userId) ? { creatorId: neteaseId(item.creator.userId) } : {}), ...management(item) }] : [];
     }) };
   }
   async function search(keywords, page = 1) {
@@ -124,12 +142,27 @@ function createNeteaseService({ auth, api: suppliedApi, timeout = 15000 }) {
     const total = Math.max(0, Number(body.result?.songCount) || 0);
     return { tracks: (body.result?.songs || []).map(neteaseTrack).filter(Boolean), page, total, hasMore: page * 30 < total };
   }
+  async function matchAudio(audioFP, duration) {
+    if (typeof audioFP !== 'string' || !/^[A-Za-z0-9+/=]{4,100000}$/.test(audioFP) ||
+        !Number.isFinite(duration) || duration < 3 || duration > 9) throw new Error('无效的识曲指纹');
+    const body = await call('audio_match', { audioFP, duration });
+    const { neteaseTrack } = await schema;
+    const seen = new Set();
+    return (Array.isArray(body.data?.result) ? body.data.result : []).slice(0, 20).flatMap(item => {
+      const track = neteaseTrack(item?.song);
+      if (!track || seen.has(track.url)) return [];
+      seen.add(track.url);
+      return [track];
+    }).slice(0, 5);
+  }
   async function playlist(input, page = 1, all = false) {
+    const revision = authRevision;
     const { neteasePlaylistId, neteaseId, neteaseTrack, neteaseCover } = await schema;
     const id = neteasePlaylistId(input);
     if (!id) throw new Error('请输入有效的网易云歌单链接或 ID');
     page = pageNumber(page);
     const body = await call('playlist_detail', { id });
+    if (revision !== authRevision) throw new Error('网易云账号已变更，请刷新歌单');
     const list = body.playlist;
     if (!list || neteaseId(list.id) !== id || !Array.isArray(list.trackIds)) throw new Error('网易云歌单暂不可访问，请检查登录和歌单权限');
     const ids = list.trackIds.map(item => neteaseId(item.id));
@@ -139,6 +172,7 @@ function createNeteaseService({ auth, api: suppliedApi, timeout = 15000 }) {
     const songs = new Map();
     for (let i = 0; i < requested.length; i += 200) {
       const details = await call('song_detail', { ids: requested.slice(i, i + 200).join(',') });
+      if (revision !== authRevision) throw new Error('网易云账号已变更，请刷新歌单');
       for (const song of details.songs || []) {
         const track = neteaseTrack(song);
         if (track) songs.set(neteaseId(song.id), track);
@@ -147,7 +181,152 @@ function createNeteaseService({ auth, api: suppliedApi, timeout = 15000 }) {
     const tracks = requested.map(id => songs.get(id));
     if (tracks.some(track => !track)) throw new Error('部分网易云歌曲未能读取，未导入不完整歌单，请重试');
     return { id, name: String(list.name || '网易云歌单').slice(0, 80), cover: neteaseCover(list.coverImgUrl),
+      ...(neteaseId(list.creator?.userId) ? { creatorId: neteaseId(list.creator.userId) } : {}),
+      ...management(list),
       tracks, total: ids.length, page, hasMore: !all && page * 50 < ids.length };
+  }
+  async function mutation(input, action) {
+    if (editing) throw new Error('正在修改网易云歌单，请等待完成');
+    editing = true;
+    const revision = authRevision;
+    try {
+      const tools = await schema;
+      checkAuth(revision);
+      const accountId = tools.neteaseId(input?.account);
+      if (!accountId) throw new Error('请选择有效的网易云账号');
+      await load(); checkAuth(revision);
+      if (!cookie) throw new Error('请先登录网易云音乐');
+      const state = await account(); checkAuth(revision);
+      if (!state.profile) throw new Error('网易云登录已失效，请重新扫码登录');
+      if (state.profile.id !== accountId) throw new Error('网易云账号已变更，请重新选择歌单');
+      const owned = async (value, full = false) => {
+        const id = tools.neteasePlaylistId(value);
+        if (!id) throw new Error('请选择有效的网易云歌单');
+        const body = await call('playlist_detail', { id }, true, revision);
+        checkAuth(revision);
+        const list = body.playlist;
+        if (tools.neteaseId(list?.id) !== id) throw new Error('网易云歌单暂不可访问，请刷新后重试');
+        if (tools.neteaseId(list.creator?.userId) !== accountId) throw new Error('只能修改当前网易云账号自己创建的歌单');
+        let ids;
+        if (full) {
+          if (!Array.isArray(list.trackIds)) throw new Error('网易云歌单未能完整读取，请刷新后重试');
+          ids = list.trackIds.map(item => tools.neteaseId(item?.id));
+          if (ids.some(id => !id) || ids.length > 10000 || new Set(ids).size !== ids.length ||
+              Number(list.trackCount) > ids.length) throw new Error('网易云歌单未能完整读取或数据异常，未修改歌曲顺序');
+        }
+        return { id, list, ids };
+      };
+      return await action({ ...tools, accountId, revision, owned, check: () => checkAuth(revision) });
+    } finally { editing = false; }
+  }
+  async function managePlaylist(input) {
+    if (!['create', 'rename', 'delete'].includes(input?.operation)) throw new Error('无效的网易云歌单操作');
+    const name = typeof input.name === 'string' ? input.name.trim() : '';
+    if (input.operation !== 'delete' && (!name || name.length > 80 || /[\u0000-\u001f]/.test(name))) {
+      throw new Error('请输入 1–80 字的网易云歌单名称');
+    }
+    return mutation(input, async ({ accountId, revision, owned, neteaseId, neteaseCover }) => {
+      if (input.operation === 'create') {
+        const body = await call('playlist_create', { name, privacy: '0', type: 'NORMAL' }, true, revision);
+        const id = neteaseId(body.playlist?.id || body.id);
+        if (!id) throw new Error('网易云已返回创建结果，但歌单 ID 未确认，请刷新歌单核实后再操作');
+        return { account: accountId, id, operation: 'create', created: { id, name,
+          cover: neteaseCover(body.playlist?.coverImgUrl), count: 0, owner: '', creatorId: accountId, canManage: true } };
+      }
+      const { id, list } = await owned(input.id);
+      if (!management(list).canManage) throw new Error('网易云系统歌单不可删除或重命名，或当前歌单类型尚未确认');
+      await call(input.operation === 'delete' ? 'playlist_delete' : 'playlist_name_update',
+        input.operation === 'delete' ? { id } : { id, name }, true, revision);
+      return { account: accountId, id, operation: input.operation, ...(input.operation === 'delete' ? { deleted: true } : {}) };
+    });
+  }
+  async function moveTracks(input) {
+    const { neteasePlaylistId, neteaseSongId } = await schema;
+    const source = neteasePlaylistId(input?.source), target = neteasePlaylistId(input?.target);
+    if (!source || !target || source === target || !Array.isArray(input?.urls) || !input.urls.length || input.urls.length > 500) {
+      throw new Error('请选择不同的网易云来源、目标歌单和 1–500 首歌曲');
+    }
+    const selected = [...new Set(input.urls.map(neteaseSongId))];
+    if (selected.some(id => !id)) throw new Error('只能移动网易云歌曲');
+    return mutation(input, async ({ accountId, revision, owned, check }) => {
+      const from = await owned(source, true), to = await owned(target, true);
+      const sourceIds = new Set(from.ids), targetIds = new Set(to.ids);
+      if (selected.some(id => !sourceIds.has(id))) throw new Error('部分歌曲已不在原网易云歌单中，请刷新后重新选择');
+      const missing = selected.filter(id => !targetIds.has(id));
+      if (to.ids.length + missing.length > 10000) throw new Error('目标网易云歌单歌曲数量超过上限，未移动');
+      const result = { account: accountId, id: source, ids: [source, target], operation: 'move', count: selected.length };
+      let stage = 'add';
+      try {
+        if (missing.length) await call('playlist_tracks', { pid: target, op: 'add', tracks: missing.join(',') }, true, revision);
+        check();
+        stage = 'verify';
+        const verified = await owned(target, true);
+        if (!selected.every(id => verified.ids.includes(id))) throw new Error('unconfirmed');
+        check();
+        stage = 'remove';
+        // Recheck source access after target verification, before removing its memberships.
+        await owned(source);
+        await call('playlist_tracks', { pid: source, op: 'del', tracks: selected.join(',') }, true, revision);
+        return result;
+      } catch {
+        return { ...result, warning: stage === 'remove'
+          ? '已确认歌曲在目标歌单中，但原歌单的移除结果未确认。请刷新两个歌单核实，不要重复移动。'
+          : '目标歌单的加入结果未确认，未执行原歌单移除。请先刷新两个歌单核实。' };
+      }
+    });
+  }
+  async function reorderTracks(input) {
+    const { neteasePlaylistId, neteaseSongId } = await schema;
+    const id = neteasePlaylistId(input?.id), song = neteaseSongId(input?.url);
+    const direction = input?.direction, anchor = neteaseSongId(input?.target);
+    if (!id || !song || !(direction === -1 || direction === 1 ||
+        direction === undefined && anchor && anchor !== song && typeof input?.after === 'boolean')) {
+      throw new Error('请选择有效的网易云歌曲排序位置');
+    }
+    return mutation(input, async ({ accountId, revision, owned }) => {
+      const { ids } = await owned(id, true);
+      const index = ids.indexOf(song);
+      if (index < 0) throw new Error('歌曲已不在网易云歌单中，请刷新后重新排序');
+      if (direction === -1 || direction === 1) {
+        const next = index + direction;
+        if (next >= 0 && next < ids.length) [ids[index], ids[next]] = [ids[next], ids[index]];
+      } else {
+        if (!ids.includes(anchor)) throw new Error('目标歌曲已不在网易云歌单中，请刷新后重新排序');
+        ids.splice(index, 1);
+        ids.splice(ids.indexOf(anchor) + (input.after ? 1 : 0), 0, song);
+      }
+      await call('song_order_update', { pid: id, ids: JSON.stringify(ids) }, true, revision);
+      return { account: accountId, id, operation: 'reorder' };
+    });
+  }
+  async function changeTracks(input) {
+    if (editing) throw new Error('正在修改网易云歌单，请等待完成');
+    editing = true;
+    const revision = authRevision;
+    try {
+      const { neteaseId, neteasePlaylistId, neteaseSongId } = await schema;
+      checkAuth(revision);
+      const id = neteasePlaylistId(input?.id), accountId = neteaseId(input?.account);
+      if (!id || !accountId || !['add', 'del'].includes(input?.operation) ||
+          !Array.isArray(input?.urls) || !input.urls.length || input.urls.length > 500) {
+        throw new Error('请选择有效的网易云歌单和 1–500 首网易云歌曲');
+      }
+      const ids = [...new Set(input.urls.map(neteaseSongId))];
+      if (ids.some(value => !value)) throw new Error('只能将网易云歌曲同步到网易云歌单，不支持 B 站或本地文件');
+      await load();
+      checkAuth(revision);
+      if (!cookie) throw new Error('请先登录网易云音乐');
+      const state = await account();
+      checkAuth(revision);
+      if (!state.profile) throw new Error('网易云登录已失效，请重新扫码登录');
+      if (state.profile.id !== accountId) throw new Error('网易云账号已变更，请重新选择歌单');
+      const body = await call('playlist_detail', { id }, true, revision);
+      checkAuth(revision);
+      if (neteaseId(body.playlist?.id) !== id) throw new Error('网易云歌单暂不可访问，请刷新后重试');
+      if (neteaseId(body.playlist.creator?.userId) !== accountId) throw new Error('只能修改当前网易云账号自己创建的歌单');
+      await call('playlist_tracks', { pid: id, op: input.operation, tracks: ids.join(',') }, true, revision);
+      return { account: accountId, id, operation: input.operation, count: ids.length };
+    } finally { editing = false; }
   }
   async function stream(identity) {
     const { neteaseSongId, neteaseStreamUrl } = await schema;
@@ -161,7 +340,10 @@ function createNeteaseService({ auth, api: suppliedApi, timeout = 15000 }) {
     if (!url) throw new Error('网易云音频地址不可用，请重试');
     return url;
   }
-  return { account, startLogin, checkLogin, cancelLogin, logout, playlists, search, playlist, stream,
+  return { account, startLogin, checkLogin, cancelLogin, logout, playlists, search, playlist, changeTracks,
+    managePlaylist, moveTracks, reorderTracks, stream, matchAudio,
+    hasCredentials: async () => { await load(); return Boolean(cookie); },
+    lyrics: content.lyrics, comments: content.comments,
     flush: async () => { cancelLogin(); await loginTask?.catch(() => {}); await auth.flush(); await api?.close?.(); } };
 }
 module.exports = { createNeteaseService };

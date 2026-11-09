@@ -1,15 +1,19 @@
-const { app, BrowserWindow, WebContentsView, session, ipcMain, dialog, nativeTheme, nativeImage, screen, shell, safeStorage } = require('electron');
+const { app, BrowserWindow, WebContentsView, session, protocol, ipcMain, dialog, nativeTheme, nativeImage, screen, shell, safeStorage, clipboard, globalShortcut, desktopCapturer } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs/promises');
 const { createHash } = require('node:crypto');
 const { pathToFileURL } = require('node:url');
 const { readMedia, controlMedia, requestPlayerFullscreen } = require('./media.cjs');
+const { createSourceStateGate } = require('./source-state.cjs');
 const { createSourceLayout } = require('./source-layout.cjs');
+const { createLyricsPresentation } = require('./lyrics-presentation.cjs');
 const { loadSourcePage } = require('./source-navigation.cjs');
 const { createRecentStore } = require('./recent-store.cjs');
 const { createAudioSettingsStore } = require('./audio-settings-store.cjs');
 const { createAppearanceStore } = require('./appearance-store.cjs');
 const { createUiSettingsStore, normalizePageScale } = require('./ui-settings-store.cjs');
+const { allowLocalFonts } = require('./font-access.cjs');
+const { createGlobalShortcutController } = require('./global-shortcuts.cjs');
 const { createWebThemeController } = require('./web-theme.cjs');
 const { createLibraryStore } = require('./library-store.cjs');
 const { getProfilePath } = require('./profile-path.cjs');
@@ -28,10 +32,22 @@ const { createAudioCache } = require('./audio-cache.cjs');
 const { createListeningBrowser } = require('./listening-browser.cjs');
 const { createWorkspaceStore, normalizeWindowState, fitWindowBounds } = require('./workspace-store.cjs');
 const { createNeteaseService } = require('./netease.cjs');
+const { createSongRecognition } = require('./song-recognition.cjs');
+const { createNeteaseRefresh } = require('./netease-refresh.cjs');
+const { createBilibiliAccount } = require('./bilibili-account.cjs');
 const { createNeteaseAuthStore } = require('./netease-auth-store.cjs');
+const { createNeteaseOrderStore } = require('./netease-order-store.cjs');
+const { createNeteaseVisibilityStore } = require('./netease-visibility-store.cjs');
+const { createNeteaseLocalLibrary, defaultNeteaseDirectories } = require('./netease-local-library.cjs');
+const { SCHEME: ncmScheme, createNcmAudioSource } = require('./netease-ncm.cjs');
+
+protocol.registerSchemesAsPrivileged([{ scheme: ncmScheme,
+  privileges: { standard: true, secure: true, stream: true, supportFetchAPI: true, corsEnabled: true } }]);
+const ncmAudio = createNcmAudioSource();
 
 let mainWindow, sourceView, mediaFrame, timer;
-let taskbar, taskbarPopup;
+let taskbar, taskbarPopup, shortcuts;
+const sourceStateGate = createSourceStateGate();
 let armedUntil = 0;
 let polling = false;
 let closing = false;
@@ -82,6 +98,20 @@ const uiSettingsStore = createUiSettingsStore(path.join(appDataPath, 'ui-setting
 const libraryStore = createLibraryStore(path.join(appDataPath, 'library.json'));
 const windowStore = createWorkspaceStore(path.join(appDataPath, 'window-state.json'), normalizeWindowState);
 const netease = createNeteaseService({ auth: createNeteaseAuthStore(path.join(appDataPath, 'netease-auth.json'), safeStorage) });
+const songRecognition = createSongRecognition({ match: (fingerprint, duration) => netease.matchAudio(fingerprint, duration) });
+const neteaseRefresh = createNeteaseRefresh({
+  filePath: path.join(appDataPath, 'netease-metadata.json'), service: netease,
+  loadMinutes: () => uiSettingsStore.loadNeteaseRefreshMinutes(),
+  onAccount: state => send('netease:account-changed', state),
+  onUpdate: update => send('netease:metadata-changed', update),
+});
+const neteaseOrderStore = createNeteaseOrderStore(path.join(appDataPath, 'netease-order.json'));
+const neteaseVisibilityStore = createNeteaseVisibilityStore(path.join(appDataPath, 'netease-visibility.json'));
+const neteaseLocal = createNeteaseLocalLibrary({
+  filePath: path.join(appDataPath, 'netease-local.json'),
+  defaults: smoke ? [] : defaultNeteaseDirectories({ music: app.getPath('music'), home: app.getPath('home') }),
+  database: smoke ? undefined : path.join(app.getPath('home'), 'AppData/Local/NetEase/CloudMusic/Library/library.dat'),
+});
 const instanceLock = app.requestSingleInstanceLock();
 if (!instanceLock) app.quit();
 app.on('second-instance', () => {
@@ -105,8 +135,11 @@ function handle(channel, fn) {
 }
 
 function send(channel, payload) {
-  if (channel === 'source:reset') { taskbar?.reset(); taskbarPopup?.reset(); }
-  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(channel, payload);
+  if (channel === 'source:reset') { sourceStateGate.reset(); taskbar?.reset(); taskbarPopup?.reset(); }
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    if (channel === 'source:state' && !sourceStateGate.changed(payload)) return;
+    mainWindow.webContents.send(channel, payload);
+  }
 }
 
 function allowedSource(url) {
@@ -201,7 +234,8 @@ async function readSource() {
       ...(found?.state || {}),
       ...(cachedSource && localPage ? { title: cachedSource.title, artist: cachedSource.artist, cover: cachedSource.cover,
         cached: !cachedSource.downloaded, downloaded: cachedSource.downloaded } : {}),
-      ...(remotePage ? { title: remoteSource.title, artist: remoteSource.artist, cover: remoteSource.cover } : {}),
+      ...(remotePage ? { title: remoteSource.title, artist: remoteSource.artist, cover: remoteSource.cover,
+        localFile: remoteSource.localFile === true } : {}),
       ...(appMode === 'listen' && requestId && sourceEndedRequest === requestId ? { ended: true, paused: true } : {}),
       url: publicUrl || pageUrl,
       requestId, navigation: revision,
@@ -273,17 +307,13 @@ async function createWindow() {
   const preview = createTaskbarPreview(mainWindow, { nativeImage,
     fallbackImage: nativeImage.createFromPath(path.join(__dirname, '../assets/kilikili.png')),
     onThumbnailRequested: () => taskbarPopup?.thumbnailRequested() });
-  let hoverProbe;
-  if (process.platform === 'win32') {
-    try { hoverProbe = createTaskbarHoverProbe(); }
-    catch (error) { console.error('Taskbar hover detection unavailable:', error); }
-  }
   taskbarPopup = createTaskbarPopup({
-    host: mainWindow, BrowserWindow, screen, preview, probe: hoverProbe,
-    order: hoverProbe ? createPopupOrderApi() : undefined,
-    platform: hoverProbe ? process.platform : 'disabled',
+    host: mainWindow, BrowserWindow, screen, preview,
+    createProbe: createTaskbarHoverProbe, createOrder: createPopupOrderApi,
     url: `${appUrl}#taskbar-popup`, preload: path.join(__dirname, 'taskbar-popup-preload.cjs'),
-    theme: taskbarTheme, dispatch: request => send('taskbar:request', request),
+    theme: taskbarTheme, timing: await uiSettingsStore.loadPopupTiming().catch(() => undefined),
+    fontFamily: await uiSettingsStore.loadFontFamily().catch(() => ''),
+    dispatch: request => send('taskbar:request', request),
   });
   taskbarPopup.prepare();
   taskbar = createTaskbarController(mainWindow, {
@@ -295,6 +325,17 @@ async function createWindow() {
     dispatch: action => send('taskbar:action', action),
     dark: taskbarTheme === 'dark',
   });
+  shortcuts = createGlobalShortcutController({
+    api: globalShortcut,
+    load: () => uiSettingsStore.loadGlobalShortcuts(),
+    save: value => uiSettingsStore.saveGlobalShortcuts(value),
+    dispatch: action => send('global-shortcuts:action', action),
+  });
+  await shortcuts.initialize();
+  mainWindow.on('blur', () => { void shortcuts.setRecording(false).catch(() => {}); });
+  mainWindow.webContents.on('did-start-loading', () => { void shortcuts.setRecording(false).catch(() => {}); });
+  mainWindow.webContents.on('render-process-gone', () => { void shortcuts.setRecording(false).catch(() => {}); });
+  mainWindow.on('closed', () => shortcuts.dispose());
   const updateTaskbarTheme = () => {
     const theme = getTaskbarTheme(nativeTheme);
     taskbar?.setSystemTheme(theme); taskbarPopup?.setSystemTheme(theme);
@@ -306,10 +347,13 @@ async function createWindow() {
     ipcMain.removeListener('web-theme:initial', initialWebTheme);
   });
   mainWindow.on('page-title-updated', event => event.preventDefault());
-  const resetTaskbar = () => { taskbar.reset(); taskbarPopup.reset(); };
+  const resetTaskbar = () => { sourceStateGate.reset(); taskbar.reset(); taskbarPopup.reset(); };
   mainWindow.webContents.on('did-start-loading', resetTaskbar);
   mainWindow.webContents.on('render-process-gone', resetTaskbar);
   mainWindow.on('closed', () => { taskbar.dispose(); taskbarPopup.dispose(); });
+  ipcMain.on('source:subscribe', event => {
+    if (trusted(event)) sourceStateGate.reset();
+  });
   ipcMain.on('taskbar:state', (event, state) => {
     if (trusted(event)) { taskbar.update(state); taskbarPopup.update(state); }
   });
@@ -320,19 +364,24 @@ async function createWindow() {
     if (!taskbarPopup.isTrusted(event)) throw new Error('不允许的页面请求');
     return taskbarPopup.snapshot();
   });
-  ipcMain.handle('taskbar-popup:request', (event, input) => {
+  const openMainFromPopup = () => {
+    if (mainWindow.isDestroyed()) return;
+    taskbarPopup.hide();
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show(); mainWindow.focus();
+  };
+  ipcMain.handle('taskbar-popup:request', async (event, input) => {
     if (!taskbarPopup.isTrusted(event)) return false;
-    return taskbarPopup.request(input);
+    const success = await taskbarPopup.request(input);
+    if (success && input.action === 'collect') openMainFromPopup();
+    return success;
   });
   ipcMain.on('taskbar-popup:interacting', (event, value) => {
     if (taskbarPopup.isTrusted(event)) taskbarPopup.setInteracting(value);
   });
   ipcMain.on('taskbar-popup:hide', event => { if (taskbarPopup.isTrusted(event)) taskbarPopup.hide(); });
   ipcMain.on('taskbar-popup:open-main', event => {
-    if (!taskbarPopup.isTrusted(event) || mainWindow.isDestroyed()) return;
-    taskbarPopup.hide();
-    if (mainWindow.isMinimized()) mainWindow.restore();
-    mainWindow.show(); mainWindow.focus();
+    if (taskbarPopup.isTrusted(event)) openMainFromPopup();
   });
   let sourceLayout;
   const browser = createListeningBrowser({
@@ -367,6 +416,10 @@ async function createWindow() {
     return sourceView;
   };
   sourceLayout = createSourceLayout(mainWindow, displayedView, (mode) => send('source:presentation', mode));
+  const lyricsPresentation = createLyricsPresentation(mainWindow, mode => send('lyrics:presentation', mode));
+  const resetLyricsPresentation = () => lyricsPresentation.change('page');
+  mainWindow.webContents.on('did-start-loading', resetLyricsPresentation);
+  mainWindow.webContents.on('render-process-gone', resetLyricsPresentation);
   const sendWindowState = () => send('window:state', mainWindow.isMaximized());
   mainWindow.on('maximize', sendWindowState);
   mainWindow.on('unmaximize', sendWindowState);
@@ -426,6 +479,7 @@ async function createWindow() {
   mainWindow.on('restore', sourceLayout.apply);
   mainWindow.on('restore', () => setTimeout(() => { if (!mainWindow.isDestroyed()) sourceLayout.apply(); }, 100));
   mainWindow.on('leave-full-screen', () => {
+    lyricsPresentation.nativeLeave();
     if (sourceLayout.mode === 'screen') void restoreStage(true);
   });
   const exitOnEscape = (event, input) => {
@@ -478,6 +532,7 @@ async function createWindow() {
       return { action: 'deny' };
     });
     wc.on('did-start-navigation', (_event, _url, inPlace, isMainFrame) => {
+      if (isMainFrame && !inPlace && !_url.startsWith(pathToFileURL(path.join(__dirname, 'remote-audio.html')).href)) void ncmAudio.clear();
       if (isMainFrame) { sourceRevision++; mediaFrame = undefined; }
       if (isMainFrame && !inPlace) {
         presentationRequest++;
@@ -504,8 +559,22 @@ async function createWindow() {
   };
   mainWindow.webContents.on('before-input-event', exitOnEscape);
   const ses = session.defaultSession;
+  const bilibiliAccount = createBilibiliAccount({ session: ses, BrowserWindow, parent: mainWindow,
+    onChange: () => send('bilibili-account:changed') });
+  handle('bilibili-account:status', () => bilibiliAccount.account());
+  handle('bilibili-account:login', () => bilibiliAccount.login());
+  handle('bilibili-account:logout', async () => {
+    const answer = await dialog.showMessageBox(mainWindow, { type: 'question', title: '退出 B站账号',
+      message: '确定退出本应用中的 B站账号？', buttons: ['取消', '退出登录'], defaultId: 0, cancelId: 0, noLink: true });
+    return answer.response === 1 ? bilibiliAccount.logout() : null;
+  });
   const audioDownloader = createSongDownloads({
-    directory: path.join(smoke || devUrl ? appDataPath : app.getPath('music'), 'kilikili'),
+    directory: await uiSettingsStore.loadDownloadsDirectory().catch(error => {
+      console.error('Failed to load downloads directory:', error.message);
+      return null;
+    }) ||
+      path.join(smoke || devUrl ? appDataPath : app.getPath('music'), 'kilikili'),
+    saveDirectory: value => uiSettingsStore.saveDownloadsDirectory(value),
     canonicalVideoUrl: libraryTools.canonicalVideoUrl,
     transfer: createAudioTransfer({ fetch: (url, options) => ses.fetch(url, options) }),
     onProgress: state => send('audio-download:progress', state),
@@ -533,12 +602,25 @@ async function createWindow() {
     (contents === mainWindow.webContents && permission === 'display-capture') ||
     (contents === sourceView?.webContents && permission === 'fullscreen' && allowedSource(contents.getURL()));
   ses.setPermissionRequestHandler((contents, permission, callback, details) => {
-    callback(canGrant(contents, permission) || (permission === 'media' &&
-      allowMicrophone(contents, mainWindow.webContents, details, Date.now() < microphoneArmedUntil)));
+    callback(canGrant(contents, permission) || (permission === 'local-fonts' &&
+      allowLocalFonts(contents, mainWindow.webContents, details, appUrl)) || (permission === 'media' &&
+      allowMicrophone(contents, mainWindow.webContents, details, Date.now() < microphoneArmedUntil || songRecognition.microphoneAllowed())));
   });
   ses.setPermissionCheckHandler((contents, permission, _origin, details) => canGrant(contents, permission) ||
-    (permission === 'media' && allowMicrophone(contents, mainWindow.webContents, details, Date.now() < microphoneArmedUntil, true)));
+    (permission === 'local-fonts' && allowLocalFonts(contents, mainWindow.webContents, details, appUrl)) ||
+    (permission === 'media' && allowMicrophone(contents, mainWindow.webContents, details, Date.now() < microphoneArmedUntil || songRecognition.microphoneAllowed(), true)));
   ses.setDisplayMediaRequestHandler((request, callback) => {
+    if (request.frame === mainWindow.webContents.mainFrame) {
+      const recognitionId = songRecognition.takeSystemCapture();
+      if (recognitionId) {
+        void desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 0, height: 0 } }).then(sources => {
+          if (!songRecognition.current(recognitionId) || !sources[0] || !request.audioRequested) { callback(null); return; }
+          // Windows loopback is used only for explicitly requested recognition.
+          callback({ video: sources[0], audio: 'loopback' });
+        }).catch(() => callback(null));
+        return;
+      }
+    }
     if (!sourceView || sourceView.webContents.isDestroyed() ||
         request.frame !== mainWindow.webContents.mainFrame || Date.now() > armedUntil || !mediaFrame) {
       callback(null);
@@ -724,14 +806,75 @@ async function createWindow() {
     return videoHandoff;
   };
   handle('source:ensure-video', ensureOnlineVideo);
-  handle('netease:account', () => netease.account());
+  let neteaseAccountId;
+  const publishNeteaseAccount = state => {
+    neteaseAccountId = state.profile?.id || null;
+    send('netease:account-changed', state);
+  };
+  handle('netease:account', async force => {
+    void neteaseLocal.warm();
+    const state = await neteaseRefresh.account(force === true);
+    const nextId = state.profile?.id || null;
+    if (neteaseAccountId !== undefined && neteaseAccountId !== nextId) publishNeteaseAccount(state);
+    else neteaseAccountId = nextId;
+    return state;
+  });
   handle('netease:login-start', () => netease.startLogin());
-  handle('netease:login-check', () => netease.checkLogin());
+  handle('netease:login-check', async () => {
+    const state = await netease.checkLogin();
+    if (state.status === 'authorized') {
+      await neteaseRefresh.acceptAccount({ profile: state.profile });
+      publishNeteaseAccount({ profile: state.profile });
+    }
+    return state;
+  });
   handle('netease:login-cancel', () => netease.cancelLogin());
-  handle('netease:logout', () => netease.logout());
-  handle('netease:playlists', page => netease.playlists(page));
+  handle('netease:logout', async () => {
+    await neteaseRefresh.invalidateAccount();
+    const state = await netease.logout();
+    publishNeteaseAccount(state);
+    return state;
+  });
+  handle('netease:logout-confirm', async () => {
+    const answer = await dialog.showMessageBox(mainWindow, { type: 'question', title: '退出网易云音乐账号',
+      message: '确定退出本应用中的网易云音乐账号？', buttons: ['取消', '退出登录'], defaultId: 0, cancelId: 0, noLink: true });
+    if (answer.response !== 1) return null;
+    await neteaseRefresh.invalidateAccount();
+    const state = await netease.logout();
+    publishNeteaseAccount(state);
+    return state;
+  });
+  handle('netease:playlists', (page, force) => neteaseRefresh.playlists(page, force === true));
+  handle('netease:order:load', accountId => neteaseOrderStore.load(accountId));
+  handle('netease:order:save', (accountId, order) => neteaseOrderStore.save(accountId, order));
+  handle('netease:visibility:load', accountId => neteaseVisibilityStore.load(accountId));
+  handle('netease:visibility:save', (accountId, selected) => neteaseVisibilityStore.save(accountId, selected));
   handle('netease:search', (query, page) => netease.search(query, page));
-  handle('netease:playlist', (input, page, all) => netease.playlist(input, page, all === true));
+  handle('netease:playlist', (input, page, all, force) => neteaseRefresh.playlist(input, page, all === true, force === true));
+  handle('netease:playlist-tracks', input => neteaseRefresh.changeTracks(input));
+  handle('netease:playlist-manage', input => neteaseRefresh.managePlaylist(input));
+  handle('netease:playlist-move-tracks', input => neteaseRefresh.moveTracks(input));
+  handle('netease:playlist-reorder-tracks', input => neteaseRefresh.reorderTracks(input));
+  handle('netease:lyrics', (url, refresh) => netease.lyrics(url, refresh));
+  handle('lyrics:copy', text => {
+    if (typeof text !== 'string' || !text.trim() || text.length > 600000 || text.includes('\0')) throw new Error('歌词内容无效或过长');
+    clipboard.writeText(text);
+  });
+  handle('netease:comments', input => netease.comments(input));
+  handle('netease:local:status', () => neteaseLocal.warm());
+  handle('netease:local:enabled', enabled => neteaseLocal.setEnabled(enabled));
+  handle('netease:local:scan', () => neteaseLocal.scan());
+  handle('netease:local:add-directory', async () => {
+    const result = await dialog.showOpenDialog(mainWindow, { title: '选择网易云本地音乐文件夹', properties: ['openDirectory'] });
+    return result.canceled ? neteaseLocal.status() : neteaseLocal.addDirectory(result.filePaths[0]);
+  });
+  handle('netease:local:remove-directory', directory => neteaseLocal.removeDirectory(directory));
+  handle('netease:local:open-directory', async directory => {
+    const status = await neteaseLocal.status();
+    if (typeof directory !== 'string' || !status.directories.includes(directory)) throw new Error('音乐文件夹不在索引中');
+    const error = await shell.openPath(directory);
+    if (error) throw new Error('无法打开音乐文件夹');
+  });
   handle('source:open-netease', async (input, requestId) => {
     const track = libraryTools.normalizeTrack(input);
     if (appMode !== 'listen' || track?.kind !== 'netease') throw new Error('请选择有效的网易云歌曲');
@@ -743,7 +886,25 @@ async function createWindow() {
         frame.executeJavaScript(controlMedia('pause')).catch(() => {})));
     }
     if (openingSequence !== sourceOpenSequence) return false;
-    const stream = await netease.stream(track.url);
+    void ncmAudio.clear();
+    let local = await neteaseLocal.find(track).catch(() => null);
+    if (openingSequence !== sourceOpenSequence || appMode !== 'listen') return false;
+    // Online resolution is deliberately deferred until all local candidates fail.
+    const localStream = async () => {
+      while (local) {
+        try {
+          return path.extname(local).toLowerCase() === '.ncm'
+            ? await ncmAudio.open(local, () => openingSequence === sourceOpenSequence && appMode === 'listen')
+            : pathToFileURL(local).href;
+        } catch {
+          neteaseLocal.reject(local);
+          local = await neteaseLocal.find(track).catch(() => null);
+          if (openingSequence !== sourceOpenSequence || appMode !== 'listen') return null;
+        }
+      }
+      return netease.stream(track.url);
+    };
+    let stream = await localStream();
     if (openingSequence !== sourceOpenSequence || appMode !== 'listen') return false;
     const id = createHash('sha256').update(`${track.url}:${openingSequence}`).digest('hex');
     remoteSource = { ...track, id };
@@ -763,21 +924,41 @@ async function createWindow() {
     send('source:reset');
     if (!await loadSourcePage(sourceView.webContents, player.href, () => sourceOpenSequence === openingSequence)) return false;
     if (openingSequence !== sourceOpenSequence) return false;
-    const valid = await sourceView.webContents.executeJavaScript(`new Promise(resolve => {
+    const loadAudio = async (url, timeout) => sourceView.webContents.executeJavaScript(`new Promise(resolve => {
       const audio = document.querySelector('audio');
       document.title = ${JSON.stringify(track.title)};
-      const timer = setTimeout(() => resolve(false), 12000);
-      const ready = () => {
-        if (Number.isFinite(audio.duration) && audio.duration > 0) { clearTimeout(timer); resolve(true); }
+      let finished = false;
+      const finish = valid => {
+        if (finished) return;
+        finished = true; clearTimeout(timer);
+        audio.removeEventListener('canplay', ready); audio.removeEventListener('durationchange', ready);
+        audio.removeEventListener('error', failed); resolve(valid);
       };
-      audio.addEventListener('loadedmetadata', ready);
+      const timer = setTimeout(() => finish(false), ${timeout});
+      const ready = () => {
+        if (audio.readyState >= 3 && Number.isFinite(audio.duration) && audio.duration > 0) finish(true);
+      };
+      const failed = () => finish(false);
+      audio.addEventListener('canplay', ready);
       audio.addEventListener('durationchange', ready);
-      audio.addEventListener('error', () => { clearTimeout(timer); resolve(false); }, { once: true });
-      audio.src = ${JSON.stringify(stream)};
+      audio.addEventListener('error', failed);
+      if (${JSON.stringify(url)}.startsWith('kilikili-ncm:')) audio.crossOrigin = 'anonymous';
+      else audio.removeAttribute('crossorigin');
+      audio.src = ${JSON.stringify(url)};
       audio.load();
     })`);
+    let valid = await loadAudio(stream, local ? 4000 : 12000);
+    while (!valid && local && openingSequence === sourceOpenSequence && appMode === 'listen') {
+      neteaseLocal.reject(local);
+      local = await neteaseLocal.find(track).catch(() => null);
+      if (openingSequence !== sourceOpenSequence || appMode !== 'listen') return false;
+      stream = await localStream();
+      if (openingSequence !== sourceOpenSequence || appMode !== 'listen') return false;
+      valid = await loadAudio(stream, local ? 4000 : 12000);
+    }
     if (openingSequence !== sourceOpenSequence) return false;
     if (!valid) throw new Error('网易云音频加载失败，请重试或选择下一首');
+    remoteSource.localFile = Boolean(local);
     sourceResolvedUrl = track.url;
     sourceResolvedRevision = sourceRevision;
     playbackPolicy();
@@ -853,6 +1034,7 @@ async function createWindow() {
   });
   handle('source:presentation', async (mode, revealPlayback = false) => {
     if (!['page', 'stage', 'screen'].includes(mode)) throw new Error('无效的显示模式');
+    if (mode !== 'page' || revealPlayback) lyricsPresentation.change('page');
     if (remoteSource && (mode !== 'page' || revealPlayback)) throw new Error('网易云歌曲没有 B站视频画面');
     if ((cachedSource || videoHandoff) && (revealPlayback || mode !== 'page')) {
       if (!await ensureOnlineVideo()) return sourceLayout.mode;
@@ -874,6 +1056,15 @@ async function createWindow() {
     } catch {
       throw new Error('无法切换视频模式，请在 B站播放器中点击全屏后重试');
     }
+  });
+  handle('lyrics:presentation', mode => {
+    if (!['page', 'stage', 'screen'].includes(mode)) throw new Error('无效的歌词显示模式');
+    if (mode !== 'page') {
+      presentationRequest++;
+      restoringStage = false;
+      sourceLayout.exit();
+    }
+    return lyricsPresentation.change(mode);
   });
   handle('source:back', () => {
     if (appMode === 'listen') {
@@ -908,6 +1099,26 @@ async function createWindow() {
   });
   handle('ui-settings:font-scale:load', () => uiSettingsStore.loadFontScale());
   handle('ui-settings:font-scale:save', value => uiSettingsStore.saveFontScale(value));
+  handle('ui-settings:font-family:load', () => uiSettingsStore.loadFontFamily());
+  handle('ui-settings:font-family:save', async value => {
+    const saved = await uiSettingsStore.saveFontFamily(value);
+    taskbarPopup?.setFontFamily(saved);
+    return saved;
+  });
+  handle('ui-settings:playlist-display:load', () => uiSettingsStore.loadPlaylistDisplay());
+  handle('ui-settings:playlist-display:save', value => uiSettingsStore.savePlaylistDisplay(value));
+  handle('ui-settings:track-indicators:load', () => uiSettingsStore.loadTrackIndicators());
+  handle('ui-settings:track-locate-selection:load', () => uiSettingsStore.loadTrackLocateSelection());
+  handle('ui-settings:track-locate-selection:save', value => uiSettingsStore.saveTrackLocateSelection(value));
+  handle('ui-settings:reorder-animation:load', () => uiSettingsStore.loadReorderAnimation());
+  handle('ui-settings:reorder-animation:save', value => uiSettingsStore.saveReorderAnimation(value));
+  handle('ui-settings:netease-refresh:load', () => uiSettingsStore.loadNeteaseRefreshMinutes());
+  handle('ui-settings:netease-refresh:save', async value => {
+    const saved = await uiSettingsStore.saveNeteaseRefreshMinutes(value);
+    neteaseRefresh.setMinutes(saved);
+    return saved;
+  });
+  handle('ui-settings:track-indicators:save', value => uiSettingsStore.saveTrackIndicators(value));
   handle('ui-settings:page-scale:load', () => currentPageScale);
   handle('ui-settings:page-scale:save', value => {
     currentPageScale = normalizePageScale(value);
@@ -924,6 +1135,15 @@ async function createWindow() {
     await webTheme.setPreference(value);
     return value;
   });
+  handle('ui-settings:popup-timing:load', () => uiSettingsStore.loadPopupTiming());
+  handle('ui-settings:popup-timing:save', async value => {
+    const saved = await uiSettingsStore.savePopupTiming(value);
+    taskbarPopup.setTiming(saved);
+    return saved;
+  });
+  handle('global-shortcuts:load', () => shortcuts.snapshot());
+  handle('global-shortcuts:save', value => shortcuts.save(value));
+  handle('global-shortcuts:recording', value => shortcuts.setRecording(value));
   handle('library:save', async (library) => {
     const saved = await libraryStore.save(library);
     for (const track of saved.playlists.flatMap(item => item.tracks)) {
@@ -956,6 +1176,15 @@ async function createWindow() {
   handle('capture:disarm', () => { armedUntil = 0; });
   handle('microphone:arm', () => { microphoneArmedUntil = Date.now() + 60000; });
   handle('microphone:disarm', () => { microphoneArmedUntil = 0; });
+  handle('recognition:begin', mode => {
+    if (recordingDirty) throw new Error('请先结束当前录音');
+    return songRecognition.begin(mode);
+  });
+  handle('recognition:cancel', id => songRecognition.cancel(id));
+  handle('recognition:match', (id, samples) => songRecognition.recognize(id, samples));
+  mainWindow.webContents.on('did-start-loading', () => songRecognition.dispose());
+  mainWindow.webContents.on('render-process-gone', () => songRecognition.dispose());
+  mainWindow.on('closed', () => songRecognition.dispose());
   ipcMain.on('recording:guard', (event, dirty) => {
     if (trusted(event)) recordingDirty = dirty === true;
   });
@@ -976,6 +1205,15 @@ async function createWindow() {
   });
   handle('audio-download:start', input => audioDownloader.download(input));
   handle('audio-download:list', () => audioDownloader.list());
+  handle('audio-download:directory', () => audioDownloader.directory);
+  handle('audio-download:choose-directory', async () => {
+    const choice = await dialog.showOpenDialog(mainWindow, {
+      title: '选择歌曲下载文件夹', defaultPath: audioDownloader.directory,
+      properties: ['openDirectory', 'createDirectory'],
+    });
+    if (choice.canceled || !choice.filePaths[0]) return null;
+    return audioDownloader.setDirectory(choice.filePaths[0]);
+  });
   handle('audio-download:open-folder', async () => {
     await fs.mkdir(audioDownloader.directory, { recursive: true });
     const error = await shell.openPath(audioDownloader.directory);
@@ -1003,17 +1241,22 @@ async function createWindow() {
       buttons: ['返回保存', '放弃并关闭'], defaultId: 0, cancelId: 0, noLink: true,
     }) !== 1) return;
     closing = true;
+    shortcuts.dispose();
     clearTimeout(windowSaveTimer);
     saveWindow();
     clearInterval(timer);
     clearTimeout(cookieFlushTimer);
+    bilibiliAccount.dispose();
     ses.cookies.removeListener('changed', persistCookies);
     void (async () => {
       try {
         const results = await Promise.allSettled([
           audioDownloader.dispose(),
           audioCache.dispose(),
-          recentStore.flush(), audioSettingsStore.flush(), appearanceStore.flush(), uiSettingsStore.flush(), libraryStore.flush(), workspaceStore.flush(), windowStore.flush(), netease.flush(), ses.cookies.flushStore(),
+          neteaseLocal.dispose(),
+          ncmAudio.dispose(),
+          neteaseRefresh.dispose(),
+          recentStore.flush(), audioSettingsStore.flush(), appearanceStore.flush(), uiSettingsStore.flush(), libraryStore.flush(), workspaceStore.flush(), windowStore.flush(), netease.flush(), neteaseOrderStore.flush(), neteaseVisibilityStore.flush(), ses.cookies.flushStore(),
         ]);
         if (results.some(result => result.status === 'rejected')) console.error('Some application data could not be flushed.');
         ses.flushStorageData();
@@ -1027,9 +1270,11 @@ async function createWindow() {
     })();
   });
   await mainWindow.loadURL(appUrl);
+  neteaseRefresh.start();
 }
 
 if (instanceLock) app.whenReady().then(async () => {
+  session.defaultSession.protocol.handle(ncmScheme, request => ncmAudio.handle(request));
   tools = await import('../shared/bilibili.mjs');
   libraryTools = await import('../shared/library.mjs');
   const { normalizeWorkspace } = await import('../shared/listening.mjs');
@@ -1037,3 +1282,4 @@ if (instanceLock) app.whenReady().then(async () => {
   await createWindow();
 }).catch((error) => { console.error(error); app.quit(); });
 app.on('window-all-closed', () => app.quit());
+app.on('will-quit', () => shortcuts?.dispose());

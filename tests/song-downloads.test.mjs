@@ -24,7 +24,7 @@ async function fixture(options = {}) {
       else await writeFile(destination, bytes);
     },
   };
-  const make = () => createSongDownloads({ directory, canonicalVideoUrl, transfer,
+  const make = () => createSongDownloads({ directory, canonicalVideoUrl, transfer, saveDirectory: options.saveDirectory,
     onProgress: event => events.push(event), onChange: () => events.push('changed') });
   const service = make();
   return { directory, service, make, requests, events, download: (id, input = url(1), title = 'song') => service.download({ id, url: input, title }),
@@ -132,4 +132,74 @@ test('untrusted index paths are ignored and a damaged index cannot be overwritte
       assert.equal(await readFile(index, 'utf8'), 'broken');
     } finally { await broken.dispose(); }
   } finally { await f.close(); }
+});
+
+test('switching folders preserves original files and restores the destination index without redownloading', async () => {
+  const saved = [];
+  const f = await fixture({ saveDirectory: async folder => { saved.push(folder); } });
+  try {
+    const first = await f.download('original');
+    const next = path.join(f.directory, 'chosen');
+    await f.service.setDirectory(next);
+    assert.equal(f.service.directory, next);
+    assert.deepEqual(await f.service.list(), []);
+    const second = await f.download('second', url(2));
+    assert.equal(path.dirname(second.filePath), next);
+    assert.equal((await readFile(first.filePath)).equals(bytes), true);
+    await f.service.setDirectory(f.directory);
+    assert.deepEqual(await f.service.list(), [url(1)]);
+    assert.equal((await f.download('reuse')).filePath, first.filePath);
+    await f.service.setDirectory(next);
+    assert.equal(await f.service.find(url(2)), second.filePath);
+    assert.deepEqual(saved, [next, f.directory, next]);
+    assert.equal(f.requests.length, 2);
+  } finally { await f.close(); }
+});
+
+test('failed directory validation or settings persistence never changes the active folder or old index', async () => {
+  const f = await fixture({ saveDirectory: async () => { throw new Error('save failed'); } });
+  try {
+    const first = await f.download('original');
+    const bad = path.join(f.directory, 'bad');
+    await writeFile(bad, 'not a directory');
+    await assert.rejects(f.service.setDirectory(bad));
+    await assert.rejects(f.service.setDirectory('../relative'), /有效/);
+    const next = path.join(f.directory, 'chosen');
+    await assert.rejects(f.service.setDirectory(next), /save failed/);
+    assert.equal(f.service.directory, f.directory);
+    assert.equal(await f.service.find(url(1)), first.filePath);
+    await writeFile(path.join(next, '.downloads.json'), 'broken');
+    await assert.rejects(f.service.setDirectory(next), /读取失败/);
+    assert.equal(await readFile(path.join(next, '.downloads.json'), 'utf8'), 'broken');
+    assert.equal(f.service.directory, f.directory);
+    assert.equal((await readFile(first.filePath)).equals(bytes), true);
+  } finally { await f.close(); }
+});
+
+test('folder changes and downloads exclude one another for the entire asynchronous operation', async () => {
+  let finishSave;
+  const f = await fixture({ saveDirectory: () => new Promise(resolve => { finishSave = resolve; }) });
+  try {
+    const pending = f.service.setDirectory(path.join(f.directory, 'chosen'));
+    await assert.rejects(f.download('during-switch'), /更改下载文件夹/);
+    await assert.rejects(f.service.setDirectory(f.directory), /更改下载文件夹/);
+    while (!finishSave) await new Promise(resolve => setImmediate(resolve));
+    finishSave();
+    await pending;
+  } finally { await f.close(); }
+
+  let started;
+  const ready = new Promise(resolve => { started = resolve; });
+  const active = await fixture({ resolve: async (_, task) => {
+    started();
+    await new Promise((resolve, reject) => task.controller.signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true }));
+  } });
+  try {
+    const pending = active.download('running');
+    await ready;
+    await assert.rejects(active.service.setDirectory(path.join(active.directory, 'chosen')), /正在下载/);
+    active.service.cancel();
+    await pending;
+    assert.equal(active.service.directory, active.directory);
+  } finally { await active.close(); }
 });

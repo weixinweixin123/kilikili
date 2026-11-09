@@ -94,12 +94,12 @@ try {
     await writeFile(path.join(output, `${name}.png`), Buffer.from(image, 'base64'));
   };
   const list = page.getByRole('region', { name: '歌单内容', exact: true });
-  const search = page.getByRole('textbox', { name: '搜索歌单', exact: true });
-  const checkLocated = async (url = target.url, playlistName = '原始歌单') => {
-    await page.waitForFunction(url => {
+  const search = page.locator('input[aria-label="搜索歌单"]');
+  const checkLocated = async (url = target.url, playlistName = '原始歌单', selectedUrls = []) => {
+    await page.waitForFunction(({ url, selected }) => {
       const row = [...document.querySelectorAll('tr[data-track-url]')].find(row => row.dataset.trackUrl === url);
-      return row && row.getAttribute('aria-selected') === 'true' && document.activeElement === row;
-    }, url).catch(async error => {
+      return row && row.getAttribute('aria-selected') === String(selected) && document.activeElement === row;
+    }, { url, selected: selectedUrls.includes(url) }).catch(async error => {
       console.error('Location diagnostics:', await page.evaluate(url => ({
         active: document.activeElement?.outerHTML.slice(0, 600),
         row: [...document.querySelectorAll('tr[data-track-url]')].find(row => row.dataset.trackUrl === url)?.outerHTML.slice(0, 600),
@@ -120,10 +120,49 @@ try {
         overflow: document.documentElement.scrollWidth > innerWidth };
     }, url);
     assert.equal(bounds.visible, true, `target is fully visible below sticky toolbar: ${JSON.stringify(bounds)}`);
-    assert.equal(bounds.selected, 1);
+    assert.equal(bounds.selected, selectedUrls.length);
+    const selected = await page.locator('tr[data-track-url][aria-selected="true"]').evaluateAll(rows => rows.map(row => row.dataset.trackUrl));
+    assert.deepEqual(selected.sort(), [...selectedUrls].sort());
     assert.equal(bounds.shellScroll, 0);
     assert.equal(bounds.overflow, false);
   };
+  await locate.click();
+  await checkLocated();
+  assert.equal(await page.locator('tr.located-track').count(), 1, 'location has its own temporary highlight without selecting');
+  assert.equal(await page.getByRole('region', { name: '批量操作', exact: true }).count(), 0);
+  await page.waitForFunction(() => !document.querySelector('tr.located-track'));
+  const selectedUrls = [tracks[78].url, tracks[80].url];
+  await page.locator(`tr[data-track-url="${selectedUrls[0]}"] .track-title-name`).click();
+  await page.locator(`tr[data-track-url="${selectedUrls[1]}"] .track-title-name`).click({ modifiers: ['Control'] });
+  await locate.click();
+  await checkLocated(target.url, '原始歌单', selectedUrls);
+  await page.keyboard.press('Shift+ArrowUp');
+  assert.equal(await page.locator('.track-selection-bar').textContent().then(text => text.includes('已选 3 首')), true,
+    'locating does not replace the existing range-selection anchor');
+  await button('取消选择').click();
+  const setSelectionOption = async enabled => {
+    await button('设置').click();
+    const settingSearch = page.getByRole('searchbox', { name: '搜索设置', exact: true });
+    await settingSearch.fill('定位 选中');
+    const toggle = page.getByRole('switch', { name: '定位歌曲时选中', exact: true });
+    assert.equal(await page.locator('.settings-row:visible').count(), 1);
+    if (await toggle.getAttribute('aria-checked') !== String(enabled)) await toggle.click();
+    await page.waitForFunction(async enabled => await window.shengban.loadTrackLocateSelection() === enabled, enabled);
+    await button('返回主页面').click();
+  };
+  await setSelectionOption(true);
+  await page.reload();
+  await page.waitForSelector('.mode-switch button:enabled');
+  assert.equal(await page.evaluate(() => window.shengban.loadTrackLocateSelection()), true);
+  await locate.click();
+  await checkLocated(target.url, '原始歌单', [target.url]);
+  await button('取消选择').click();
+  await locate.click();
+  await checkLocated(target.url, '原始歌单', [target.url]);
+  await setSelectionOption(false);
+  await page.reload();
+  await page.waitForSelector('.mode-switch button:enabled');
+  assert.equal(await page.evaluate(() => window.shengban.loadTrackLocateSelection()), false);
   await locate.click();
   await checkLocated();
   assert.equal(await app.evaluate(() => globalThis.trackLocationQA.opens), 0, 'dormant queue location never starts playback');
@@ -194,6 +233,7 @@ try {
   await locate.click();
   await checkLocated(target.url, '我喜欢的');
   // Remove the final live membership, but keep the retained playback queue.
+  await page.locator(`tr[data-track-url="${target.url}"] .track-title-name`).click();
   await button('将所选歌曲移入回收站').click();
   await page.waitForFunction(() => !document.querySelector('.track-table tbody tr'));
   await locate.click();
@@ -228,8 +268,21 @@ try {
     '100-row scroll/highlight below sticky toolbar', 'filter reset', 'repeat click and Enter/Space',
     'dormant queue does not start', 'real local playback source/time uninterrupted',
     'settings/queue/comments/video return', 'minimum 600x480 at 150% page and 130% font',
-    'deleted origin fallback', 'missing song message', 'AV/BV alias location'], output }, null, 2));
+    'deleted origin fallback', 'missing song message', 'AV/BV alias location',
+    'default locate does not select or open batch toolbar', 'existing multi-selection and Shift anchor preserved',
+    'independent transient highlight', 'searchable location toggle survives reload in both states'], output }, null, 2));
 } catch (error) {
+  if (page) console.error('Layout diagnostics:', await page.evaluate(() => ({
+    size: [innerWidth, innerHeight], scale: getComputedStyle(document.documentElement).getPropertyValue('--page-scale'),
+    font: getComputedStyle(document.documentElement).getPropertyValue('--font-scale'),
+    app: document.querySelector('.app')?.getBoundingClientRect().toJSON(),
+    heading: document.querySelector('.playlist-list-heading')?.getBoundingClientRect().toJSON(),
+    filter: document.querySelector('.playlist-filter')?.getBoundingClientRect().toJSON(),
+  })).catch(() => null));
+  if (app) console.error('Native diagnostics:', await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()
+    .filter(win => !win.webContents.getURL().endsWith('#taskbar-popup')).map(win => ({
+      size: win.getContentSize(), zoom: win.webContents.getZoomFactor(),
+    }))).catch(() => null));
   if (page) await page.screenshot({ path: path.join(output, 'failure.png') }).catch(() => {});
   throw error;
 } finally {

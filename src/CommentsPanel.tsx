@@ -1,11 +1,15 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import { ChevronDown, ChevronLeft, ChevronRight, LoaderCircle, MessageCircle, RefreshCcw, ThumbsUp, UserRound, X } from 'lucide-react';
-import type { VideoComment, VideoCommentsPage } from './types';
+import type { VideoComment, VideoCommentsPage, VideoCommentsRequest } from './types';
+import { neteaseSongId } from '../shared/netease.mjs';
 
 const errorText = (error: unknown) => error instanceof Error
   ? error.message.replace(/^Error invoking remote method '[^']+': Error: /, '') : '评论加载失败，请重试';
 const compact = (value: number) => value >= 10000 ? `${(value / 10000).toFixed(1)}万` : String(value);
 const date = (value: number) => value ? new Date(value * 1000).toLocaleDateString('zh-CN') : '';
+function readComments(input: VideoCommentsRequest) {
+  return neteaseSongId(input.url) ? window.shengban!.neteaseComments(input) : window.shengban!.videoComments(input);
+}
 function Message({ comment }: { comment: VideoComment }) {
   const emotes = new Map(comment.emotes.map(item => [item.text, item.url]));
   const parts = comment.message.split(/(\[[^\]\n]{1,48}\])/g);
@@ -31,12 +35,17 @@ function Replies({ url, comment }: { url: string; comment: VideoComment }) {
   const [revision, setRevision] = useState(0);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const cursors = useRef(new Map<number, number>());
   useEffect(() => {
     if (!open || !window.shengban) return;
     let active = true;
     setLoading(true); setError(''); setResult(null);
-    void window.shengban.videoComments({ url, root: comment.id, page, sort: 'hot', refresh: revision > 0 })
-      .then(value => { if (active) setResult(value); })
+    void readComments({ url, root: comment.id, page, sort: 'hot', cursor: cursors.current.get(page) || 0, refresh: revision > 0 })
+      .then(value => {
+        if (!active) return;
+        if (value.nextCursor !== undefined) cursors.current.set(page + 1, value.nextCursor);
+        setResult(value);
+      })
       .catch(error => { if (active) setError(errorText(error)); })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
@@ -59,7 +68,8 @@ function Replies({ url, comment }: { url: string; comment: VideoComment }) {
   </div>;
 }
 
-export function CommentsPanel({ url, title, onClose }: { url: string; title: string; onClose(): void }) {
+export const CommentsPanel = memo(function CommentsPanel({ url, title, onClose }: { url: string; title: string; onClose(): void }) {
+  const provider = neteaseSongId(url) ? '网易云' : 'B站';
   const panel = useRef<HTMLElement>(null);
   const list = useRef<HTMLDivElement>(null);
   const cursors = useRef(new Map<string, number>());
@@ -84,8 +94,8 @@ export function CommentsPanel({ url, title, onClose }: { url: string; title: str
     let active = true;
     setLoading(true); setError(''); setResult(null);
     list.current?.scrollTo(0, 0);
-    if (!window.shengban) { setLoading(false); setError('请在桌面版中查看B站评论'); return; }
-    void window.shengban.videoComments({ url, sort, page, cursor: cursors.current.get(`${sort}:${page}`) || 0, refresh: revision > 0 })
+    if (!window.shengban) { setLoading(false); setError(`请在桌面版中查看${provider}评论`); return; }
+    void readComments({ url, sort, page, cursor: cursors.current.get(`${sort}:${page}`) || 0, refresh: revision > 0 })
       .then(value => {
         if (!active) return;
         if (value.nextCursor !== undefined) cursors.current.set(`${sort}:${page + 1}`, value.nextCursor);
@@ -95,8 +105,8 @@ export function CommentsPanel({ url, title, onClose }: { url: string; title: str
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
   }, [url, sort, page, revision]);
-  return <aside className="comments-panel" id="song-comments" aria-label="B站评论" ref={panel}>
-    <header className="queue-heading"><div><h2>评论 {result && <span>{compact(result.total)}</span>}</h2></div>
+  return <aside className="comments-panel" id="song-comments" aria-label={`${provider}评论`} ref={panel}>
+    <header className="queue-heading"><div><h2>{provider === '网易云' ? '网易云评论' : '评论'} {result && <span>{compact(result.total)}</span>}</h2></div>
       <div className="comments-header-actions">
         <button className="icon-button" aria-label="刷新评论" title="刷新评论" disabled={loading} onClick={refresh}><RefreshCcw size={15} /></button>
         <button className="icon-button" aria-label="关闭评论" title="关闭评论" onClick={onClose}><X size={18} /></button>
@@ -118,4 +128,4 @@ export function CommentsPanel({ url, title, onClose }: { url: string; title: str
       <button className="icon-button" aria-label="下一页评论" title="下一页评论" disabled={!result?.hasMore || loading || Boolean(error)} onClick={() => setPage(value => value + 1)}><ChevronRight size={17} /></button>
     </nav>}
   </aside>;
-}
+});

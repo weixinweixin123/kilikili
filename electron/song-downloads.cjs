@@ -3,17 +3,19 @@ const path = require('node:path');
 const { createHash, randomUUID } = require('node:crypto');
 const { audioFilename, MAX_AUDIO_BYTES } = require('./audio-download.cjs');
 
-function createSongDownloads({ directory, canonicalVideoUrl, transfer, onProgress = () => {}, onChange = () => {} }) {
-  const indexPath = path.join(directory, '.downloads.json');
+function createSongDownloads({ directory, canonicalVideoUrl, transfer, onProgress = () => {}, onChange = () => {},
+  saveDirectory = async () => {} }) {
+  let indexPath = path.join(directory, '.downloads.json');
   const hash = url => createHash('sha256').update(url).digest('hex').slice(0, 16);
-  let entries = new Map(), active, disposed = false, tail = Promise.resolve();
-  const ready = (async () => {
-    await fs.mkdir(directory, { recursive: true });
-    const saved = await fs.readFile(indexPath, 'utf8').then(JSON.parse).catch(error => {
+  let entries = new Map(), active, switching = false, disposed = false, tail = Promise.resolve();
+  async function readIndex(folder) {
+    await fs.mkdir(folder, { recursive: true });
+    const saved = await fs.readFile(path.join(folder, '.downloads.json'), 'utf8').then(JSON.parse).catch(error => {
       if (error.code === 'ENOENT') return null;
       throw new Error('下载记录读取失败，原文件已保留，请检查下载文件夹');
     });
     if (saved && (saved.version !== 1 || !Array.isArray(saved.entries))) throw new Error('下载记录格式无效，原文件已保留');
+    const result = new Map();
     for (const item of saved?.entries || []) {
       const url = canonicalVideoUrl(item?.url);
       if (!url || url !== item.url || typeof item.filename !== 'string' ||
@@ -21,10 +23,12 @@ function createSongDownloads({ directory, canonicalVideoUrl, transfer, onProgres
           !item.filename.endsWith(`--${hash(url)}-${item.token}.m4a`) ||
           !/^[a-f0-9-]{36}$/.test(item.token) || !Number.isSafeInteger(item.bytes) ||
           item.bytes < 12 || item.bytes > MAX_AUDIO_BYTES) continue;
-      entries.set(url, { ...item, aliases: [...new Set((Array.isArray(item.aliases) ? item.aliases : [])
+      result.set(url, { ...item, aliases: [...new Set((Array.isArray(item.aliases) ? item.aliases : [])
         .map(canonicalVideoUrl).filter(Boolean))].slice(0, 2) });
     }
-  })();
+    return result;
+  }
+  let ready = readIndex(directory).then(value => { entries = value; });
   void ready.catch(() => {});
   const serial = fn => {
     const result = tail.then(() => ready).then(fn);
@@ -63,7 +67,35 @@ function createSongDownloads({ directory, canonicalVideoUrl, transfer, onProgres
     return null;
   }
   return {
-    directory,
+    get directory() { return directory; },
+    async setDirectory(input) {
+      if (disposed) throw new Error('应用正在关闭');
+      if (active) throw new Error('歌曲正在下载，请完成或取消后再更改位置');
+      if (switching) throw new Error('正在更改下载文件夹，请稍候');
+      if (typeof input !== 'string' || !path.isAbsolute(input)) throw new Error('请选择有效的下载文件夹');
+      switching = true;
+      const change = tail.then(async () => {
+        await ready.catch(() => {});
+        const nextDirectory = path.resolve(input);
+        const nextEntries = await readIndex(nextDirectory);
+        const temporary = path.join(nextDirectory, `.kilikili-write-${randomUUID()}.tmp`);
+        const handle = await fs.open(temporary, 'wx');
+        try { await handle.close(); }
+        finally { await fs.unlink(temporary); }
+        if (disposed) throw new Error('应用正在关闭');
+        await saveDirectory(nextDirectory);
+        // Switch only after validation and persistence; existing files stay in their original folder.
+        directory = nextDirectory;
+        indexPath = path.join(directory, '.downloads.json');
+        entries = nextEntries;
+        ready = Promise.resolve();
+      });
+      tail = change.catch(() => {});
+      try { await change; }
+      finally { switching = false; }
+      onChange();
+      return directory;
+    },
     find(input) { return serial(() => find(canonicalVideoUrl(input))); },
     list() {
       return serial(async () => {
@@ -83,6 +115,7 @@ function createSongDownloads({ directory, canonicalVideoUrl, transfer, onProgres
     },
     async download(input) {
       if (disposed) throw new Error('应用正在关闭');
+      if (switching) throw new Error('正在更改下载文件夹，请稍候');
       if (active) throw new Error('已有歌曲正在下载，请等待完成或取消');
       const url = canonicalVideoUrl(input?.url);
       if (!url || typeof input?.id !== 'string' || !/^[a-zA-Z0-9_-]{1,80}$/.test(input.id)) throw new Error('请选择有效的 B站歌曲');

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowLeft, AudioLines, Clock3, Cloud, Download, Check, HardDrive, Headphones, Heart, House, ListPlus, LoaderCircle, ListMusic, MoreHorizontal, Repeat, Shuffle, Trash2,
+  ArrowLeft, AudioLines, Clock3, Download, Check, HardDrive, Headphones, Heart, House, ListPlus, LoaderCircle, ListMusic, MoreHorizontal, Repeat, Shuffle, Trash2,
   Copy, Maximize, MessageCircle, Mic2, Minus, Music2, PanelTop, Pause, Play, Plus, Settings, Square,
   RectangleHorizontal, RefreshCcw, Repeat1, RotateCcw, Search, Video,
   SkipBack, SkipForward, Sparkles, Volume2, VolumeX, X,
@@ -17,16 +17,20 @@ import { useEventCallback } from './useEventCallback';
 import { useListeningQueue, type PlayMode } from './useListeningQueue';
 import { PlaybackQueue } from './PlaybackQueue';
 import { CommentsPanel } from './CommentsPanel';
+import { LyricsPage } from './LyricsPage';
 import { ActionMenu } from './ActionMenu';
 import { SettingsPage } from './SettingsPage';
 import { SeekBar } from './SeekBar';
 import { NeteasePage } from './NeteasePage';
+import { SearchProviderSelect } from './SearchProviderSelect';
+import { SongRecognition } from './SongRecognition';
 import { applyTheme } from './theme';
+import { fontStack } from '../shared/fonts.mjs';
 import { formatTime, isBilibiliUrl, songQuery } from '../shared/bilibili.mjs';
 import { canonicalVideoUrl, findTrackInPlaylists, isBilibiliTrack, normalizeTrack, trackIdentity, videoCover, TRASH_PLAYLIST_ID } from '../shared/library.mjs';
 import type { Playlist, VideoTrack } from '../shared/library.mjs';
 import { normalizeWorkspace } from '../shared/listening.mjs';
-import type { AudioCacheStats, AudioDownloadProgress, BrowserState, Presentation, RecentTrack, SourceState, Theme, WebTheme, TaskbarAction, TaskbarRequest, WorkspaceState } from './types';
+import type { AudioCacheStats, AudioDownloadProgress, BrowserState, GlobalShortcutAction, PlaylistDisplay, Presentation, RecentTrack, SourceState, Theme, WebTheme, TaskbarAction, TaskbarRequest, TrackIndicators, WorkspaceState } from './types';
 
 type AppMode = 'karaoke' | 'listen';
 type ListenPage = 'playlist' | 'video' | 'netease';
@@ -45,12 +49,29 @@ function IconButton({ icon: Icon, label, active, className = '', ...props }:
     title={label} aria-label={label} {...props}><Icon size={18} strokeWidth={1.7} /></button>;
 }
 
-export function App({ initialNotice = '', initialFontScale = 1, initialPageScale = 1, initialWebTheme = 'app' }: { initialNotice?: string; initialFontScale?: number; initialPageScale?: number; initialWebTheme?: WebTheme }) {
+export function App({ initialNotice = '', initialFontScale = 1, initialFontFamily = '', initialPageScale = 1, initialWebTheme = 'app',
+  initialPlaylistDisplay = { local: 'list', netease: 'tile' }, initialTrackIndicators = { source: true, download: true },
+  initialSelectOnTrackLocate = false, initialReorderAnimation = true }: {
+  initialNotice?: string; initialFontScale?: number; initialFontFamily?: string; initialPageScale?: number; initialWebTheme?: WebTheme; initialPlaylistDisplay?: PlaylistDisplay;
+  initialTrackIndicators?: TrackIndicators;
+  initialSelectOnTrackLocate?: boolean;
+  initialReorderAnimation?: boolean;
+}) {
   const [theme, setTheme] = useState<Theme>(() => document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light');
   const [fontScale, setFontScale] = useState(initialFontScale);
+  const [fontFamily, setFontFamily] = useState(initialFontFamily);
+  const [fontFamilySaving, setFontFamilySaving] = useState(false);
   const [pageScale, setPageScale] = useState(initialPageScale);
   const [webTheme, setWebTheme] = useState(initialWebTheme);
   const [webThemeSaving, setWebThemeSaving] = useState(false);
+  const [playlistDisplay, setPlaylistDisplay] = useState(initialPlaylistDisplay);
+  const [playlistDisplaySaving, setPlaylistDisplaySaving] = useState(false);
+  const [trackIndicators, setTrackIndicators] = useState(initialTrackIndicators);
+  const [trackIndicatorsSaving, setTrackIndicatorsSaving] = useState(false);
+  const [selectOnTrackLocate, setSelectOnTrackLocate] = useState(initialSelectOnTrackLocate);
+  const [trackLocateSelectionSaving, setTrackLocateSelectionSaving] = useState(false);
+  const [reorderAnimation, setReorderAnimation] = useState(initialReorderAnimation);
+  const [reorderAnimationSaving, setReorderAnimationSaving] = useState(false);
   const [themeSaving, setThemeSaving] = useState(false);
   const engine = useMemo(() => new KaraokeAudio(), []);
   const recorder = useMemo(() => new SingingRecorder(), []);
@@ -58,6 +79,9 @@ export function App({ initialNotice = '', initialFontScale = 1, initialPageScale
   const [recordingOverlay, setRecordingOverlay] = useState(false);
   const [query, setQuery] = useState('');
   const [searchProvider, setSearchProvider] = useState<'bilibili' | 'netease'>('bilibili');
+  const [searchMenuOpen, setSearchMenuOpen] = useState(false);
+  const [recognitionOpen, setRecognitionOpen] = useState(false);
+  const closeRecognition = useCallback(() => setRecognitionOpen(false), []);
   const [neteaseSearch, setNeteaseSearch] = useState<{ query: string; revision: number } | null>(null);
   const [source, setSource] = useState<SourceState>({ available: false });
   const [sourceOpen, setSourceOpen] = useState(false);
@@ -86,10 +110,17 @@ export function App({ initialNotice = '', initialFontScale = 1, initialPageScale
   const [listeningMounted, setListeningMounted] = useState(false);
   useEffect(() => { if (appMode === 'listen') setListeningMounted(true); }, [appMode]);
   const [listenPage, setListenPage] = useState<ListenPage>('playlist');
+  const [neteaseMounted, setNeteaseMounted] = useState(false);
+  const [neteasePlaylist, setNeteasePlaylist] = useState<Playlist | null>(null);
+  const [neteaseSidebar, setNeteaseSidebar] = useState<HTMLDivElement | null>(null);
+  useEffect(() => { if (appMode === 'listen') setNeteaseMounted(true); }, [appMode]);
   const [trackReveal, setTrackReveal] = useState<TrackReveal | null>(null);
   const [libraryDialog, setLibraryDialog] = useState<LibraryDialog | null>(null);
   const [queueOpen, setQueueOpen] = useState(false);
   const [commentsTarget, setCommentsTarget] = useState<VideoTrack | 'current' | null>(null);
+  const [lyricsTarget, setLyricsTarget] = useState<VideoTrack | 'current' | null>(null);
+  const [lyricsPresentation, setLyricsPresentation] = useState<Presentation>('page');
+  const [lyricsDisplayBusy, setLyricsDisplayBusy] = useState(false);
   const [inspiration, setInspiration] = useState(false);
   const inspirationTrigger = useRef<HTMLButtonElement>(null);
   const [audioDownload, setAudioDownload] = useState<(AudioDownloadProgress & { title: string; canceling?: boolean; queue?: { index: number; total: number } }) | null>(null);
@@ -126,8 +157,8 @@ export function App({ initialNotice = '', initialFontScale = 1, initialPageScale
   const [workspaceLoaded, setWorkspaceLoaded] = useState(false);
   const stageRef = useRef<HTMLDivElement>(null);
   const listenStageRef = useRef<HTMLDivElement>(null);
-  const layoutState = useRef({ appMode, listenPage, sourceOpen, recordingOverlay, libraryDialog, footerMenu, settingsOpen, inspiration });
-  layoutState.current = { appMode, listenPage, sourceOpen, recordingOverlay, libraryDialog, footerMenu, settingsOpen, inspiration };
+  const layoutState = useRef({ appMode, listenPage, sourceOpen, recordingOverlay, libraryDialog, footerMenu, settingsOpen, inspiration, recognitionOpen });
+  layoutState.current = { appMode, listenPage, sourceOpen, recordingOverlay, libraryDialog, footerMenu, settingsOpen, inspiration, recognitionOpen };
   const preferVideo = useRef(true);
   const actionId = useRef(0);
   const duration = source.duration || 0;
@@ -139,26 +170,39 @@ export function App({ initialNotice = '', initialFontScale = 1, initialPageScale
   const closeFooterMenu = useCallback(() => setFooterMenu(null), []);
   const closeQueue = useCallback(() => setQueueOpen(false), []);
   const closeComments = useCallback(() => setCommentsTarget(null), []);
+  const closeLyrics = useCallback(() => { setLyricsTarget(null); setLyricsPresentation('page'); }, []);
+  const openLyrics = useCallback((track: VideoTrack | 'current') => {
+    if (track !== 'current' && track.kind !== 'netease') return;
+    setSettingsOpen(false); setInspiration(false); setQueueOpen(false); setFooterMenu(null); setCommentsTarget(null);
+    setLyricsTarget(track);
+    setLyricsPresentation('page');
+    setPresentation('page');
+    void bridge?.presentation('page').catch(fail);
+  }, []);
   const finishTrackReveal = useCallback(() => setTrackReveal(null), []);
   const openSettings = useCallback(async () => {
     setFooterMenu(null);
     setQueueOpen(false);
     setCommentsTarget(null);
+    setLyricsTarget(null);
     setInspiration(false);
     setSettingsOpen(true);
     try { setCacheStats(await bridge?.audioCacheStats() || null); } catch (error) { fail(error); }
   }, []);
   const library = useMusicLibrary(source, inform);
-  const inspirationTracks = useMemo(() => library.selected.tracks.map((track, index) => ({ track, index })), [library.selected.tracks]);
+  const inspirationPlaylist = listenPage === 'netease' ? neteasePlaylist
+    : library.selected.id !== TRASH_PLAYLIST_ID ? library.selected : null;
+  const inspirationTracks = useMemo(() => (inspirationPlaylist?.tracks || []).map((track, index) => ({ track, index })),
+    [inspirationPlaylist?.tracks]);
   const closeInspiration = useCallback(() => {
     setInspiration(false);
     requestAnimationFrame(() => inspirationTrigger.current?.focus({ preventScroll: true }));
   }, []);
   useEffect(() => {
     setInspiration(false);
-  }, [appMode, library.selected.id]);
+  }, [appMode, library.selected.id, listenPage === 'netease' ? neteasePlaylist?.id : null]);
   useEffect(() => {
-    if (listenPage !== 'playlist') setInspiration(false);
+    if (listenPage === 'video') setInspiration(false);
   }, [listenPage]);
   useEffect(() => {
     if (!inspiration) return;
@@ -222,6 +266,22 @@ export function App({ initialNotice = '', initialFontScale = 1, initialPageScale
     else try { localStorage.setItem('kilikili:font-scale', String(normalized)); } catch { /* Browser preview settings are optional. */ }
   }
 
+  async function changeFontFamily(next: string) {
+    if (fontFamilySaving || next === fontFamily) return;
+    setFontFamilySaving(true);
+    setFontFamily(next);
+    document.documentElement.style.setProperty('--app-font-family', fontStack(next));
+    try {
+      if (bridge) await bridge.saveFontFamily(next);
+      else localStorage.setItem('kilikili:font-family', next);
+    } catch (error) {
+      setFontFamily(fontFamily);
+      document.documentElement.style.setProperty('--app-font-family', fontStack(fontFamily));
+      fail(error);
+      throw error;
+    } finally { setFontFamilySaving(false); }
+  }
+
   function changePageScale(next: number) {
     const normalized = Math.round(Math.max(0.75, Math.min(1.5, next)) * 100) / 100;
     setPageScale(normalized);
@@ -242,6 +302,48 @@ export function App({ initialNotice = '', initialFontScale = 1, initialPageScale
       else localStorage.setItem('kilikili:web-theme', next);
     } catch (error) { setWebTheme(webTheme); fail(error); }
     finally { setWebThemeSaving(false); }
+  }
+
+  async function selectPlaylistDisplay(next: PlaylistDisplay) {
+    if (playlistDisplaySaving || next.local === playlistDisplay.local && next.netease === playlistDisplay.netease) return;
+    setPlaylistDisplaySaving(true);
+    setPlaylistDisplay(next);
+    try {
+      if (bridge) await bridge.savePlaylistDisplay(next);
+      else localStorage.setItem('kilikili:playlist-display', JSON.stringify(next));
+    } catch (error) { setPlaylistDisplay(playlistDisplay); fail(error); }
+    finally { setPlaylistDisplaySaving(false); }
+  }
+
+  async function selectTrackIndicators(next: TrackIndicators) {
+    if (trackIndicatorsSaving || next.source === trackIndicators.source && next.download === trackIndicators.download) return;
+    setTrackIndicatorsSaving(true);
+    setTrackIndicators(next);
+    try {
+      if (bridge) await bridge.saveTrackIndicators(next);
+      else localStorage.setItem('kilikili:track-indicators', JSON.stringify(next));
+    } catch (error) { setTrackIndicators(trackIndicators); fail(error); }
+    finally { setTrackIndicatorsSaving(false); }
+  }
+  async function selectTrackLocateSelection(next: boolean) {
+    if (trackLocateSelectionSaving || next === selectOnTrackLocate) return;
+    setTrackLocateSelectionSaving(true);
+    setSelectOnTrackLocate(next);
+    try {
+      if (bridge) await bridge.saveTrackLocateSelection(next);
+      else localStorage.setItem('kilikili:select-on-track-locate', String(next));
+    } catch (error) { setSelectOnTrackLocate(selectOnTrackLocate); fail(error); }
+    finally { setTrackLocateSelectionSaving(false); }
+  }
+  async function selectReorderAnimation(next: boolean) {
+    if (reorderAnimationSaving || next === reorderAnimation) return;
+    setReorderAnimationSaving(true);
+    setReorderAnimation(next);
+    try {
+      if (bridge) await bridge.saveReorderAnimation(next);
+      else localStorage.setItem('kilikili:reorder-animation', String(next));
+    } catch (error) { setReorderAnimation(reorderAnimation); fail(error); }
+    finally { setReorderAnimationSaving(false); }
   }
 
   useEffect(() => {
@@ -322,7 +424,7 @@ export function App({ initialNotice = '', initialFontScale = 1, initialPageScale
       }
       finally { setOpening(false); }
     },
-    showVideo: () => setListenPage('video'),
+    showVideo: () => { setLyricsTarget(null); setListenPage('video'); },
     inform,
   });
   useEffect(() => {
@@ -362,6 +464,7 @@ export function App({ initialNotice = '', initialFontScale = 1, initialPageScale
     const track = normalizeTrack({ url });
     if (appMode !== 'listen' || !track || recordingActive) return;
     setSourceOpen(true);
+    setLyricsTarget(null);
     setListenPage('video');
     listening.play({ id: 'browser', name: 'B站视频', tracks: [track] });
   };
@@ -403,13 +506,30 @@ export function App({ initialNotice = '', initialFontScale = 1, initialPageScale
     setInspiration(false);
     setQueueOpen(false);
     setCommentsTarget(null);
+    setLyricsTarget(null);
     setFooterMenu(null);
     library.select(location.playlist.id);
     setListenPage('playlist');
-    setTrackReveal({ playlistId: location.playlist.id, url: location.track.url });
+    setTrackReveal({ playlistId: location.playlist.id, url: location.track.url, select: selectOnTrackLocate });
   }
-  const currentCommentTrack = appMode === 'listen' ? isBilibiliTrack(listeningTrack) ? listeningTrack : null
+  const currentCommentTrack = appMode === 'listen' ? isBilibiliTrack(listeningTrack) || listeningTrack?.kind === 'netease' ? listeningTrack : null
     : normalizeTrack({ url: sourceVideoUrl, title: displayTitle });
+  const lyricsTrack = appMode === 'listen' ? lyricsTarget === 'current'
+    ? listeningTrack?.kind === 'netease' ? listeningTrack : null : lyricsTarget : null;
+  const lyricsOpen = Boolean(lyricsTrack);
+  const effectiveLyricsPresentation = lyricsOpen ? lyricsPresentation : 'page';
+  useEffect(() => {
+    if (!lyricsOpen) setLyricsPresentation('page');
+    if (!bridge) return;
+    let active = true;
+    setLyricsDisplayBusy(true);
+    void bridge.lyricsPresentation(effectiveLyricsPresentation)
+      .then(mode => { if (active) setLyricsPresentation(mode); })
+      .catch(error => { if (active) { setLyricsPresentation('page'); fail(error); } })
+      .finally(() => { if (active) setLyricsDisplayBusy(false); });
+    return () => { active = false; };
+  }, [lyricsOpen, effectiveLyricsPresentation]);
+  useEffect(() => bridge?.onLyricsPresentation(setLyricsPresentation), []);
   const commentsTrack = commentsTarget === 'current' ? currentCommentTrack : commentsTarget;
   const commentsOpen = Boolean(commentsTrack);
   const openComments = useCallback((track: VideoTrack | 'current') => {
@@ -430,6 +550,9 @@ export function App({ initialNotice = '', initialFontScale = 1, initialPageScale
   const taskbarAction = useRef<(action: TaskbarAction) => void>(() => {});
   const taskbarRequest = useRef<(request: TaskbarRequest) => Promise<boolean>>(async () => false);
   const taskbarSourceKey = source.available ? `${source.requestId || source.url || ''}:${source.navigation || 0}` : '';
+  const taskbarCollectTrack = appMode === 'listen' ? listeningTrack
+    : normalizeTrack({ url: sourceVideoUrl, title: displayTitle, artist: source.artist, cover: sourceCover, duration });
+  const taskbarCanCollect = Boolean(library.ready && source.available && taskbarCollectTrack);
 
   useEffect(() => {
     taskbarAction.current = action => {
@@ -440,6 +563,15 @@ export function App({ initialNotice = '', initialFontScale = 1, initialPageScale
     };
   });
   useEffect(() => bridge?.onTaskbarAction(action => taskbarAction.current(action)), []);
+  const globalShortcutAction = useEventCallback((action: GlobalShortcutAction) => {
+    if (action === 'toggle' || action === 'previous' || action === 'next') {
+      taskbarAction.current(action);
+    } else if (audioSettingsReady) {
+      if (action === 'mute') changeVolume(volume, !muted);
+      else changeVolume(Math.round(Math.max(0, Math.min(1, volume + (action === 'volumeUp' ? .05 : -.05))) * 100) / 100);
+    }
+  });
+  useEffect(() => bridge?.onGlobalShortcutAction(globalShortcutAction), [globalShortcutAction]);
   useEffect(() => {
     taskbarRequest.current = async request => {
       if (request.action === 'volume') {
@@ -453,11 +585,17 @@ export function App({ initialNotice = '', initialFontScale = 1, initialPageScale
         return true;
       }
       if (taskbarLocked || !taskbarSourceKey || request.sourceKey !== taskbarSourceKey) return false;
+      if (request.action === 'collect') {
+        if (!taskbarCanCollect || !taskbarCollectTrack) return false;
+        setLibraryDialog({ type: 'collect', track: taskbarCollectTrack, selectedId: library.selected.id });
+        return true;
+      }
       if (request.action === 'seek') {
         return source.available && typeof request.value === 'number' && Number.isFinite(request.value)
           ? seek(Math.max(0, Math.min(duration, request.value))) : false;
       }
-      if (request.action === 'toggle' && source.available || request.action !== 'toggle' && taskbarCanSkip) {
+      if (request.action === 'toggle' && source.available ||
+          (request.action === 'previous' || request.action === 'next') && taskbarCanSkip) {
         taskbarAction.current(request.action);
         return true;
       }
@@ -468,11 +606,11 @@ export function App({ initialNotice = '', initialFontScale = 1, initialPageScale
   useEffect(() => {
     bridge?.updateTaskbar({
       title: taskbarTitle, cover: taskbarCover, playing, available: source.available,
-      canPrevious: taskbarCanSkip, canNext: taskbarCanSkip, locked: taskbarLocked,
+      canPrevious: taskbarCanSkip, canNext: taskbarCanSkip, canCollect: taskbarCanCollect, locked: taskbarLocked,
       artist: source.artist || listeningTrack?.artist || '', time, duration, volume, muted,
       audioReady: audioSettingsReady, sourceKey: taskbarSourceKey,
     });
-  }, [taskbarTitle, taskbarCover, playing, source.available, taskbarCanSkip, taskbarLocked,
+  }, [taskbarTitle, taskbarCover, playing, source.available, taskbarCanSkip, taskbarCanCollect, taskbarLocked,
     source.artist, listeningTrack?.artist, time, duration, volume, muted, audioSettingsReady, taskbarSourceKey]);
   useEffect(() => () => {
     bridge?.updateTaskbar({ title: '', playing: false, available: false, canPrevious: false, canNext: false, locked: true });
@@ -509,7 +647,10 @@ export function App({ initialNotice = '', initialFontScale = 1, initialPageScale
 
   useEffect(() => { engine.setLeveling(volumeLeveling); }, [engine, volumeLeveling]);
 
-  const captureNeeded = audioSettingsReady && source.available && (processing || volumeLeveling);
+  // A newly muted source may not have a native audio stream yet. Keep existing
+  // capture alive when muted, but defer a new leveling-only connection until audible.
+  const captureNeeded = audioSettingsReady && source.available &&
+    (processing || volumeLeveling && (audioConnected || !muted && volume > 0));
   useEffect(() => {
     if (!bridge || !captureNeeded) { engine.stop(); setBusy(false); return; }
     let active = true;
@@ -559,11 +700,11 @@ export function App({ initialNotice = '', initialFontScale = 1, initialPageScale
   useEffect(() => {
     if (!bridge || !stageRef.current) return;
     const update = () => {
-      const { appMode, listenPage, sourceOpen, recordingOverlay, libraryDialog, footerMenu, settingsOpen, inspiration } = layoutState.current;
+      const { appMode, listenPage, sourceOpen, recordingOverlay, libraryDialog, footerMenu, settingsOpen, inspiration, recognitionOpen } = layoutState.current;
       const stage = appMode === 'listen' ? listenPage === 'video' ? listenStageRef.current : null : stageRef.current;
       const rect = stage?.getBoundingClientRect() || new DOMRect();
       bridge.layout({ x: rect.x, y: rect.y, width: rect.width, height: rect.height },
-        sourceOpen && !settingsOpen && !inspiration && !recordingOverlay && !libraryDialog && !footerMenu && (appMode === 'karaoke' || listenPage === 'video'));
+        sourceOpen && !recognitionOpen && !searchMenuOpen && !settingsOpen && !inspiration && !lyricsOpen && !recordingOverlay && !libraryDialog && !footerMenu && (appMode === 'karaoke' || listenPage === 'video'));
     };
     const observer = new ResizeObserver(update);
     observer.observe(stageRef.current);
@@ -572,19 +713,20 @@ export function App({ initialNotice = '', initialFontScale = 1, initialPageScale
     update();
     const frame = requestAnimationFrame(update);
     return () => { cancelAnimationFrame(frame); observer.disconnect(); window.removeEventListener('resize', update); };
-  }, [sourceOpen, recordingOverlay, libraryDialog, footerMenu, settingsOpen, queueOpen, commentsOpen, source.loaded, opening, appMode, listenPage, browser.active, inspiration, pageScale]);
+  }, [sourceOpen, recognitionOpen, searchMenuOpen, recordingOverlay, libraryDialog, footerMenu, settingsOpen, queueOpen, commentsOpen, source.loaded, opening, appMode, listenPage, browser.active, inspiration, lyricsOpen, pageScale]);
 
   useEffect(() => {
-    if (!bridge || browser.active || source.cached || source.downloaded || !isBilibiliTrack(source.url) || !preferVideo.current || !sourceOpen || !source.available ||
+    if (!bridge || lyricsOpen || browser.active || source.cached || source.downloaded || !isBilibiliTrack(source.url) || !preferVideo.current || !sourceOpen || !source.available ||
         (appMode === 'listen' && listenPage !== 'video')) return;
     let active = true;
     void bridge.presentation('stage').then(mode => { if (active) setPresentation(mode); }).catch(fail);
     return () => { active = false; };
-  }, [sourceOpen, source.available, source.url, source.cached, source.downloaded, appMode, listenPage, browser.active]);
+  }, [sourceOpen, source.available, source.url, source.cached, source.downloaded, appMode, listenPage, browser.active, lyricsOpen]);
 
   async function changePresentation(next: Presentation) {
     if (displayBusy) return;
     setInspiration(false);
+    setLyricsTarget(null);
     preferVideo.current = next !== 'page';
     setDisplayBusy(true);
     try {
@@ -630,6 +772,7 @@ export function App({ initialNotice = '', initialFontScale = 1, initialPageScale
     setFooterMenu(null);
     setQueueOpen(false);
     setCommentsTarget(null);
+    setLyricsTarget(null);
     setPresentation('page');
     setAppMode(next);
   }
@@ -784,10 +927,26 @@ export function App({ initialNotice = '', initialFontScale = 1, initialPageScale
   const onQueueRemove = useEventCallback(listening.remove);
   const onQueueReorder = useEventCallback(listening.reorder);
   const onNeteasePlay = useEventCallback(playPlaylist);
-  const onNeteaseCollect = useEventCallback((track: VideoTrack) => setLibraryDialog({ type: 'collect', track, selectedId: library.selected.id }));
   const onNeteaseImport = useEventCallback(library.importCollection);
+  const onNeteaseOpen = useEventCallback(() => {
+    setLyricsTarget(null); setCommentsTarget(null); setSettingsOpen(false); setInspiration(false); setQueueOpen(false);
+    setListenPage('netease'); setSearchProvider('netease');
+  });
+  const onPlaylistReorder = useEventCallback(library.reorderLists);
+  const onPlaylistAdd = useEventCallback((id: string, tracks: VideoTrack[]) => library.addMany(id, tracks).catch(fail));
+  const onPlaylistTrash = useEventCallback((id: string, urls: string[]) => {
+    try { library.removeTracks(id, urls); } catch (error) { fail(error); }
+  });
+  const onPlaylistSelect = useEventCallback((id: string) => {
+    setLyricsTarget(null); library.select(id); setListenPage('playlist');
+  });
+  const onPlaylistCreate = useEventCallback(() => setLibraryDialog({ type: 'create' }));
+  const onTrashEmpty = useEventCallback(() => setLibraryDialog({ type: 'empty-trash', entries: [...library.library.trash] }));
+  const onTrashRestore = useEventCallback((ids: string[]) => {
+    try { library.restore(ids); } catch (error) { fail(error); }
+  });
   const pitchLabel = pitch === 0 ? '原调' : `${pitch > 0 ? '+' : ''}${pitch}`;
-  return <div className={`app ${appMode === 'listen' ? 'listen-mode' : ''} ${queueOpen && appMode === 'listen' ? 'queue-open' : ''} ${commentsOpen ? 'comments-open' : ''} ${inspiration ? 'inspiration-mode' : ''} ${settingsOpen ? 'settings-open' : ''}`}>
+  return <div className={`app ${appMode === 'listen' ? 'listen-mode' : ''} ${queueOpen && appMode === 'listen' ? 'queue-open' : ''} ${commentsOpen ? 'comments-open' : ''} ${lyricsOpen ? 'lyrics-open' : ''} ${effectiveLyricsPresentation !== 'page' ? 'lyrics-expanded' : ''} ${inspiration ? 'inspiration-mode' : ''} ${settingsOpen ? 'settings-open' : ''}`}>
     <aside className="sidebar" aria-label="操作区">
       <div className="sidebar-scroll">
         <section className="pitch-section" aria-label="升降调">
@@ -831,19 +990,16 @@ export function App({ initialNotice = '', initialFontScale = 1, initialPageScale
     <aside className="listen-sidebar" aria-label="听歌导航">
       <div className="sidebar-scroll listen-sidebar-scroll">
         <div className="listen-view-switch" role="group" aria-label="听歌视图" data-view={listenPage}>
-          <button className={listenPage === 'playlist' ? 'active' : ''} aria-pressed={listenPage === 'playlist'} onClick={() => setListenPage('playlist')}><ListMusic size={15} />歌单</button>
-          <button className={listenPage === 'video' ? 'active' : ''} aria-pressed={listenPage === 'video'} onClick={() => { setListenPage('video'); setSearchProvider('bilibili'); }}><Video size={15} />视频</button>
+          <button className={listenPage === 'playlist' ? 'active' : ''} aria-pressed={listenPage === 'playlist'} onClick={() => { setLyricsTarget(null); setListenPage('playlist'); }}><ListMusic size={15} />歌单</button>
+          <button className={listenPage === 'video' ? 'active' : ''} aria-pressed={listenPage === 'video'} onClick={() => { setLyricsTarget(null); setListenPage('video'); setSearchProvider('bilibili'); }}><Video size={15} />视频</button>
         </div>
-        <button className={`netease-nav ${listenPage === 'netease' ? 'active' : ''}`}
-          aria-current={listenPage === 'netease' ? 'page' : undefined} onClick={() => {
-            setSettingsOpen(false); setInspiration(false); setListenPage('netease'); setSearchProvider('netease');
-            setNeteaseSearch({ query: '', revision: Date.now() });
-          }}><Cloud size={17} />网易云音乐</button>
         <PlaylistSidebar playlists={library.library.playlists} selectedId={library.selected.id} ready={library.ready} trashCount={library.library.trash.length}
-          onReorder={library.reorderLists}
-          onAddTracks={(id, tracks) => library.addMany(id, tracks).catch(fail)}
-          onTrashTracks={(id, urls) => { try { library.removeTracks(id, urls); } catch (error) { fail(error); } }}
-          onSelect={id => { library.select(id); setListenPage('playlist'); }} onCreate={() => setLibraryDialog({ type: 'create' })} />
+          active={listenPage === 'playlist'}
+          displayMode={playlistDisplay.local}
+          reorderAnimation={reorderAnimation}
+          onReorder={onPlaylistReorder} onAddTracks={onPlaylistAdd} onTrashTracks={onPlaylistTrash}
+          onSelect={onPlaylistSelect} onCreate={onPlaylistCreate} />
+        <div ref={setNeteaseSidebar} />
       </div>
     </aside>
 
@@ -859,14 +1015,17 @@ export function App({ initialNotice = '', initialFontScale = 1, initialPageScale
       </div>
       <div className="source-tools">
         <IconButton icon={ArrowLeft} label="B站返回上一页" disabled={!sourceOpen || recordingActive} onClick={() => {
+          setLyricsTarget(null);
           if (appMode === 'listen') setListenPage('video');
           void bridge?.back().catch(fail);
         }} />
         <IconButton icon={RefreshCcw} label="刷新B站页面" disabled={!sourceOpen || recordingActive} onClick={() => {
+          setLyricsTarget(null);
           if (appMode === 'listen') setListenPage('video');
           void bridge?.reload().catch(fail);
         }} />
         <IconButton icon={House} label="B站首页" disabled={!workspaceLoaded || opening || recordingActive} onClick={() => {
+          setLyricsTarget(null);
           if (appMode === 'listen') setListenPage('video');
           setQuery('');
           void openSource('https://www.bilibili.com/', false);
@@ -874,6 +1033,7 @@ export function App({ initialNotice = '', initialFontScale = 1, initialPageScale
       </div>
       <form className="search-bar" onSubmit={event => {
         event.preventDefault();
+        setLyricsTarget(null);
         if (appMode === 'listen' && searchProvider === 'netease') {
           if (!query.trim()) return;
           setSettingsOpen(false); setInspiration(false); setListenPage('netease');
@@ -883,11 +1043,11 @@ export function App({ initialNotice = '', initialFontScale = 1, initialPageScale
         if (appMode === 'listen') setListenPage('video');
         void openSource(query, appMode === 'karaoke');
       }}>
-        {appMode === 'listen' && <select aria-label="搜索来源" value={searchProvider} onChange={event => setSearchProvider(event.target.value as 'bilibili' | 'netease')}>
-          <option value="bilibili">B站</option><option value="netease">网易云</option>
-        </select>}
+        {appMode === 'listen' && <SearchProviderSelect value={searchProvider} onChange={setSearchProvider} onOpenChange={setSearchMenuOpen} />}
         <input id="song-search" aria-label={appMode === 'listen' ? searchProvider === 'netease' ? '搜索网易云音乐' : '搜索B站视频' : '搜索B站伴奏'}
           placeholder={appMode === 'listen' ? searchProvider === 'netease' ? '歌曲 / 歌手' : '搜索视频 / B站链接' : '搜索伴奏 / B站链接'} value={query} onChange={event => setQuery(event.target.value)} maxLength={appMode === 'listen' && searchProvider === 'netease' ? 200 : 500} />
+        <button type="button" className="search-submit" disabled={recordingActive} aria-label="听歌识曲" title="听歌识曲"
+          onClick={() => setRecognitionOpen(true)}><AudioLines size={18} /></button>
         <button type="submit" className="search-submit" disabled={opening || recordingActive} aria-label="搜索" title="搜索">
           {opening ? <LoaderCircle size={18} className="spin" /> : <Search size={18} />}
         </button>
@@ -907,7 +1067,14 @@ export function App({ initialNotice = '', initialFontScale = 1, initialPageScale
 
     {settingsOpen && <SettingsPage theme={theme} onThemeChange={next => void selectTheme(next)}
     fontScale={fontScale} onFontScaleChange={changeFontScale}
+    fontFamily={fontFamily} fontFamilySaving={fontFamilySaving} onFontFamilyChange={changeFontFamily}
     pageScale={pageScale} onPageScaleChange={changePageScale}
+    playlistDisplay={playlistDisplay} playlistDisplaySaving={playlistDisplaySaving} onPlaylistDisplayChange={next => void selectPlaylistDisplay(next)}
+    trackIndicators={trackIndicators} trackIndicatorsSaving={trackIndicatorsSaving} onTrackIndicatorsChange={next => void selectTrackIndicators(next)}
+    selectOnTrackLocate={selectOnTrackLocate} trackLocateSelectionSaving={trackLocateSelectionSaving}
+    onTrackLocateSelectionChange={next => void selectTrackLocateSelection(next)}
+    reorderAnimation={reorderAnimation} reorderAnimationSaving={reorderAnimationSaving}
+    onReorderAnimationChange={next => void selectReorderAnimation(next)}
     volumeLeveling={volumeLeveling} onVolumeLevelingChange={setVolumeLeveling}
     levelingDisabled={!audioSettingsReady || recordingActive || busy}
     pauseOnLeaveVideo={pauseOnLeaveVideo} onPauseOnLeaveVideoChange={setPauseOnLeaveVideo}
@@ -923,37 +1090,56 @@ export function App({ initialNotice = '', initialFontScale = 1, initialPageScale
         </div>
       </div>
     </main>
-    {inspiration && <main className="inspiration-workspace" aria-label="灵感模式" tabIndex={-1}>
-      <InspirationView key={library.selected.id} tracks={inspirationTracks} activeUrl={listeningTrack?.url || ''} playing={playing}
-        disabled={!library.ready} onPlay={index => playPlaylist(library.selected, index)} onExit={closeInspiration} />
+    {inspiration && inspirationPlaylist && <main className="inspiration-workspace" aria-label="灵感模式" tabIndex={-1}>
+      <InspirationView key={inspirationPlaylist.id} tracks={inspirationTracks} activeUrl={listeningTrack?.url || ''} playing={playing}
+        disabled={!library.ready} onPlay={index => playPlaylist(inspirationPlaylist, index)} onExit={closeInspiration} />
     </main>}
 
     <main className="listen-workspace" aria-label="听歌区">
-      {(appMode === 'listen' || listeningMounted) && (listenPage === 'netease' ? <NeteasePage search={neteaseSearch} active={appMode === 'listen'} activeUrl={listeningTrack?.url || ''} ready={library.ready}
-          onPlay={onNeteasePlay} onNext={onTrackNext}
-          onCollect={onNeteaseCollect}
-          onImport={onNeteaseImport} />
-        : listenPage === 'playlist'
+      {(appMode === 'listen' || neteaseMounted) && <NeteasePage search={neteaseSearch} active={appMode === 'listen' && listenPage === 'netease'} activeUrl={listeningTrack?.url || ''} ready={library.ready}
+          enabled={appMode === 'listen'} sidebarTarget={neteaseSidebar}
+          onOpen={onNeteaseOpen}
+          displayMode={playlistDisplay.netease}
+          reorderAnimation={reorderAnimation}
+          playing={playing} indicators={trackIndicators} downloadedUrls={downloadedUrls}
+          onPlay={onNeteasePlay} onPlaylistChange={setNeteasePlaylist} onNext={onTrackNext}
+          onLyrics={openLyrics} onComments={openComments}
+          onDialog={setLibraryDialog}
+          onImport={onNeteaseImport} />}
+      {(appMode === 'listen' || listeningMounted) && (listenPage === 'playlist'
         ? library.selected.id === TRASH_PLAYLIST_ID
           ? <TrashView entries={library.library.trash} playlists={library.library.playlists} ready={library.ready} loadError={library.loadError}
-            onRestore={ids => { try { library.restore(ids); } catch (error) { fail(error); } }} />
+            indicators={trackIndicators} downloadedUrls={downloadedUrls}
+            onEmpty={onTrashEmpty} onRestore={onTrashRestore} />
           : <PlaylistView playlist={library.selected} ready={library.ready} loadError={library.loadError} activeUrl={listeningTrack?.url || ''}
           reveal={trackReveal} onRevealComplete={finishTrackReveal}
+          reorderAnimation={reorderAnimation}
           playing={playing} onPlay={onPlaylistPlay}
           onImport={onPlaylistImport}
           onDownload={onTrackDownload} onDownloadMany={onTracksDownload}
           onComments={openComments}
+          onLyrics={openLyrics}
           downloading={Boolean(audioDownload)} downloadedUrls={downloadedUrls}
+          indicators={trackIndicators}
           onDialog={setLibraryDialog} onRemove={onTracksRemove}
           onMove={onTrackMove}
           onPlayNext={onTrackNext}
           onReorder={onTrackReorder} />
-        : <section className="listen-video-page"><div className="stage" ref={listenStageRef}>
+        : listenPage === 'video' && <section className="listen-video-page"><div className="stage" ref={listenStageRef}>
             <div className="empty-stage">{opening ? <LoaderCircle className="spin" size={32} /> : <AudioLines size={58} strokeWidth={1.2} />}</div>
           </div>
         </section>)}
+      {lyricsTrack && <LyricsPage key={lyricsTrack.url} track={lyricsTrack} time={time}
+        canSeek={source.available && source.url === lyricsTrack.url && !listening.loading}
+        favorite={Boolean(library.library.playlists.find(item => item.id === 'favorites')?.tracks.some(track => track.url === lyricsTrack.url))}
+        actionsDisabled={!library.ready} onFavorite={() => library.toggleFavorite(lyricsTrack)}
+        onCollect={() => setLibraryDialog({ type: 'collect', track: lyricsTrack, selectedId: library.selected.id })}
+        presentation={lyricsPresentation} onPresentationChange={setLyricsPresentation}
+        onSeek={seek} onClose={closeLyrics} onComments={openComments} />}
     </main>
     {queueOpen && appMode === 'listen' && <PlaybackQueue queue={listening.queue} playing={playing} disabled={false}
+      reorderAnimation={reorderAnimation}
+      indicators={trackIndicators} downloadedUrls={downloadedUrls}
       onPlay={onQueuePlay} onNext={onQueueNext}
       onRemove={onQueueRemove} onReorder={onQueueReorder} onClose={closeQueue} />}
     {commentsTrack && <CommentsPanel key={commentsTrack.url} url={commentsTrack.url} title={commentsTrack.title} onClose={closeComments} />}
@@ -961,8 +1147,11 @@ export function App({ initialNotice = '', initialFontScale = 1, initialPageScale
     <footer className="transport">
       <div className="now-playing">
         {appMode === 'listen' ? <button className={`track-art ${playing ? 'is-playing' : ''}`}
-          aria-label={listenPage === 'video' ? '返回歌单' : '返回正在播放的视频'} title={listenPage === 'video' ? '返回歌单' : '返回正在播放的视频'}
-          disabled={listening.loading || displayBusy || !isBilibiliTrack(listeningTrack) || (listenPage !== 'video' && !source.available)} onClick={() => {
+          aria-label={listeningTrack?.kind === 'netease' ? lyricsOpen ? '返回歌曲列表' : '查看当前歌曲歌词' : listenPage === 'video' ? '返回歌单' : '返回正在播放的视频'}
+          title={listeningTrack?.kind === 'netease' ? lyricsOpen ? '返回歌曲列表' : '查看当前歌曲歌词' : listenPage === 'video' ? '返回歌单' : '返回正在播放的视频'}
+          disabled={listening.loading || displayBusy || (!isBilibiliTrack(listeningTrack) && listeningTrack?.kind !== 'netease') || (listenPage !== 'video' && !source.available)} onClick={() => {
+            if (listeningTrack?.kind === 'netease') { if (lyricsOpen) closeLyrics(); else openLyrics('current'); return; }
+            setLyricsTarget(null);
             setInspiration(false);
             if (listenPage === 'video') { setQueueOpen(false); setListenPage('playlist'); }
             else void revealPlayback();
@@ -975,9 +1164,10 @@ export function App({ initialNotice = '', initialFontScale = 1, initialPageScale
           ? <button type="button" className="now-playing-title" aria-label="定位正在播放的歌曲" title={`定位正在播放的歌曲：${listeningTitle}`}
             disabled={!listeningTrack || !library.ready} onClick={() => void locatePlayingTrack()}>{listeningTitle}</button>
           : <strong title={title}>{displayTitle}</strong>}
-          {appMode === 'listen' && (listeningTrack?.artist || source.cached || source.downloaded) && <small title={listeningTrack?.artist}>
+          {appMode === 'listen' && (listeningTrack?.artist || source.cached || source.downloaded || source.localFile) && <small title={listeningTrack?.artist}>
             {listeningTrack?.artist}{source.downloaded
-              ? <span className="cache-indicator" role="img" aria-label="已下载歌曲播放" title="已下载歌曲播放"><Check size={12} /></span>
+              ? trackIndicators.download && <span className="cache-indicator" role="img" aria-label="已下载歌曲播放" title="已下载歌曲播放"><Check size={12} /></span>
+              : source.localFile ? <span className="cache-indicator" role="img" aria-label="网易云本地文件播放" title="网易云本地文件播放"><HardDrive size={12} /></span>
               : source.cached && <span className="cache-indicator" role="img" aria-label="本地缓存播放" title="本地缓存播放"><HardDrive size={12} /></span>}
           </small>}</div>
         {appMode === 'listen' && <>
@@ -1015,21 +1205,32 @@ export function App({ initialNotice = '', initialFontScale = 1, initialPageScale
         <input aria-label="音量" type="range" min="0" max="1" step="0.01" value={muted ? 0 : volume} disabled={!audioSettingsReady} onChange={(e) => changeVolume(Number(e.target.value))} />
       </div>
       <div className={`display-modes ${settingsOpen ? 'settings-hidden' : ''}`} role="group" aria-label="显示模式">
-        {currentCommentTrack && <IconButton icon={MessageCircle} label="B站评论" active={commentsOpen}
+        {currentCommentTrack && <IconButton icon={MessageCircle} label={currentCommentTrack.kind === 'netease' ? '网易云评论' : 'B站评论'} active={commentsOpen}
           aria-expanded={commentsOpen} aria-controls="song-comments" onClick={() => commentsOpen ? closeComments() : openComments('current')} />}
         {appMode === 'listen' && <>
           <button ref={inspirationTrigger} className="icon-button" title="灵感模式" aria-label="灵感模式"
-            disabled={!library.ready || library.selected.id === TRASH_PLAYLIST_ID || !library.selected.tracks.length}
-            onClick={() => { setFooterMenu(null); setQueueOpen(false); setCommentsTarget(null); setListenPage('playlist'); setInspiration(true); }}>
+            disabled={!library.ready || !inspirationTracks.length}
+            onClick={() => { setLyricsTarget(null); setFooterMenu(null); setQueueOpen(false); setCommentsTarget(null);
+              if (listenPage !== 'netease') setListenPage('playlist');
+              setInspiration(true); }}>
               <Sparkles size={18} strokeWidth={1.7} />
             </button>
           <IconButton icon={ListMusic} label="播放队列" active={queueOpen} aria-pressed={queueOpen} aria-expanded={queueOpen}
-            onClick={() => { setInspiration(false); setCommentsTarget(null); setQueueOpen(!queueOpen); }} />
+            onClick={() => { setLyricsTarget(null); setInspiration(false); setCommentsTarget(null); setQueueOpen(!queueOpen); }} />
         </>}
         {!inspiration && <>
-        <IconButton icon={PanelTop} label="网页模式" active={presentation === 'page'} aria-pressed={presentation === 'page'} disabled={displayBusy || !sourceOpen || listeningTrack?.kind === 'netease'} onClick={() => void changePresentation('page')} />
-        <IconButton icon={RectangleHorizontal} label="视频铺满（保留操作区）" active={presentation === 'stage'} aria-pressed={presentation === 'stage'} disabled={displayBusy || !source.available || !isBilibiliTrack(source.url)} onClick={() => void changePresentation('stage')} />
-        <IconButton icon={Maximize} label="屏幕全屏" active={presentation === 'screen'} aria-pressed={presentation === 'screen'} disabled={displayBusy || !source.available || !isBilibiliTrack(source.url)} onClick={() => void changePresentation('screen')} />
+        <IconButton icon={PanelTop} label={lyricsOpen ? '普通歌词模式' : '网页模式'} active={(lyricsOpen ? lyricsPresentation : presentation) === 'page'}
+          aria-pressed={(lyricsOpen ? lyricsPresentation : presentation) === 'page'}
+          disabled={lyricsOpen ? lyricsDisplayBusy : displayBusy || !sourceOpen || listeningTrack?.kind === 'netease'}
+          onClick={() => lyricsOpen ? setLyricsPresentation('page') : void changePresentation('page')} />
+        <IconButton icon={RectangleHorizontal} label={lyricsOpen ? '歌词铺满（保留操作区）' : '视频铺满（保留操作区）'}
+          active={(lyricsOpen ? lyricsPresentation : presentation) === 'stage'} aria-pressed={(lyricsOpen ? lyricsPresentation : presentation) === 'stage'}
+          disabled={lyricsOpen ? lyricsDisplayBusy : displayBusy || !source.available || !isBilibiliTrack(source.url)}
+          onClick={() => lyricsOpen ? setLyricsPresentation('stage') : void changePresentation('stage')} />
+        <IconButton icon={Maximize} label={lyricsOpen ? '歌词屏幕全屏' : '屏幕全屏'}
+          active={(lyricsOpen ? lyricsPresentation : presentation) === 'screen'} aria-pressed={(lyricsOpen ? lyricsPresentation : presentation) === 'screen'}
+          disabled={lyricsOpen ? lyricsDisplayBusy : displayBusy || !source.available || !isBilibiliTrack(source.url)}
+          onClick={() => lyricsOpen ? setLyricsPresentation('screen') : void changePresentation('screen')} />
         </>}
       </div>
     </footer>
@@ -1044,13 +1245,28 @@ export function App({ initialNotice = '', initialFontScale = 1, initialPageScale
       </div>
       <button className="icon-button" title="取消歌曲下载" aria-label="取消歌曲下载" disabled={audioDownload.canceling} onClick={cancelAudioDownload}><X size={16} /></button>
     </div>}
+    {recognitionOpen && <SongRecognition onClose={closeRecognition} onSearch={(recognized, provider) => {
+      setRecognitionOpen(false); setQuery(recognized); setSearchProvider(provider);
+      setLyricsTarget(null); setSettingsOpen(false); setInspiration(false);
+      if (provider === 'netease') {
+        setAppMode('listen'); setListenPage('netease');
+        setNeteaseSearch({ query: recognized, revision: Date.now() });
+      } else {
+        if (appMode === 'listen') setListenPage('video');
+        void openSource(recognized, appMode === 'karaoke');
+      }
+    }} />}
     {notice && <div className="toast" role="status"><span>{notice}</span><IconButton icon={X} label="关闭提示" onClick={() => setNotice('')} /></div>}
     {libraryDialog && (libraryDialog.type === 'cleanup'
       ? <PlaylistCleanupDialog playlist={libraryDialog.playlist} onClose={closeLibraryDialog} onConfirm={library.removeTracks} />
       : <PlaylistDialog dialog={libraryDialog} playlists={library.library.playlists} onClose={closeLibraryDialog}
-        onCreate={library.create} onRename={library.rename} onRenameTrack={library.renameTrack} onRenameArtist={library.renameArtist} onDelete={library.remove} onAdd={library.add} onAddMany={library.addMany} />)}
+        onCreate={library.create} onRename={library.rename} onRenameTrack={library.renameTrack} onRenameArtist={library.renameArtist} onDelete={library.remove} onEmptyTrash={library.emptyTrash} onAdd={library.add} onAddMany={library.addMany} onNotice={setNotice} />)}
     {footerMenu && listeningTrack && <ActionMenu position={footerMenu} onClose={closeFooterMenu} actions={[
       { label: '加入其他歌单', icon: ListPlus, run: collectCurrent },
+      ...(listeningTrack.kind === 'netease' ? [
+        { label: '查看歌词', icon: Music2, run: () => openLyrics('current') },
+        { label: '查看网易云评论', icon: MessageCircle, run: () => openComments('current') },
+      ] : []),
       ...(isBilibiliTrack(listeningTrack) ? [
         { label: '查看B站评论', icon: MessageCircle, run: () => openComments('current') },
         { label: downloadedUrls.has(listeningTrack.url) ? '已下载' : '下载歌曲', icon: Download,

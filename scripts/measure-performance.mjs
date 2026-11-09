@@ -64,6 +64,19 @@ try {
       for(let i=0;i<3000;i++){const node=document.createElement('p');node.textContent='Browser fixture '+i;document.body.append(node);}
       <\/script></body></html>`, { headers: { 'content-type': 'text/html' } }));
   });
+  await app.evaluate(({ BrowserWindow }) => {
+    globalThis.__performanceIPC = { source: 0, popupHidden: 0, popupVisible: 0 };
+    for (const window of BrowserWindow.getAllWindows()) {
+      const contents = window.webContents, send = contents.send.bind(contents);
+      contents.send = (channel, ...args) => {
+        if (channel === 'source:state') globalThis.__performanceIPC.source++;
+        if (channel === 'taskbar-popup:state') {
+          globalThis.__performanceIPC[window.isVisible() ? 'popupVisible' : 'popupHidden']++;
+        }
+        return send(channel, ...args);
+      };
+    }
+  });
   const session = await page.context().newCDPSession(page);
   await session.send('Performance.enable');
   const metrics = async () => Object.fromEntries((await session.send('Performance.getMetrics')).metrics.map(({ name, value }) => [name, value]));
@@ -74,6 +87,7 @@ try {
   const median = values => [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)];
   const sample = async label => {
     await page.waitForTimeout(2000);
+    const ipcStart = await app.evaluate(() => ({ ...globalThis.__performanceIPC }));
     const start = await metrics();
     await processes();
     const readings = [];
@@ -82,7 +96,9 @@ try {
       readings.push(await processes());
     }
     const end = await metrics();
+    const ipcEnd = await app.evaluate(() => ({ ...globalThis.__performanceIPC }));
     const result = { label, seconds: end.Timestamp - start.Timestamp,
+      ipc: Object.fromEntries(Object.keys(ipcStart).map(key => [key, ipcEnd[key] - ipcStart[key]])),
       privateMB: median(readings.map(items => items.reduce((sum, item) => sum + (item.privateKB || 0), 0) / 1024)),
       workingSetMB: median(readings.map(items => items.reduce((sum, item) => sum + item.workingSetKB, 0) / 1024)),
       cpu: median(readings.map(items => items.reduce((sum, item) => sum + item.cpu, 0))),
@@ -108,6 +124,18 @@ try {
   await button('暂停').waitFor();
   await page.waitForFunction(() => Number(document.querySelector('input[aria-label="播放进度"]').value) > 1);
   results.push(await sample('playlist-500-playing'));
+  await button('暂停').click();
+  results.push(await sample('playlist-500-paused'));
+  if (verify) {
+    const subscribed = await page.evaluate(() => new Promise((resolve, reject) => {
+      const timer = setTimeout(() => { off(); reject(new Error('paused source did not reach new subscriber')); }, 4000);
+      const off = window.shengban.onState(state => {
+        clearTimeout(timer); off(); resolve({ available: state.available, paused: state.paused });
+      });
+    }));
+    assert.deepEqual(subscribed, { available: true, paused: true }, 'a new subscriber receives paused state');
+  }
+  await button('播放').click();
   if (process.env.KILIKILI_TRACE === '1') {
     await session.send('Tracing.start', { categories: 'devtools.timeline', transferMode: 'ReturnAsStream' });
     await page.waitForTimeout(3000);
