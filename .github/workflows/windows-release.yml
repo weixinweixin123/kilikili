@@ -3,6 +3,18 @@ name: Windows release
 on:
   push:
     tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag (for example, v0.2.0)
+        required: true
+        type: string
+
+concurrency:
+  group: windows-release-${{ inputs.tag || github.ref_name }}
+
+env:
+  RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
 
 permissions:
   contents: write
@@ -12,6 +24,8 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -20,7 +34,7 @@ jobs:
         shell: pwsh
         run: |
           $version = node -p "require('./package.json').version"
-          if ($version -notmatch '^\d+\.\d+\.\d+$' -or $env:GITHUB_REF_NAME -cne "v$version") {
+          if ($version -notmatch '^\d+\.\d+\.\d+$' -or $env:RELEASE_TAG -cne "v$version") {
             throw "Tag must match the stable version in package.json."
           }
       - run: npm ci
@@ -33,5 +47,5 @@ jobs:
         run: |
           $version = node -p "require('./package.json').version"
           $installer = "release/installer/kilikili-Setup-$version-x64.exe"
-          gh release create $env:GITHUB_REF_NAME $installer "$installer.blockmap" release/installer/latest.yml --verify-tag --generate-notes
+          gh release create $env:RELEASE_TAG $installer "$installer.blockmap" release/installer/latest.yml --verify-tag --generate-notes
           exit $LASTEXITCODE
