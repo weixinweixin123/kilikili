@@ -10,6 +10,7 @@ import { NeteaseRefreshSettings } from './NeteaseRefreshSettings';
 import { FontSettings } from './FontSettings';
 import { GlobalShortcutSettings } from './GlobalShortcutSettings';
 import { LibrarySyncSettings } from './LibrarySyncSettings';
+import { AppUpdateSettings } from './AppUpdateSettings';
 
 interface Props {
   theme: Theme;
@@ -222,6 +223,7 @@ export function SettingsPage({ theme, onThemeChange, fontScale, onFontScaleChang
       <GlobalShortcutSettings />
       <NeteaseRefreshSettings />
       <LibrarySyncSettings />
+      <AppUpdateSettings />
 
       <DownloadSettings onOpen={onOpenDownloads} />
 

@@ -166,8 +166,24 @@ export interface TaskbarPopupBridge {
   onState(callback: (state: TaskbarPopupState) => void): () => void;
 }
 
+export interface AppUpdateStatus {
+  version: string;
+  phase: 'unsupported' | 'unconfigured' | 'idle' | 'checking' | 'current' | 'available' | 'downloading' | 'downloaded' | 'installing';
+  configured: boolean;
+  latestVersion: string;
+  progress: number;
+  error: string;
+}
+
 export interface DesktopBridge {
   loadSyncedSettings(): Promise<SyncedSettings>;
+  appUpdateStatus(): Promise<AppUpdateStatus>;
+  configureAppUpdates(token: string): Promise<AppUpdateStatus>;
+  clearAppUpdates(): Promise<AppUpdateStatus>;
+  checkAppUpdate(): Promise<AppUpdateStatus>;
+  downloadAppUpdate(): Promise<AppUpdateStatus>;
+  installAppUpdate(): Promise<AppUpdateStatus>;
+  onAppUpdateStatus(callback: (state: AppUpdateStatus) => void): () => void;
   onSyncedSettingsChanged(callback: (settings: SyncedSettings) => void): () => void;
   initialTheme: Theme;
   loadTheme(): Promise<Theme>;
@@ -216,6 +232,7 @@ export interface DesktopBridge {
   saveNeteaseOrder(accountId: string, order: string[]): Promise<string[]>;
   loadNeteaseVisibility(accountId: string): Promise<string[] | null>;
   saveNeteaseVisibility(accountId: string, selected: string[]): Promise<string[]>;
+  onNeteaseVisibilityChanged(callback: (value: { id: string; selected: string[] }) => void): () => void;
   neteaseLocalStatus(): Promise<NeteaseLocalStatus>;
   setNeteaseLocalEnabled(enabled: boolean): Promise<NeteaseLocalStatus>;
   scanNeteaseLocal(): Promise<NeteaseLocalStatus>;

@@ -3,6 +3,17 @@ const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('shengban', {
   initialTheme: process.argv.includes('--kilikili-theme=dark') ? 'dark' : 'light',
   loadSyncedSettings: () => ipcRenderer.invoke('settings:load'),
+  appUpdateStatus: () => ipcRenderer.invoke('app-update:status'),
+  configureAppUpdates: token => ipcRenderer.invoke('app-update:configure', token),
+  clearAppUpdates: () => ipcRenderer.invoke('app-update:clear'),
+  checkAppUpdate: () => ipcRenderer.invoke('app-update:check'),
+  downloadAppUpdate: () => ipcRenderer.invoke('app-update:download'),
+  installAppUpdate: () => ipcRenderer.invoke('app-update:install'),
+  onAppUpdateStatus: callback => {
+    const listener = (_event, state) => callback(state);
+    ipcRenderer.on('app-update:status', listener);
+    return () => ipcRenderer.removeListener('app-update:status', listener);
+  },
   onSyncedSettingsChanged: callback => {
     const listener = (_event, settings) => callback(settings);
     ipcRenderer.on('settings:changed', listener);
@@ -72,6 +83,11 @@ contextBridge.exposeInMainWorld('shengban', {
   saveNeteaseOrder: (accountId, order) => ipcRenderer.invoke('netease:order:save', accountId, order),
   loadNeteaseVisibility: accountId => ipcRenderer.invoke('netease:visibility:load', accountId),
   saveNeteaseVisibility: (accountId, selected) => ipcRenderer.invoke('netease:visibility:save', accountId, selected),
+  onNeteaseVisibilityChanged: callback => {
+    const listener = (_event, value) => callback(value);
+    ipcRenderer.on('netease:visibility:changed', listener);
+    return () => ipcRenderer.removeListener('netease:visibility:changed', listener);
+  },
   neteaseLocalStatus: () => ipcRenderer.invoke('netease:local:status'),
   setNeteaseLocalEnabled: enabled => ipcRenderer.invoke('netease:local:enabled', enabled),
   scanNeteaseLocal: () => ipcRenderer.invoke('netease:local:scan'),

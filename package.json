@@ -1,6 +1,6 @@
 {
   "name": "kilikili",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "A Windows karaoke and video music player for Bilibili.",
   "type": "module",
@@ -15,12 +15,14 @@
     "package:win": "npm run build && electron-builder --win --dir",
     "postpackage:win": "node scripts/update-desktop-shortcut.mjs release/win-unpacked/kilikili.exe",
     "package:win:latest": "npm run build && electron-builder --win --dir --config.directories.output=release/latest",
-    "postpackage:win:latest": "node scripts/update-desktop-shortcut.mjs release/latest/win-unpacked/kilikili.exe"
+    "postpackage:win:latest": "node scripts/update-desktop-shortcut.mjs release/latest/win-unpacked/kilikili.exe",
+    "package:win:installer": "npm run build && electron-builder --win nsis --x64 --publish never --config.directories.output=release/installer"
   },
   "dependencies": {
     "@soundtouchjs/audio-worklet": "2.1.1",
     "@soundtouchjs/worklet-base": "2.1.1",
     "@tanstack/react-virtual": "3.14.26",
+    "electron-updater": "6.8.11",
     "koffi": "^3.3.4",
     "lrc-kit": "1.2.1",
     "lucide-react": "^0.468.0",
@@ -59,10 +61,24 @@
       "README.md"
     ],
     "win": {
-      "target": "dir",
+      "target": "nsis",
       "icon": "assets/kilikili.ico",
       "signAndEditExecutable": true,
       "signExecutable": false
+    },
+    "nsis": {
+      "artifactName": "kilikili-Setup-${version}-${arch}.${ext}",
+      "oneClick": true,
+      "perMachine": false,
+      "shortcutName": "kilikili（最新版）",
+      "createDesktopShortcut": "always",
+      "runAfterFinish": true
+    },
+    "publish": {
+      "provider": "github",
+      "owner": "weixinweixin123",
+      "repo": "kilikili",
+      "private": true
     },
     "asar": true
   }

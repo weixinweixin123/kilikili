@@ -18,6 +18,7 @@ const { createWebThemeController } = require('./web-theme.cjs');
 const { createLibraryStore } = require('./library-store.cjs');
 const { createLibrarySync, readJson: readLibraryJson, writeJson: writeLibraryJson } = require('./library-sync.cjs');
 const { createSettingsSyncStore } = require('./settings-sync-store.cjs');
+const { createAppUpdates } = require('./app-updates.cjs');
 const { createBaiduDrive, checkedConfig: checkedBaiduConfig } = require('./baidu-drive.cjs');
 const { authorizeBaidu } = require('./baidu-oauth.cjs');
 const { getProfilePath } = require('./profile-path.cjs');
@@ -107,7 +108,9 @@ const syncedSettingsStore = createSettingsSyncStore({ ui: uiSettingsStore, audio
   onApplied: settings => applySyncedSettings(settings) });
 const baiduDrive = createBaiduDrive({ filePath: path.join(appDataPath, 'baidu-drive.json'), encryption: safeStorage,
   onStatus: state => send('baidu-drive:status', state) });
-const librarySync = createLibrarySync({ filePath: path.join(appDataPath, 'library-sync.json'), store: libraryStore, cloud: baiduDrive, settings: syncedSettingsStore,
+const neteaseVisibilityStore = createNeteaseVisibilityStore(path.join(appDataPath, 'netease-visibility.json'));
+const librarySync = createLibrarySync({ filePath: path.join(appDataPath, 'library-sync.json'), store: libraryStore, cloud: baiduDrive,
+  settings: syncedSettingsStore, visibility: neteaseVisibilityStore, onVisibility: value => send('netease:visibility:changed', value),
   onLibrary: snapshot => {
     for (const track of snapshot.library.playlists.flatMap(item => item.tracks)) {
       if (track.kind === 'local') localAudioFiles.set(track.url, track.localPath);
@@ -124,7 +127,6 @@ const neteaseRefresh = createNeteaseRefresh({
   onUpdate: update => send('netease:metadata-changed', update),
 });
 const neteaseOrderStore = createNeteaseOrderStore(path.join(appDataPath, 'netease-order.json'));
-const neteaseVisibilityStore = createNeteaseVisibilityStore(path.join(appDataPath, 'netease-visibility.json'));
 const neteaseLocal = createNeteaseLocalLibrary({
   filePath: path.join(appDataPath, 'netease-local.json'),
   defaults: smoke ? [] : defaultNeteaseDirectories({ music: app.getPath('music'), home: app.getPath('home') }),
@@ -890,7 +892,7 @@ async function createWindow() {
   handle('netease:order:load', accountId => neteaseOrderStore.load(accountId));
   handle('netease:order:save', (accountId, order) => neteaseOrderStore.save(accountId, order));
   handle('netease:visibility:load', accountId => neteaseVisibilityStore.load(accountId));
-  handle('netease:visibility:save', (accountId, selected) => neteaseVisibilityStore.save(accountId, selected));
+  handle('netease:visibility:save', (accountId, selected) => librarySync.saveNeteaseVisibility(accountId, selected));
   handle('netease:search', (query, page) => netease.search(query, page));
   handle('netease:playlist', (input, page, all, force) => neteaseRefresh.playlist(input, page, all === true, force === true));
   handle('netease:playlist-tracks', input => neteaseRefresh.changeTracks(input));
@@ -1208,6 +1210,27 @@ async function createWindow() {
     send('settings:changed', { ...settings, theme, shortcutStatus });
   };
   handle('settings:load', async () => ({ ...await librarySync.loadSettings(), theme: currentTheme, shortcutStatus: shortcuts.snapshot() }));
+  const updates = createAppUpdates({
+    filePath: path.join(appDataPath, 'app-update-credentials.json'),
+    encryption: safeStorage,
+    supported: process.platform === 'win32' && app.isPackaged && !smoke &&
+      await fs.access(path.join(process.resourcesPath, 'app-update.yml')).then(() => true, () => false),
+    version: app.getVersion(),
+    createUpdater: options => new (require('electron-updater').NsisUpdater)(options),
+    onStatus: state => send('app-update:status', state),
+  });
+  handle('app-update:status', updates.status);
+  handle('app-update:configure', updates.configure);
+  handle('app-update:clear', updates.clear);
+  handle('app-update:check', updates.check);
+  handle('app-update:download', updates.download);
+  handle('app-update:install', () => {
+    if (recordingDirty || savingRecording) throw new Error('请先结束并保存录音，再安装更新。');
+    if (closing || mainWindow.isDestroyed()) throw new Error('应用正在关闭，请重新打开后安装。');
+    const status = updates.prepareInstall();
+    mainWindow.close();
+    return status;
+  });
   handle('audio-settings:load', () => audioSettingsStore.load());
   handle('audio-settings:save', async settings => {
     const patch = {};
@@ -1401,11 +1424,13 @@ async function createWindow() {
       } finally {
         browser.close();
         if (sourceView && !sourceView.webContents.isDestroyed()) sourceView.webContents.close();
+        updates.installAfterShutdown();
         if (!mainWindow.isDestroyed()) mainWindow.destroy();
       }
     })();
   });
   await mainWindow.loadURL(appUrl);
+  void updates.check();
   neteaseRefresh.start();
   void librarySync.start();
   void playlistBindings.start().catch(() => console.error('歌单绑定配置读取失败，原文件已保留'));

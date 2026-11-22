@@ -108,7 +108,7 @@ export function LibrarySyncSettings() {
         })}><span /></button>
     </SettingsRow>
     <SettingsRow searchText="同步应用设置 跨设备 主题 字体 缩放 快捷键 播放偏好 开启 关闭">
-      <div className="settings-label"><strong>同步应用设置</strong><span>同步主题、字体、缩放、歌单显示、快捷键、悬浮窗与播放偏好；首次连接采用云端已有设置</span></div>
+      <div className="settings-label"><strong>同步应用设置</strong><span>同步主题、字体、缩放、网易云侧栏显示名单、快捷键、悬浮窗与播放偏好。首次连接采用云端已有设置。</span></div>
       <button className={`toggle ${status.settingsEnabled ? 'on' : ''}`} role="switch" aria-label="同步应用设置"
         aria-checked={status.settingsEnabled} disabled={!bridge || busy} onClick={() => void perform(async () => {
           setStatus(await bridge!.setSettingsSyncEnabled(!status.settingsEnabled));

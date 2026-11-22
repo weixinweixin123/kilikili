@@ -13,6 +13,7 @@ const { createAudioSettingsStore } = require('../electron/audio-settings-store.c
 const { createAppearanceStore } = require('../electron/appearance-store.cjs');
 const { createLibraryStore } = require('../electron/library-store.cjs');
 const { createLibrarySync, FOLDER } = require('../electron/library-sync.cjs');
+const { createNeteaseVisibilityStore } = require('../electron/netease-visibility-store.cjs');
 const A = 'aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa', B = 'bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb';
 
 test('preference allowlist excludes paths, accounts, volume, microphone and playback state', () => {
@@ -60,16 +61,58 @@ async function fixture(t, cloudMode = false) {
     const audio = createAudioSettingsStore(path.join(profile, 'audio-settings.json'));
     const appearance = createAppearanceStore(path.join(profile, 'appearance.json'));
     const library = createLibraryStore(path.join(profile, 'library.json'));
+    const visibility = createNeteaseVisibilityStore(path.join(profile, 'netease-visibility.json'));
     const events = [];
+    const visibilityEvents = [];
     const settings = createSettingsSyncStore({ ui, audio, appearance, onApplied: async values => events.push(values) });
-    const options = { filePath: path.join(profile, 'sync.json'), store: library, settings, intervalMs: 0, cloud: cloudMode ? cloud : undefined };
+    const options = { filePath: path.join(profile, 'sync.json'), store: library, settings, visibility,
+      onVisibility: value => visibilityEvents.push(value), intervalMs: 0, cloud: cloudMode ? cloud : undefined };
     const sync = createLibrarySync(options);
-    devices.push({ profile, ui, audio, appearance, settings, library, events, options, sync,
+    devices.push({ profile, ui, audio, appearance, settings, library, events, visibility, visibilityEvents, options, sync,
       configure: () => cloudMode ? sync.configureCloud() : sync.configure(folder) });
   }
   t.after(async () => { await Promise.all(devices.map(device => device.sync.dispose())); await fs.rm(root, { recursive: true, force: true }); });
   return { root, folder, devices, documents };
 }
+
+test('Baidu sync migrates existing NetEase display selections by account and applies changes live', async t => {
+  const { devices: [a, b], documents } = await fixture(t, true);
+  await a.configure(); await a.sync.sync();
+  await b.configure(); await b.sync.sync();
+  // Simulate preferences already stored by the previous app version on both devices.
+  await a.visibility.save('42', ['1', '99']);
+  await b.visibility.save('42', ['1', '2', '99']);
+  await b.visibility.save('43', ['3']);
+  await a.sync.sync(); await b.sync.sync(); await a.sync.sync();
+  assert.deepEqual(await b.visibility.load('42'), ['1', '99']);
+  assert.deepEqual(b.visibilityEvents.at(-1), { id: '42', selected: ['1', '99'] });
+  assert.deepEqual(await a.visibility.load('43'), ['3']);
+  assert.equal(await a.visibility.load('44'), null);
+
+  await b.sync.setEnabled(false);
+  await b.sync.saveNeteaseVisibility('42', []);
+  await b.sync.setEnabled(true); await b.sync.sync(); await a.sync.sync();
+  assert.deepEqual(await a.visibility.load('42'), []);
+  assert.deepEqual(a.visibilityEvents.at(-1), { id: '42', selected: [] });
+  assert.deepEqual(await a.visibility.load('43'), ['3']);
+
+  await b.sync.setSettingsEnabled(false);
+  await b.sync.saveNeteaseVisibility('42', ['2']);
+  await b.sync.sync(); await a.sync.sync();
+  assert.deepEqual(await b.visibility.load('42'), ['2']);
+  assert.deepEqual(await a.visibility.load('42'), []);
+  await b.sync.setSettingsEnabled(true); await b.sync.sync();
+  assert.deepEqual(await b.visibility.load('42'), []);
+
+  const backup = await a.sync.exportLibrary();
+  assert.deepEqual(backup.settings.neteaseVisibility.find(account => account.id === '42').selected, []);
+  const invalid = structuredClone(backup);
+  invalid.settings.neteaseVisibility[0].selected = ['bad-id'];
+  await assert.rejects(b.sync.importLibrary(invalid), /显示同步数据无效/);
+  const document = structuredClone(documents.values().next().value);
+  document.neteaseVisibility[0].id = 'invalid';
+  assert.throws(() => checkedSyncDocument(document), /显示同步数据无效/);
+});
 
 for (const mode of ['folder', 'baidu transport']) test(`${mode}: new devices adopt settings, offline field edits merge and no-op sync keeps document stable`, async t => {
   const { devices: [a, b] } = await fixture(t, mode !== 'folder');

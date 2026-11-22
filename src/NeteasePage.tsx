@@ -194,23 +194,37 @@ export const NeteasePage = memo(function NeteasePage({ search, active, enabled, 
   useEffect(() => {
     let current = true;
     const revision = ++visibilityRevision.current;
-    const metadata = metadataRequest.current;
     setVisibility(null); setDirectory(null); setVisibilityError(''); setManaging(false);
-    if (profile && bridge) {
-      void (async () => {
-        try {
-          const ids = await bridge.loadNeteaseVisibility(profile.id);
-          if (!current || revision !== visibilityRevision.current) return;
-          // Explicit selections span API pages, so show all selected entries together.
-          const items = ids?.length ? await loadNeteaseDirectory(page => bridge.neteasePlaylists(page),
-            () => current && revision === visibilityRevision.current) : null;
-          if (!current || revision !== visibilityRevision.current) return;
-          setVisibility({ account: profile.id, ids });
-          if (items && metadata === metadataRequest.current) { setDirectory({ account: profile.id, items }); setAccountError(''); }
-        } catch (value) { if (current && revision === visibilityRevision.current) setVisibilityError(`歌单显示设置读取失败：${message(value)}`); }
-      })();
+    if (!profile || !bridge) return;
+    const account = profile.id;
+    const desktop = bridge;
+    let selectionRequest = 0;
+    const isCurrent = () => current && revision === visibilityRevision.current && profileRef.current?.id === account;
+    function report(value: unknown) {
+      if (isCurrent()) setVisibilityError(`歌单显示设置读取失败：${message(value)}`);
     }
-    return () => { current = false; visibilityRevision.current++; };
+    async function accept(ids: string[] | null) {
+      if (!isCurrent()) return;
+      const requestId = ++selectionRequest;
+      setVisibility({ account, ids });
+      setVisibilityError('');
+      const cached = live.current.directory;
+      if (!ids?.length || (cached && cached.account === account && ids.every(id => cached.items.some(item => item.id === id)))) return;
+      // Selected IDs can span several pages. Apply the filter immediately while the full directory loads.
+      const metadata = metadataRequest.current;
+      const stillSelected = () => isCurrent() && selectionRequest === requestId;
+      try {
+        const items = await loadNeteaseDirectory(page => desktop.neteasePlaylists(page), stillSelected);
+        if (items && stillSelected() && metadata === metadataRequest.current) setDirectory({ account, items });
+      } catch (value) { if (stillSelected()) report(value); }
+    }
+    const off = desktop.onNeteaseVisibilityChanged?.(value => {
+      if (value.id === account) void accept(value.selected);
+    });
+    void desktop.loadNeteaseVisibility(account).then(ids => {
+      if (!selectionRequest) void accept(ids);
+    }).catch(value => { if (!selectionRequest) report(value); });
+    return () => { current = false; visibilityRevision.current++; off?.(); };
   }, [profile?.id, visibilityAttempt]);
   useEffect(() => {
     let current = true;
@@ -239,7 +253,7 @@ export const NeteasePage = memo(function NeteasePage({ search, active, enabled, 
   const visibilityReady = Boolean(profile && visibility?.account === profile.id);
   const selectedIds = visibilityReady && visibility!.ids !== null ? new Set(visibility!.ids) : null;
   const explicitSelection = visibilityReady && selectedIds !== null;
-  const sourceCollections = explicitSelection ? directory && directory.account === profile?.id ? directory.items : [] : collections;
+  const sourceCollections = explicitSelection && directory && directory.account === profile?.id ? directory.items : collections;
   const sidebarCollections = sortNeteaseCollections(
     visibilityReady ? sourceCollections.filter(item => !selectedIds || selectedIds.has(item.id)) : [],
     orderReady ? collectionOrder!.ids : []);

@@ -1,6 +1,7 @@
 import { canonicalTrackUrl, emptyLibrary, MAX_PLAYLISTS, MAX_PLAYLIST_TRACKS, MAX_TRASH_TRACKS,
   normalizeLibrary, normalizeTrack, trashTracks, TRASH_PLAYLIST_ID } from './library.mjs';
 import { checkedSettingsRecords, mergeSettingsRecords } from './settings-sync.mjs';
+import { checkedVisibilityRecords, mergeVisibilityRecords } from './netease-visibility-sync.mjs';
 
 const FORMAT = 'kilikili-playlist-sync';
 const uuid = value => typeof value === 'string' && /^[a-f0-9-]{36}$/.test(value);
@@ -143,7 +144,8 @@ export function checkedSyncDocument(value) {
   const records = value.records.map(checkedRecord);
   if (new Set(records.map(record => record.key)).size !== records.length || records.some(record => record.at > value.clock)) throw invalid();
   return { format: FORMAT, version: 1, device: value.device, clock: value.clock, records,
-    ...(value.settings === undefined ? {} : { settings: checkedSettingsRecords(value.settings, value.clock, uuid) }) };
+    ...(value.settings === undefined ? {} : { settings: checkedSettingsRecords(value.settings, value.clock, uuid) }),
+    ...(value.neteaseVisibility === undefined ? {} : { neteaseVisibility: checkedVisibilityRecords(value.neteaseVisibility, value.clock, uuid) }) };
 }
 
 export function mergeSyncDocuments(local, documents) {
@@ -159,7 +161,9 @@ export function mergeSyncDocuments(local, documents) {
     }
   }
   return { ...local, clock, records: [...records.values()].sort((a, b) => a.key.localeCompare(b.key, 'en')),
-    ...([local, ...documents].some(document => document.settings) ? { settings: mergeSettingsRecords([local, ...documents]) } : {}) };
+    ...([local, ...documents].some(document => document.settings) ? { settings: mergeSettingsRecords([local, ...documents]) } : {}),
+    ...([local, ...documents].some(document => document.neteaseVisibility)
+      ? { neteaseVisibility: mergeVisibilityRecords([local, ...documents]) } : {}) };
 }
 
 /** Record only local changes. Deletions remain as tombstones so offline peers cannot resurrect them. */

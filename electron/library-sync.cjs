@@ -4,6 +4,7 @@ const { randomUUID } = require('node:crypto');
 const schema = import('../shared/library-sync.mjs');
 const librarySchema = import('../shared/library.mjs');
 const settingsSchema = import('../shared/settings-sync.mjs');
+const visibilitySchema = import('../shared/netease-visibility-sync.mjs');
 const MAX_BYTES = 32 * 1024 * 1024;
 const FOLDER = 'kilikili-playlists';
 
@@ -24,7 +25,8 @@ async function writeJson(file, value) {
   finally { await fs.rm(temporary, { force: true }).catch(() => {}); }
 }
 
-function createLibrarySync({ filePath, store, cloud, settings, onLibrary = () => {}, onStatus = () => {}, intervalMs = 30000, now = Date.now }) {
+function createLibrarySync({ filePath, store, cloud, settings, visibility,
+  onLibrary = () => {}, onVisibility = () => {}, onStatus = () => {}, intervalMs = 30000, now = Date.now }) {
   let state, loading, tail = Promise.resolve(), timer, disposed = false, busy = false, error = '', revision = 0;
   let blocked = false, lastSyncedAt = 0;
   const fresh = async () => ({ version: 1, device: randomUUID(), enabled: false, backend: 'folder', scope: '', directory: '', baseline: null,
@@ -90,10 +92,15 @@ function createLibrarySync({ filePath, store, cloud, settings, onLibrary = () =>
     onLibrary(result);
     return result;
   }
+  async function settingsBackup() {
+    const snapshot = { version: 1, values: await settings.load() };
+    if (visibility) snapshot.neteaseVisibility = await visibility.snapshot();
+    return snapshot;
+  }
   async function backup(library) {
     const directory = path.join(path.dirname(filePath), 'library-sync-backups');
-    const settingsBackup = settings ? { settings: { version: 1, values: await settings.load() } } : {};
-    await writeJson(path.join(directory, `${now()}-${randomUUID()}.json`), { ...library, ...settingsBackup });
+    const preferences = settings ? { settings: await settingsBackup() } : {};
+    await writeJson(path.join(directory, `${now()}-${randomUUID()}.json`), { ...library, ...preferences });
     const files = (await fs.readdir(directory)).filter(name => /^\d+-[a-f0-9-]{36}\.json$/.test(name)).sort();
     for (const name of files.slice(0, -10)) await fs.rm(path.join(directory, name), { force: true });
   }
@@ -130,6 +137,15 @@ function createLibrarySync({ filePath, store, cloud, settings, onLibrary = () =>
     let document = tools.mergeSyncDocuments(state.document, documents);
     const merged = tools.materializeLibrary(document, current);
     let mergedSettings, settingsChanged = false;
+    let visibilityUpdates = [];
+    if (visibility && state.settingsEnabled) {
+      const local = await visibility.snapshot();
+      const preferences = await visibilitySchema;
+      document = preferences.captureVisibilityEdits(document, local, now(), true);
+      const selections = new Map(local.map(account => [account.id, account.selected]));
+      visibilityUpdates = (document.neteaseVisibility || []).filter(({ id, selected }) =>
+        JSON.stringify(selections.get(id)) !== JSON.stringify(selected));
+    }
     if (settings && state.settingsEnabled) {
       const values = await settings.load(), preferences = await settingsSchema;
       document = preferences.captureSettingsEdits(document, state.settingsBaseline, values, now(), true);
@@ -139,13 +155,16 @@ function createLibrarySync({ filePath, store, cloud, settings, onLibrary = () =>
     // Journal first with the old baseline; a crash can safely replay the remote changes.
     state.document = document;
     await persist();
-    if (merged !== current || settingsChanged) await backup(current);
+    if (merged !== current || settingsChanged || visibilityUpdates.length) await backup(current);
     if (merged !== current) {
       await commit(merged);
     }
     if (mergedSettings) {
       await settings.apply(mergedSettings);
       state.settingsBaseline = mergedSettings;
+    }
+    if (visibilityUpdates.length) {
+      for (const account of await visibility.apply(visibilityUpdates)) onVisibility(account);
     }
     state.baseline = tools.portableLibrary(merged);
     await persist();
@@ -186,6 +205,19 @@ function createLibrarySync({ filePath, store, cloud, settings, onLibrary = () =>
       catch (value) { error = `设置已在本机保存，同步待重试：${value.message}`; notify(); }
       later(1000);
       return result;
+    }),
+    saveNeteaseVisibility: (id, selected) => serial(async () => {
+      await load();
+      const saved = await visibility.save(id, selected);
+      // Queue explicit changes even while the configured transport is paused.
+      if (!blocked && state.settingsEnabled && (state.scope || state.directory)) {
+        const preferences = await visibilitySchema;
+        state.document = preferences.captureVisibilityEdits(state.document, [{ id, selected: saved }], now());
+        try { await persist(); }
+        catch (value) { error = `网易云歌单显示设置已保存，同步待重试：${value.message}`; notify(); }
+        later(1000);
+      }
+      return saved;
     }),
     setSettingsEnabled: enabled => serial(async () => {
       await load();
@@ -271,7 +303,7 @@ function createLibrarySync({ filePath, store, cloud, settings, onLibrary = () =>
     exportLibrary: () => serial(async () => {
       await load();
       const backup = (await schema).libraryBackup(await store.load() || (await librarySchema).emptyLibrary());
-      if (settings && state.settingsEnabled) backup.settings = { version: 1, values: await settings.load() };
+      if (settings && state.settingsEnabled) backup.settings = await settingsBackup();
       return backup;
     }),
     importLibrary: value => serial(async () => {
@@ -279,10 +311,13 @@ function createLibrarySync({ filePath, store, cloud, settings, onLibrary = () =>
       const tools = await schema;
       const current = await store.load() || (await librarySchema).emptyLibrary();
       const merged = tools.importLibrary(current, value);
-      let preferences;
+      let preferences, selections;
       if (value?.settings !== undefined) {
         if (value.settings.version !== 1) throw new Error('不支持的设置备份格式');
         preferences = (await settingsSchema).checkedSettings(value.settings.values);
+        if (value.settings.neteaseVisibility !== undefined) {
+          selections = (await visibilitySchema).checkedVisibilityAccounts(value.settings.neteaseVisibility);
+        }
       }
       await backup(current);
       const result = await commit(merged);
@@ -290,6 +325,13 @@ function createLibrarySync({ filePath, store, cloud, settings, onLibrary = () =>
         // Explicit imports are local edits and must propagate to other devices.
         state.settingsBaseline ||= await settings.load();
         await settings.apply(preferences);
+      }
+      if (visibility && state.settingsEnabled && selections?.length) {
+        for (const account of await visibility.apply(selections)) onVisibility(account);
+        if (!blocked && (state.scope || state.directory)) {
+          state.document = (await visibilitySchema).captureVisibilityEdits(state.document, selections, now());
+          await persist();
+        }
       }
       try { await checkpoint(result.library); }
       catch (value) { error = `已导入到本机，同步待重试：${value.message}`; notify(); }
