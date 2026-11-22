@@ -1,10 +1,18 @@
+export const lyricStyles = [
+  { id: 'classic', name: '经典', detail: '封面与歌词，恰到好处' },
+  { id: 'immersive', name: '封面沉浸', detail: '让音乐的颜色铺满视野' },
+  { id: 'vinyl', name: '黑胶夜曲', detail: '一张唱片，一首心事' },
+  { id: 'focus', name: '极简留白', detail: '只留下文字与旋律' },
+  { id: 'paper', name: '暖纸手记', detail: '把每句歌词写在纸上' },
+];
+
 export function normalizeLyricDisplay(value) {
   return {
     translation: typeof value?.translation === 'boolean' ? value.translation : true,
     romanized: typeof value?.romanized === 'boolean' ? value.romanized : false,
     size: Number.isInteger(value?.size) ? Math.max(18, Math.min(36, value.size)) : 24,
     alignment: value?.alignment === 'left' ? 'left' : 'center',
-    style: value?.style === 'immersive' ? 'immersive' : 'classic',
+    style: lyricStyles.some(style => style.id === value?.style) ? value.style : 'classic',
   };
 }
 

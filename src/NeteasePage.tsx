@@ -7,7 +7,7 @@ import { PlaylistView, type LibraryDialog } from './MusicLibrary';
 import { neteasePlaylistId } from '../shared/netease.mjs';
 import { createMetadataPageCache } from '../shared/metadata-page-cache.mjs';
 import { moveNeteaseCollection, sortNeteaseCollections } from '../shared/netease-order.mjs';
-import { loadNeteaseDirectory } from '../shared/netease-directory.mjs';
+import { loadNeteaseDirectory, refreshNeteaseCollections } from '../shared/netease-directory.mjs';
 import { playlistTracksType, remoteTracksType, remoteTrackDrag } from '../shared/remote-track-drag.mjs';
 import { NeteasePlaylistPicker } from './NeteasePlaylistPicker';
 import { ActionMenu } from './ActionMenu';
@@ -52,6 +52,7 @@ export const NeteasePage = memo(function NeteasePage({ search, active, enabled, 
   const [profile, setProfile] = useState<NeteaseProfile | null>(null);
   const [accountReady, setAccountReady] = useState(false);
   const [accountError, setAccountError] = useState('');
+  const [collectionError, setCollectionError] = useState('');
   const [collections, setCollections] = useState<NeteaseCollection[]>([]);
   const [collectionPage, setCollectionPage] = useState(1);
   const [collectionsMore, setCollectionsMore] = useState(false);
@@ -99,7 +100,7 @@ export const NeteasePage = memo(function NeteasePage({ search, active, enabled, 
   props.current = { onImport };
   useEffect(() => {
     mounted.current = true;
-    return () => { mounted.current = false; appliedSearch.current = undefined; request.current++; accountRequest.current++; };
+    return () => { mounted.current = false; appliedSearch.current = undefined; request.current++; accountRequest.current++; metadataRequest.current++; };
   }, []);
   useEffect(() => {
     if (enabled && !accountReady) void refreshAccount();
@@ -107,18 +108,18 @@ export const NeteasePage = memo(function NeteasePage({ search, active, enabled, 
   }, [enabled]);
   useEffect(() => bridge?.onNeteaseAccountChanged(state => {
     accountRequest.current++;
+    metadataRequest.current++;
     visibilityRevision.current++; setVisibilityAttempt(value => value + 1); setManaging(false);
     profileRef.current = state.profile;
     setCollectionMenu(null);
     clearSongs(); setCollections([]); setCollectionsMore(false); setCollectionPage(1);
-    setCollectionBusy(false); setAccountError(''); setProfile(state.profile);
+    setCollectionBusy(false); setAccountError(''); setCollectionError(''); setProfile(state.profile);
     setAccountReady(true); setLogin(false);
     if (state.profile) void loadCollections();
   }), []);
   useEffect(() => bridge?.onNeteaseMetadataChanged(update => {
     if (!mounted.current || profileRef.current?.id !== update.account) return;
     if (update.kind === 'invalidated') {
-      const revision = ++metadataRequest.current;
       const current = live.current;
       songCache.clear();
       if (update.deleted) {
@@ -133,7 +134,14 @@ export const NeteasePage = memo(function NeteasePage({ search, active, enabled, 
       }
       if (update.created) {
         const created = update.created;
+        setCollections(items => [created, ...items.filter(item => item.id !== created.id)]);
         setDirectory(value => ({ account: update.account, items: [created, ...(value?.account === update.account ? value.items : []).filter(item => item.id !== created.id)] }));
+      }
+      if (update.renamed) {
+        const rename = (item: NeteaseCollection) => item.id === update.id ? { ...item, name: update.renamed! } : item;
+        setCollections(items => items.map(rename));
+        setDirectory(value => value ? { ...value, items: value.items.map(rename) } : value);
+        setSongs(value => value && 'id' in value && value.id === update.id ? { ...value, name: update.renamed! } : value);
       }
       const visible = current.visibility;
       if ((update.created || update.deleted) && visible?.account === update.account && visible.ids !== null) {
@@ -146,23 +154,15 @@ export const NeteasePage = memo(function NeteasePage({ search, active, enabled, 
           }
         });
       }
-      void loadCollections(update.deleted || update.created ? 1 : live.current.collectionPage, true);
-      void loadNeteaseDirectory(page => bridge!.neteasePlaylists(page, true),
-        () => mounted.current && revision === metadataRequest.current && profileRef.current?.id === update.account)
-        .then(items => {
-          if (items && mounted.current && revision === metadataRequest.current && profileRef.current?.id === update.account) {
-            setDirectory({ account: update.account, items });
-          }
-        }).catch(value => {
-          if (mounted.current && revision === metadataRequest.current && profileRef.current?.id === update.account) {
-            setAccountError(`修改已同步到网易云，但歌单目录刷新失败：${message(value)}`);
-          }
-        });
+      void loadCollections(update.deleted || update.created ? 1 : current.collectionPage, true, true);
       if (!update.deleted && current.view?.kind === 'playlist' &&
           (update.ids || [update.id]).includes(neteasePlaylistId(current.view.input))) {
         void loadSongs('playlist', current.view.input, current.songs?.page || 1, true, true);
       }
     } else if (update.kind === 'directory') {
+      // A complete newer snapshot supersedes pending directory results and their errors.
+      if (!update.pages.length || update.pages.at(-1)?.hasMore) return;
+      metadataRequest.current++; setCollectionError(''); setCollectionBusy(false);
       const last = update.pages.at(-1);
       const current = update.pages.find(page => page.page === live.current.collectionPage) || (last && !last.hasMore ? last : undefined);
       if (current) { setCollections(current.items); setCollectionPage(current.page); setCollectionsMore(current.hasMore); }
@@ -276,24 +276,32 @@ export const NeteasePage = memo(function NeteasePage({ search, active, enabled, 
     setView(null); setSongs(null); setError(''); setBusy(false);
   }
 
-  async function loadCollections(page = 1, force = false) {
+  async function loadCollections(page = 1, force = false, afterWrite = false) {
     if (!bridge) return;
-    const revision = ++accountRequest.current;
-    setCollectionBusy(true); setAccountError('');
+    const revision = ++metadataRequest.current, account = profileRef.current?.id;
+    const isCurrent = () => mounted.current && revision === metadataRequest.current && account === profileRef.current?.id;
+    setCollectionBusy(true); setCollectionError('');
     try {
-      const result = await bridge.neteasePlaylists(page, force);
-      if (!mounted.current || revision !== accountRequest.current) return;
-      setCollections(result.items); setCollectionPage(result.page); setCollectionsMore(result.hasMore);
+      const result = await refreshNeteaseCollections(number => bridge.neteasePlaylists(number, force), {
+        page, all: live.current.visibility?.account === account && Boolean(live.current.visibility?.ids?.length), isCurrent,
+      });
+      if (!result?.current || !isCurrent()) return;
+      setCollections(result.current.items); setCollectionPage(result.current.page); setCollectionsMore(result.current.hasMore);
+      if (result.directory && account) setDirectory({ account, items: result.directory });
+      setCollectionError('');
     } catch (value) {
-      if (mounted.current && revision === accountRequest.current) setAccountError(message(value));
+      if (isCurrent()) setCollectionError(afterWrite
+        ? `修改已生效，歌单列表暂未刷新。${message(value)}；可点击右上角刷新，无需重复修改。` : message(value));
     } finally {
-      if (mounted.current && revision === accountRequest.current) setCollectionBusy(false);
+      if (isCurrent()) setCollectionBusy(false);
     }
   }
   async function refreshAccount(force = false) {
     if (!bridge) { setAccountReady(true); return; }
     const revision = ++accountRequest.current;
-    setAccountError('');
+    // Invalidate earlier post-write refreshes before waiting for account verification.
+    const directoryRevision = ++metadataRequest.current;
+    setAccountError(''); setCollectionError(''); setCollectionBusy(true);
     try {
       const result = await bridge.neteaseAccount(force);
       if (!mounted.current || revision !== accountRequest.current) return;
@@ -302,23 +310,21 @@ export const NeteasePage = memo(function NeteasePage({ search, active, enabled, 
       setProfile(result.profile); setAccountReady(true);
       if (result.profile) {
         await loadCollections(collectionPage, force);
-        if (force && visibility?.account === result.profile.id && visibility.ids?.length) {
-          const account = result.profile.id;
-          const items = await loadNeteaseDirectory(page => bridge.neteasePlaylists(page, true),
-            () => mounted.current && profileRef.current?.id === account);
-          if (items && mounted.current && profileRef.current?.id === account) setDirectory({ account, items });
-        }
       }
       else setCollections([]);
     } catch (value) {
       if (mounted.current && revision === accountRequest.current) {
         setAccountError(message(value)); setAccountReady(true);
       }
+    } finally {
+      if (mounted.current && revision === accountRequest.current && directoryRevision === metadataRequest.current) setCollectionBusy(false);
     }
   }
   async function logout() {
     if (!bridge) return;
     accountRequest.current++;
+    metadataRequest.current++;
+    setCollectionBusy(false);
     try {
       await bridge.neteaseLogout();
     } catch (value) { if (mounted.current) setAccountError(message(value)); }
@@ -458,6 +464,7 @@ export const NeteasePage = memo(function NeteasePage({ search, active, enabled, 
         </> : <button className="command" disabled={!accountReady} onClick={() => setLogin(true)}><QrCode size={16} />扫码登录</button>}
     </div>
     {accountError && <p className="netease-error" role="alert">{accountError}</p>}
+    {collectionError && <p className="netease-error" role="alert">{collectionError}</p>}
       {visibilityError && <div className="netease-error" role="alert"><span>{visibilityError}</span>
         <button className="icon-button" title="重试" aria-label="重试网易云歌单显示设置" onClick={() => setVisibilityAttempt(value => value + 1)}><RefreshCcw size={16} /></button></div>}
       {orderError && <div className="netease-error" role="alert"><span>{orderError}</span>

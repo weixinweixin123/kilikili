@@ -258,6 +258,50 @@ test('account network failures back off instead of retrying every second', () =>
   assert.equal(attempts, 2);
 }));
 
+test('a rate-limited directory page stops the refresh cycle and resumes after the shared pause', () => fixture(async ({ create, service, state }) => {
+  const cache = create();
+  await cache.account(); await cache.playlists(); await cache.playlist('99');
+  const playlists = service.playlists;
+  let limitedUntil = 0, rejected = false;
+  service.rateLimitedUntil = () => limitedUntil;
+  service.playlists = async page => {
+    const result = await playlists(page);
+    if (page === 2 && !rejected) {
+      rejected = true; limitedUntil = state.time + 60000;
+      throw Object.assign(new Error('rate limit'), { code: 'NETEASE_RATE_LIMITED' });
+    }
+    return result;
+  };
+  state.time += 31 * 60000; state.more = true; state.name = 'Updated'; state.calls.length = 0;
+  cache.start(); await turn();
+  state.timers.find(timer => timer.delay === 1500 && !timer.cleared).callback();
+  await cache.refreshDue(); await turn();
+  assert.deepEqual(state.calls, ['account', 'd:1', 'd:2']);
+  assert.deepEqual(state.updates, [], 'incomplete directory is not published');
+  assert.equal((await cache.account()).profile.id, '42');
+  assert.equal((await cache.playlist('99')).name, 'Original');
+  await cache.refreshDue();
+  assert.deepEqual(state.calls, ['account', 'd:1', 'd:2']);
+  const resume = state.timers.findLast(timer => timer.delay === 60000 && !timer.cleared);
+  assert.ok(resume);
+  state.time = limitedUntil;
+  resume.callback(); await cache.refreshDue(); await turn();
+  assert.deepEqual(state.calls, ['account', 'd:1', 'd:2', 'account', 'd:2', 'p:99:1']);
+  assert.deepEqual(state.updates.map(update => update.kind), ['directory', 'playlist']);
+}));
+
+test('playback and comment restrictions do not pause unrelated metadata refreshes', () => fixture(async ({ create, service, state }) => {
+  const cache = create();
+  await cache.account(); await cache.playlists();
+  state.time += 31 * 60000; state.calls.length = 0;
+  service.rateLimitedUntil = names => {
+    assert.deepEqual(names, ['login_status', 'user_playlist', 'playlist_detail', 'song_detail']);
+    return names.some(name => ['song_url_v1', 'comment_new'].includes(name)) ? state.time + 60000 : 0;
+  };
+  await cache.refreshDue();
+  assert.deepEqual(state.calls, ['account', 'd:1']);
+}));
+
 test('the periodic timer refreshes due pages automatically and can stop/resume', () => fixture(async ({ create, state }) => {
   const cache = create({ loadMinutes: async () => 1 });
   await cache.account(); await cache.playlists(); await cache.playlist('99');
@@ -395,4 +439,13 @@ test('create/delete management events retain sanitized capability metadata and i
   assert.equal(disk.entries.length, 1);
   assert.equal(disk.entries[0].value.canManage, true);
   assert.ok(!JSON.stringify(disk).includes('PRIVATE'));
+}));
+
+test('confirmed renames publish the new title even when the following directory read fails', () => fixture(async ({ create, service, state }) => {
+  const cache = create(); await cache.account(); await cache.playlists();
+  service.managePlaylist = async () => ({ account: '42', id: '99', operation: 'rename', renamed: 'Renamed' });
+  state.fail = true;
+  await cache.managePlaylist({});
+  assert.deepEqual(state.updates, [{ account: '42', kind: 'invalidated', id: '99', renamed: 'Renamed' }]);
+  await assert.rejects(cache.playlists(1, true), /offline/);
 }));

@@ -53,7 +53,7 @@ function createNeteaseApi({ WorkerClass = Worker, idleMs = 30000, requestTimeout
   const api = Object.fromEntries(methods.map(name => [name, input => new Promise((resolve, reject) => {
     const instance = start(), id = ++sequence;
     const timer = setTimeout(() => {
-      pending.delete(id); reject(new Error('网易云请求超时')); scheduleIdle();
+      pending.delete(id); reject(Object.assign(new Error('网易云请求超时'), { code: 'ETIMEDOUT' })); scheduleIdle();
     }, requestTimeoutMs);
     pending.set(id, { resolve, reject, timer, instance });
     try { instance.postMessage({ id, name, input }); }

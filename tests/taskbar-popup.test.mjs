@@ -45,7 +45,8 @@ test('popup positions inside work area across bottom, top, side taskbars and neg
 
 function fixture(t, options = {}) {
   t.mock.timers.enable({ apis: ['setInterval', 'setTimeout', 'Date'], now: 10000 });
-  const host = { isDestroyed: () => false };
+  let closeRequests = 0;
+  const host = { isDestroyed: () => false, close: () => { closeRequests++; } };
   const requests = [], windows = [], errors = [];
   let invalidations = 0, snapshots = 0;
   let blockers = [], dismissals = 0;
@@ -94,7 +95,7 @@ function fixture(t, options = {}) {
   });
   t.after(() => controller.dispose());
   controller.update(state);
-  return { controller, desktop, requests, windows, errors, invalidations: () => invalidations,
+  return { controller, host, desktop, requests, windows, errors, closeRequests: () => closeRequests, invalidations: () => invalidations,
     snapshots: () => snapshots, factoryAttempts: () => factoryAttempts, pauses: () => pauses, resets: () => resets,
     fail(value = true) { failure = value ? new Error('temporary desktop failure') : undefined; },
     block() { blockers = [{ className: 'TaskListThumbnailWnd' }]; }, dismissals: () => dismissals,
@@ -400,6 +401,33 @@ test('popup bridge trust is limited to its own top frame and navigation URL', t 
   assert.equal(f.controller.isTrusted({ sender: wc, senderFrame: { url: wc.mainFrame.url } }), false);
   wc.mainFrame.url = 'https://example.com/';
   assert.equal(f.controller.isTrusted({ sender: wc, senderFrame: wc.mainFrame }), false);
+});
+
+test('popup exit uses the host close flow without a playable track and rejects other senders', t => {
+  const f = fixture(t);
+  f.ready(); f.controller.thumbnailRequested(); f.advance(120);
+  const wc = f.windows[0].webContents;
+  const trusted = { sender: wc, senderFrame: wc.mainFrame };
+  for (const event of [{ sender: {}, senderFrame: wc.mainFrame },
+    { sender: wc, senderFrame: { url: wc.mainFrame.url } }]) {
+    assert.equal(f.controller.closeApp(event), false);
+  }
+  const url = wc.mainFrame.url;
+  wc.mainFrame.url = 'https://example.com/';
+  assert.equal(f.controller.closeApp(trusted), false);
+  wc.mainFrame.url = url;
+  assert.equal(f.closeRequests(), 0);
+  assert.equal(f.windows[0].visible, true);
+  f.controller.update({ available: false, locked: true, sourceKey: '' });
+  assert.equal(f.controller.closeApp(trusted), true);
+  assert.equal(f.closeRequests(), 1);
+  assert.equal(f.windows[0].visible, false);
+  assert.deepEqual(f.requests, [], 'exit does not depend on renderer playback acknowledgements');
+  f.host.isDestroyed = () => true;
+  assert.equal(f.controller.closeApp(trusted), false);
+  f.controller.dispose();
+  assert.equal(f.controller.closeApp(trusted), false);
+  assert.equal(f.closeRequests(), 1);
 });
 
 test('collect acknowledgement rejects failures and invalidates pending requests when the song changes', async t => {

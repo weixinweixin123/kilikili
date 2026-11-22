@@ -19,7 +19,13 @@ export function NeteaseRefreshSettings() {
       if (value) lastInterval.current = value;
       setDraft(String(lastInterval.current)); setReady(true);
     }).catch(() => { if (mounted.current) setError('无法读取歌单刷新设置'); });
-    return () => { mounted.current = false; };
+    const off = bridge?.onSyncedSettingsChanged?.(settings => {
+      revision.current++;
+      setMinutes(settings.neteaseRefreshMinutes);
+      if (settings.neteaseRefreshMinutes) lastInterval.current = settings.neteaseRefreshMinutes;
+      setDraft(String(lastInterval.current)); setReady(true);
+    });
+    return () => { mounted.current = false; off?.(); };
   }, []);
   async function save(value: number) {
     const id = ++revision.current;

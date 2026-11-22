@@ -1,6 +1,36 @@
 import type { MusicLibrary, VideoTrack } from '../shared/library.mjs';
 import type { ListeningQueue } from '../shared/listening.mjs';
 
+export interface LibrarySnapshot { library: MusicLibrary | null; revision: number; }
+export type BindingProvider = 'netease' | 'bilibili';
+export interface PlaylistBinding {
+  id: string; playlistId: string; provider: BindingProvider; sourceId: string; name: string;
+  lastCheckedAt: number; added: number; unavailable: number; error: string;
+}
+export interface PlaylistBindingsState { busy: boolean; bindings: PlaylistBinding[]; }
+export interface LibrarySyncStatus {
+  enabled: boolean;
+  backend: 'folder' | 'baidu';
+  settingsEnabled: boolean;
+  directory: string;
+  busy: boolean;
+  lastSyncedAt: number;
+  error: string;
+  devices: number;
+}
+export interface BaiduDriveStatus {
+  configured: boolean;
+  clientId: string;
+  appName: string;
+  loggedIn: boolean;
+  loggingIn: boolean;
+  account: { id: string; name: string } | null;
+  expiresAt: number;
+  scope: string;
+  directory: string;
+  error: string;
+}
+
 export interface WorkspaceState {
   version: number;
   mode: 'karaoke' | 'listen';
@@ -48,7 +78,7 @@ export interface NeteaseSongs { tracks: VideoTrack[]; page: number; total: numbe
 export interface NeteasePlaylist extends NeteaseSongs { id: string; name: string; cover: string; creatorId?: string; canManage?: boolean; }
 export interface NeteaseMutation { account: string; id: string; operation: string; warning?: string; }
 export type NeteaseMetadataUpdate = { account: string; kind: 'playlist'; result: NeteasePlaylist }
-  | { account: string; kind: 'invalidated'; id: string; ids?: string[]; deleted?: boolean; created?: NeteaseCollection }
+  | { account: string; kind: 'invalidated'; id: string; ids?: string[]; deleted?: boolean; created?: NeteaseCollection; renamed?: string }
   | { account: string; kind: 'directory'; pages: { items: NeteaseCollection[]; page: number; hasMore: boolean }[] };
 export interface NeteaseLyrics { original: string; translation: string; romanized: string; instrumental: boolean; }
 export interface RecentTrack { title: string; url: string; }
@@ -95,6 +125,13 @@ export interface GlobalShortcutStatus {
   error: string;
   recording: boolean;
 }
+export interface SyncedSettings {
+  theme: Theme; fontScale: number; fontFamily: string; pageScale: number; webTheme: WebTheme;
+  popupTiming: PopupTiming; playlistDisplay: PlaylistDisplay; trackIndicators: TrackIndicators;
+  selectOnTrackLocate: boolean; reorderAnimation: boolean; neteaseRefreshMinutes: number;
+  globalShortcuts: GlobalShortcutSettings; shortcutStatus?: GlobalShortcutStatus;
+  volumeLeveling: boolean; pauseOnLeaveVideo: boolean;
+}
 export interface TaskbarRequest {
   id: string;
   action: TaskbarAction | 'seek' | 'volume' | 'mute' | 'collect';
@@ -125,10 +162,13 @@ export interface TaskbarPopupBridge {
   interacting(value: boolean): void;
   hide(): void;
   openMain(): void;
+  closeApp(): void;
   onState(callback: (state: TaskbarPopupState) => void): () => void;
 }
 
 export interface DesktopBridge {
+  loadSyncedSettings(): Promise<SyncedSettings>;
+  onSyncedSettingsChanged(callback: (settings: SyncedSettings) => void): () => void;
   initialTheme: Theme;
   loadTheme(): Promise<Theme>;
   saveTheme(theme: Theme): Promise<Theme>;
@@ -137,7 +177,7 @@ export interface DesktopBridge {
   loadFontFamily(): Promise<string>;
   saveFontFamily(value: string): Promise<string>;
   loadPlaylistDisplay(): Promise<PlaylistDisplay>;
-  savePlaylistDisplay(value: PlaylistDisplay): Promise<PlaylistDisplay>;
+  savePlaylistDisplay(value: PlaylistDisplay, base?: PlaylistDisplay): Promise<PlaylistDisplay>;
   loadTrackIndicators(): Promise<TrackIndicators>;
   loadTrackLocateSelection(): Promise<boolean>;
   saveTrackLocateSelection(value: boolean): Promise<boolean>;
@@ -145,13 +185,13 @@ export interface DesktopBridge {
   saveReorderAnimation(value: boolean): Promise<boolean>;
   loadNeteaseRefreshMinutes(): Promise<number>;
   saveNeteaseRefreshMinutes(value: number): Promise<number>;
-  saveTrackIndicators(value: TrackIndicators): Promise<TrackIndicators>;
+  saveTrackIndicators(value: TrackIndicators, base?: TrackIndicators): Promise<TrackIndicators>;
   loadPageScale(): Promise<number>;
   savePageScale(value: number): Promise<number>;
   loadWebTheme(): Promise<WebTheme>;
   saveWebTheme(value: WebTheme): Promise<WebTheme>;
   loadPopupTiming(): Promise<PopupTiming>;
-  savePopupTiming(value: PopupTiming): Promise<PopupTiming>;
+  savePopupTiming(value: PopupTiming, base?: PopupTiming): Promise<PopupTiming>;
   loadGlobalShortcuts(): Promise<GlobalShortcutStatus>;
   saveGlobalShortcuts(value: GlobalShortcutSettings): Promise<GlobalShortcutStatus>;
   setGlobalShortcutRecording(value: boolean): Promise<GlobalShortcutStatus>;
@@ -215,9 +255,33 @@ export interface DesktopBridge {
   loadRecent(): Promise<RecentTrack[] | null>;
   saveRecent(tracks: RecentTrack[]): Promise<RecentTrack[]>;
   loadAudioSettings(): Promise<AudioSettings>;
-  saveAudioSettings(settings: AudioSettings): Promise<AudioSettings>;
+  saveAudioSettings(settings: Partial<AudioSettings>): Promise<AudioSettings>;
   loadLibrary(): Promise<MusicLibrary | null>;
   saveLibrary(library: MusicLibrary): Promise<MusicLibrary>;
+  loadLibraryState(): Promise<LibrarySnapshot>;
+  playlistBindingsStatus(): Promise<PlaylistBindingsState>;
+  listBindingSources(provider: BindingProvider): Promise<{ id: string; name: string; count: number }[]>;
+  bindPlaylistSource(input: { playlistId: string; provider: BindingProvider; source: string }): Promise<PlaylistBindingsState>;
+  removePlaylistBinding(id: string): Promise<PlaylistBindingsState>;
+  syncPlaylistBindings(playlistId: string): Promise<PlaylistBindingsState>;
+  onPlaylistBindingsChanged(callback: (state: PlaylistBindingsState) => void): () => void;
+  saveLibraryState(library: MusicLibrary, base: MusicLibrary | null): Promise<LibrarySnapshot>;
+  onLibraryChanged(callback: (snapshot: LibrarySnapshot) => void): () => void;
+  librarySyncStatus(): Promise<LibrarySyncStatus>;
+  baiduDriveStatus(): Promise<BaiduDriveStatus>;
+  configureBaiduDrive(config: { clientId: string; appName: string }): Promise<BaiduDriveStatus>;
+  loginBaiduDrive(): Promise<BaiduDriveStatus>;
+  enableBaiduDrive(): Promise<LibrarySyncStatus>;
+  logoutBaiduDrive(): Promise<BaiduDriveStatus>;
+  onBaiduDriveStatus(callback: (state: BaiduDriveStatus) => void): () => void;
+  chooseLibrarySyncDirectory(): Promise<LibrarySyncStatus | null>;
+  setLibrarySyncEnabled(enabled: boolean): Promise<LibrarySyncStatus>;
+  setSettingsSyncEnabled(enabled: boolean): Promise<LibrarySyncStatus>;
+  syncLibrary(): Promise<LibrarySyncStatus>;
+  openLibrarySyncDirectory(): Promise<void>;
+  exportLibrary(): Promise<boolean>;
+  importLibrary(): Promise<boolean>;
+  onLibrarySyncStatus(callback: (state: LibrarySyncStatus) => void): () => void;
   loadWorkspace(): Promise<WorkspaceState>;
   saveWorkspace(state: WorkspaceState): Promise<WorkspaceState>;
   videoMetadata(url: string): Promise<VideoTrack | null>;

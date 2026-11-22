@@ -114,7 +114,7 @@ test('NetEase recognition sanitizes, deduplicates and limits results; empty/fail
   assert.equal(found.length, 5);
   assert.deepEqual(found.map(t => t.url), [1, 2, 3, 4, 5].map(id => `kilikili-netease:${id}`));
   empty = true; assert.deepEqual(await service.matchAudio('YWJjZA==', 8), []);
-  fail = true; await assert.rejects(service.matchAudio('YWJjZA==', 8), /网易云请求失败/);
+  fail = true; await assert.rejects(service.matchAudio('YWJjZA==', 8), /网易云连接失败/);
 });
 test('late permission grants are stopped after cancellation', async () => {
   const gate = deferred(), controller = new AbortController();

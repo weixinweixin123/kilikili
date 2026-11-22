@@ -10,16 +10,26 @@ export function TaskbarPopupSettings() {
   const [error, setError] = useState('');
   const revision = useRef(0);
   const draft = useRef(timing);
+  const savedTiming = useRef(timing);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mounted = useRef(false);
   useEffect(() => {
     mounted.current = true;
     void bridge?.loadPopupTiming().then(value => {
-      if (mounted.current) { draft.current = value; setTiming(value); setReady(true); }
+      if (mounted.current) { savedTiming.current = value; draft.current = value; setTiming(value); setReady(true); }
     }).catch(() => { if (mounted.current) setError('无法读取悬浮窗设置'); });
+    const off = bridge?.onSyncedSettingsChanged?.(settings => {
+      const next = { ...settings.popupTiming };
+      for (const key of Object.keys(next) as (keyof PopupTiming)[]) {
+        if (timer.current && draft.current[key] !== savedTiming.current[key]) Object.assign(next, { [key]: draft.current[key] });
+      }
+      revision.current++; savedTiming.current = settings.popupTiming;
+      draft.current = next; setTiming(next); setReady(true);
+    });
     return () => {
+      off?.();
       mounted.current = false;
-      if (timer.current) { clearTimeout(timer.current); void bridge?.savePopupTiming(draft.current).catch(() => {}); }
+      if (timer.current) { clearTimeout(timer.current); void bridge?.savePopupTiming(draft.current, savedTiming.current).catch(() => {}); }
     };
   }, []);
   function change<K extends keyof PopupTiming>(key: K, value: PopupTiming[K]) {
@@ -29,8 +39,9 @@ export function TaskbarPopupSettings() {
     if (timer.current) clearTimeout(timer.current);
     timer.current = setTimeout(() => {
       timer.current = null;
-      void bridge?.savePopupTiming(next).then(saved => {
-        if (mounted.current && id === revision.current) { draft.current = saved; setTiming(saved); }
+      const request = revision.current;
+      void bridge?.savePopupTiming(draft.current, savedTiming.current).then(saved => {
+        if (mounted.current && request === revision.current) { savedTiming.current = saved; draft.current = saved; setTiming(saved); }
       }).catch(() => { if (mounted.current && id === revision.current) setError('悬浮窗设置保存失败'); });
     }, key === 'enabled' ? 0 : 160);
   }

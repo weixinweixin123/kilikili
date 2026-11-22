@@ -15,7 +15,7 @@ const song = id => ({ id, name: `歌曲${id}`, ar: [{ name: '歌手' }], al: { p
 const track = id => neteaseTrack(song(id));
 const ok = body => Promise.resolve({ body: { code: 200, ...body } });
 const deferred = () => { let resolve; const promise = new Promise(r => { resolve = r; }); return { promise, resolve }; };
-function fixture(overrides = {}, authOverrides = {}) {
+function fixture(overrides = {}, authOverrides = {}, options = {}) {
   const calls = [], saves = [];
   const api = new Proxy(overrides, { get: (target, name) => input => {
     calls.push({ name, input });
@@ -23,7 +23,7 @@ function fixture(overrides = {}, authOverrides = {}) {
   } });
   return { service: createNeteaseService({ api, auth: {
     load: async () => '', save: async value => { saves.push(value); }, flush: async () => {}, ...authOverrides,
-  }, timeout: 100 }), calls, saves };
+  }, timeout: 100, directoryRetryDelayMs: 0, ...options }), calls, saves };
 }
 
 test('logout invalidates a late playlist response before requesting song details', async () => {
@@ -229,7 +229,7 @@ test('stream resolver enforces permissions and exact official identity without a
   item = { ...item, id: 2 };
   await assert.rejects(service.stream('kilikili-netease:1'), /不可播放/);
   await assert.rejects(service.stream('https://evil.test/a.mp3'), /无效/);
-  assert.ok(calls.every(call => call.name === 'song_url_v1' && call.input.level === 'standard'));
+  assert.ok(calls.every(call => call.name === 'song_url_v1' && call.input.level === 'standard' && call.input.crypto === 'weapi'));
 });
 test('errors and timeouts are sanitized; private response and cookie never escape', async () => {
   for (const endpoint of [
@@ -241,4 +241,114 @@ test('errors and timeouts are sanitized; private response and cookie never escap
     const { service } = fixture({ cloudsearch: endpoint });
     await assert.rejects(service.search('test'), error => !error.message.includes('secret') && /网易云/.test(error.message));
   }
+});
+
+test('playback rejection pauses repeat playback requests while search and cached lyrics remain available', async () => {
+  let time = 1000, blocked = true;
+  const { service, calls } = fixture({
+    song_url_v1: () => blocked ? Promise.reject({ body: { code: -460, message: 'PRIVATE' } })
+      : ok({ data: [{ id: 1, code: 200, url: 'https://m701.music.126.net/test.mp3' }] }),
+    lyric: () => ok({ lrc: { lyric: 'cached lyric' } }),
+  }, {}, { now: () => time });
+  const identity = 'kilikili-netease:1';
+  assert.equal((await service.lyrics(identity)).original, 'cached lyric');
+  await assert.rejects(service.stream(identity), { code: 'NETEASE_RATE_LIMITED', message: /播放请求，约 60 秒后/ });
+  const until = service.rateLimitedUntil();
+  time += 5000;
+  await assert.rejects(service.stream(identity), /约 55 秒/);
+  assert.deepEqual((await service.search('track')).tracks, []);
+  assert.equal((await service.lyrics(identity)).original, 'cached lyric');
+  assert.deepEqual(calls.map(({ name }) => name), ['lyric', 'song_url_v1', 'cloudsearch']);
+  assert.equal(service.rateLimitedUntil(), until, 'blocked clicks must not extend the pause');
+  time = until; blocked = false;
+  assert.equal(await service.stream(identity), 'https://m701.music.126.net/test.mp3');
+  assert.deepEqual(calls.map(({ name }) => name), ['lyric', 'song_url_v1', 'cloudsearch', 'song_url_v1']);
+});
+
+test('a metadata rejection does not block playback; frequency limits still pause all API requests', async () => {
+  for (const code of [-460, 429]) {
+    const { service, calls } = fixture({
+      cloudsearch: () => Promise.reject({ body: { code } }),
+      song_url_v1: () => ok({ data: [{ id: 1, code: 200, url: 'https://m701.music.126.net/test.mp3' }] }),
+    });
+    await assert.rejects(service.search('track'), { code: 'NETEASE_RATE_LIMITED' });
+    await assert.rejects(service.search('track'), { code: 'NETEASE_RATE_LIMITED' });
+    if (code === 429) {
+      await assert.rejects(service.stream('kilikili-netease:1'), { code: 'NETEASE_RATE_LIMITED' });
+      assert.deepEqual(calls.map(({ name }) => name), ['cloudsearch']);
+    } else {
+      assert.equal(await service.stream('kilikili-netease:1'), 'https://m701.music.126.net/test.mp3');
+      assert.deepEqual(calls.map(({ name }) => name), ['cloudsearch', 'song_url_v1']);
+      assert.equal(service.rateLimitedUntil(['login_status', 'user_playlist', 'playlist_detail', 'song_detail']), 0);
+    }
+  }
+});
+
+test('web playback uses the current login cookie and never retries a rejected song with another identity', async () => {
+  const { service, calls } = fixture({ song_url_v1: input => {
+    assert.equal(input.crypto, 'weapi'); assert.equal(input.cookie, 'MUSIC_U=private');
+    return Promise.reject({ body: { code: -460 } });
+  } }, { load: async () => 'MUSIC_U=private' });
+  await assert.rejects(service.stream('kilikili-netease:1'), { code: 'NETEASE_RATE_LIMITED' });
+  assert.equal(calls.length, 1);
+});
+
+test('resolved account restrictions preserve the last valid profile and cached lyrics', async () => {
+  let time = 1000, code = 200;
+  const { service, calls } = fixture({
+    login_status: () => ({ body: { data: code === 200 ? { code, profile: { userId: 42 } } : { code } } }),
+    lyric: () => ok({ lrc: { lyric: 'cached lyric' } }),
+  }, {}, { now: () => time });
+  assert.equal((await service.account()).profile.id, '42');
+  await service.lyrics('kilikili-netease:1');
+  for (const restriction of [-460, 429]) {
+    code = restriction;
+    await assert.rejects(service.account(), { code: 'NETEASE_RATE_LIMITED' });
+    assert.equal((await service.lyrics('kilikili-netease:1')).original, 'cached lyric');
+    time = service.rateLimitedUntil();
+    await service.playlists();
+  }
+  assert.deepEqual(calls.map(({ name }) => name), ['login_status', 'lyric', 'login_status', 'user_playlist', 'login_status', 'user_playlist']);
+});
+
+test('directory reads retry a temporary failure once without repeating a successful mutation', async () => {
+  let reads = 0;
+  const { service, calls } = fixture({
+    login_status: () => ok({ profile: { userId: 42 } }),
+    playlist_create: () => ok({ id: 99 }),
+    user_playlist: () => ++reads === 1 ? Promise.reject({ body: { code: 502, msg: 'PRIVATE' }, cookie: 'PRIVATE' })
+      : ok({ playlist: [{ id: 99, name: 'New' }] }),
+  }, { load: async () => 'MUSIC_U=PRIVATE' });
+  await service.managePlaylist({ account: '42', operation: 'create', name: 'New' });
+  assert.equal((await service.playlists()).items[0].name, 'New');
+  assert.equal(reads, 2); assert.equal(calls.filter(call => call.name === 'playlist_create').length, 1);
+});
+
+test('directory failure reports bounded safe causes and does not retry auth, rate or malformed responses', async () => {
+  for (const [code, pattern, count] of [[301, /登录已失效/, 1], [-460, /限制/, 1], [429, /过于频繁/, 1],
+    [503, /服务暂不可用（503）/, 2], [400, /接口返回异常（400）/, 1]]) {
+    let reads = 0;
+    const { service } = fixture({ login_status: () => ok({ profile: { userId: 42 } }),
+      user_playlist: () => { reads++; return Promise.reject({ body: { code, msg: 'PRIVATE' }, cookie: 'PRIVATE' }); } });
+    await assert.rejects(service.playlists(), error => pattern.test(error.message) && !error.message.includes('PRIVATE'));
+    assert.equal(reads, count);
+  }
+  const { service, calls } = fixture({ login_status: () => ok({ profile: { userId: 42 } }), user_playlist: async () => ({ body: null }) });
+  await assert.rejects(service.playlists(), /返回的数据异常/);
+  assert.equal(calls.filter(call => call.name === 'user_playlist').length, 1);
+});
+
+test('directory timeouts recover once and an account change cancels the delayed retry', async () => {
+  let reads = 0;
+  const recovered = fixture({ login_status: () => ok({ profile: { userId: 42 } }),
+    user_playlist: () => ++reads === 1 ? new Promise(() => {}) : ok({ playlist: [] }),
+  }, {}, { timeout: 10 });
+  assert.deepEqual((await recovered.service.playlists()).items, []); assert.equal(reads, 2);
+  const entered = deferred();
+  const changed = fixture({ login_status: () => ok({ profile: { userId: 42 } }),
+    user_playlist: () => { entered.resolve(); return Promise.reject({ body: { code: 502 } }); },
+  }, {}, { directoryRetryDelayMs: 10 });
+  const pending = changed.service.playlists(); await entered.promise; await changed.service.logout();
+  await assert.rejects(pending, /账号已变更/);
+  assert.equal(changed.calls.filter(call => call.name === 'user_playlist').length, 1);
 });

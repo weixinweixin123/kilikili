@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { MAX_PLAYLIST_TRACKS } from '../shared/library.mjs';
 import { enqueueNext, normalizeQueue, normalizeWorkspace, reorderQueue, replaceQueueTracks, upcomingTrackIndex } from '../shared/listening.mjs';
 
 test('prefetched next selection honors scheduled, end of list, repeat and reserved shuffle choice', () => {
@@ -48,9 +49,9 @@ test('play next moves existing entries without duplication and preserves current
   assert.deepEqual(next.past, [1, 3]);
   assert.equal(enqueueNext(original, track(2)), original);
   assert.equal(enqueueNext(null, track(1)).tracks.length, 1);
-  const full = { ...original, tracks: Array.from({ length: 500 }, (_, index) => track(index + 1)) };
-  assert.throws(() => enqueueNext(full, track(501)), /已满/);
-  assert.equal(enqueueNext(full, track(500)).tracks.length, 500);
+  const full = { ...original, tracks: Array.from({ length: MAX_PLAYLIST_TRACKS }, (_, index) => track(index + 1)) };
+  assert.throws(() => enqueueNext(full, track(MAX_PLAYLIST_TRACKS + 1)), /已满/);
+  assert.equal(enqueueNext(full, track(MAX_PLAYLIST_TRACKS)).tracks.length, MAX_PLAYLIST_TRACKS);
 });
 
 test('restored queue normalizes URLs, preserves current after dropping invalid entries, and bounds history', () => {

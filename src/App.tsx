@@ -10,6 +10,7 @@ import { KaraokeAudio } from './audio';
 import { SingingRecorder } from './recorder.mjs';
 import { RecordingPanel } from './RecordingPanel';
 import { PlaylistDialog, PlaylistSidebar, PlaylistView, TrashView, type LibraryDialog, type TrackReveal } from './MusicLibrary';
+import { PlaylistBindingsDialog } from './PlaylistBindingsDialog';
 import { PlaylistCleanupDialog } from './PlaylistCleanupDialog';
 import { InspirationView } from './InspirationView';
 import { useMusicLibrary } from './useMusicLibrary';
@@ -20,6 +21,7 @@ import { CommentsPanel } from './CommentsPanel';
 import { LyricsPage } from './LyricsPage';
 import { ActionMenu } from './ActionMenu';
 import { SettingsPage } from './SettingsPage';
+import type { AudioSettings, SyncedSettings } from './types';
 import { SeekBar } from './SeekBar';
 import { NeteasePage } from './NeteasePage';
 import { SearchProviderSelect } from './SearchProviderSelect';
@@ -100,6 +102,7 @@ export function App({ initialNotice = '', initialFontScale = 1, initialFontFamil
   const [pauseOnLeaveVideo, setPauseOnLeaveVideo] = useState(false);
   const [audioConnected, setAudioConnected] = useState(false);
   const [audioSettingsReady, setAudioSettingsReady] = useState(!bridge);
+  const savedAudioSettings = useRef<AudioSettings | null>(null);
   const [repeat, setRepeat] = useState(false);
   const [presentation, setPresentation] = useState<Presentation>('page');
   const [displayBusy, setDisplayBusy] = useState(false);
@@ -309,7 +312,7 @@ export function App({ initialNotice = '', initialFontScale = 1, initialFontFamil
     setPlaylistDisplaySaving(true);
     setPlaylistDisplay(next);
     try {
-      if (bridge) await bridge.savePlaylistDisplay(next);
+      if (bridge) await bridge.savePlaylistDisplay(next, playlistDisplay);
       else localStorage.setItem('kilikili:playlist-display', JSON.stringify(next));
     } catch (error) { setPlaylistDisplay(playlistDisplay); fail(error); }
     finally { setPlaylistDisplaySaving(false); }
@@ -320,7 +323,7 @@ export function App({ initialNotice = '', initialFontScale = 1, initialFontFamil
     setTrackIndicatorsSaving(true);
     setTrackIndicators(next);
     try {
-      if (bridge) await bridge.saveTrackIndicators(next);
+      if (bridge) await bridge.saveTrackIndicators(next, trackIndicators);
       else localStorage.setItem('kilikili:track-indicators', JSON.stringify(next));
     } catch (error) { setTrackIndicators(trackIndicators); fail(error); }
     finally { setTrackIndicatorsSaving(false); }
@@ -367,6 +370,7 @@ export function App({ initialNotice = '', initialFontScale = 1, initialFontFamil
     let active = true;
     bridge.loadAudioSettings().then((settings) => {
       if (!active) return;
+      savedAudioSettings.current = settings;
       setVolume(settings.volume);
       setMuted(settings.muted);
       setVolumeLeveling(settings.volumeLeveling === true);
@@ -380,9 +384,36 @@ export function App({ initialNotice = '', initialFontScale = 1, initialFontFamil
 
   useEffect(() => {
     if (audioSettingsReady && bridge) {
-      void bridge.saveAudioSettings({ volume, muted, volumeLeveling, pauseOnLeaveVideo }).catch(fail);
+      const next = { volume, muted, volumeLeveling, pauseOnLeaveVideo };
+      const previous = savedAudioSettings.current;
+      const patch = Object.fromEntries((Object.keys(next) as (keyof AudioSettings)[])
+        .filter(key => !previous || previous[key] !== next[key]).map(key => [key, next[key]]));
+      savedAudioSettings.current = next;
+      if (Object.keys(patch).length) void bridge.saveAudioSettings(patch).catch(fail);
     }
   }, [volume, muted, volumeLeveling, pauseOnLeaveVideo, audioSettingsReady]);
+
+  useEffect(() => {
+    if (!bridge?.onSyncedSettingsChanged) return;
+    let active = true, received = false;
+    const accept = (settings: SyncedSettings) => {
+      if (!active) return;
+      setTheme(settings.theme); applyTheme(settings.theme);
+      setFontScale(settings.fontScale);
+      document.documentElement.style.setProperty('--font-scale', String(settings.fontScale));
+      setFontFamily(settings.fontFamily);
+      document.documentElement.style.setProperty('--app-font-family', fontStack(settings.fontFamily));
+      setPageScale(settings.pageScale); setWebTheme(settings.webTheme);
+      setPlaylistDisplay(settings.playlistDisplay); setTrackIndicators(settings.trackIndicators);
+      setSelectOnTrackLocate(settings.selectOnTrackLocate); setReorderAnimation(settings.reorderAnimation);
+      if (savedAudioSettings.current) savedAudioSettings.current = { ...savedAudioSettings.current,
+        volumeLeveling: settings.volumeLeveling, pauseOnLeaveVideo: settings.pauseOnLeaveVideo };
+      setVolumeLeveling(settings.volumeLeveling); setPauseOnLeaveVideo(settings.pauseOnLeaveVideo);
+    };
+    const off = bridge.onSyncedSettingsChanged(settings => { received = true; accept(settings); });
+    void bridge.loadSyncedSettings().then(settings => { if (!received) accept(settings); }).catch(fail);
+    return () => { active = false; off(); };
+  }, []);
 
   useEffect(() => {
     if (!bridge) return;
@@ -1259,6 +1290,7 @@ export function App({ initialNotice = '', initialFontScale = 1, initialFontFamil
     {notice && <div className="toast" role="status"><span>{notice}</span><IconButton icon={X} label="关闭提示" onClick={() => setNotice('')} /></div>}
     {libraryDialog && (libraryDialog.type === 'cleanup'
       ? <PlaylistCleanupDialog playlist={libraryDialog.playlist} onClose={closeLibraryDialog} onConfirm={library.removeTracks} />
+      : libraryDialog.type === 'bindings' ? <PlaylistBindingsDialog playlist={libraryDialog.playlist} onClose={closeLibraryDialog} />
       : <PlaylistDialog dialog={libraryDialog} playlists={library.library.playlists} onClose={closeLibraryDialog}
         onCreate={library.create} onRename={library.rename} onRenameTrack={library.renameTrack} onRenameArtist={library.renameArtist} onDelete={library.remove} onEmptyTrash={library.emptyTrash} onAdd={library.add} onAddMany={library.addMany} onNotice={setNotice} />)}
     {footerMenu && listeningTrack && <ActionMenu position={footerMenu} onClose={closeFooterMenu} actions={[

@@ -87,6 +87,13 @@ function createUiSettingsStore(filePath) {
     return write;
   }
   return {
+    async snapshot() { await pending; return read(); },
+    // Called only with the explicitly validated cross-device preference allowlist.
+    saveSynced(patch) {
+      const allowed = ['fontScale', 'fontFamily', 'pageScale', 'webTheme', 'popupTiming', 'playlistDisplay', 'trackIndicators',
+        'selectOnTrackLocate', 'reorderAnimation', 'neteaseRefreshMinutes', 'globalShortcuts'];
+      return save(Object.fromEntries(allowed.filter(key => Object.hasOwn(patch, key)).map(key => [key, patch[key]])));
+    },
     async loadGlobalShortcuts() {
       await pending;
       return (await read()).globalShortcuts;

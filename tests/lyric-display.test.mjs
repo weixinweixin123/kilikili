@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { findLyricMatches, lyricCopyText, normalizeLyricDisplay } from '../shared/lyric-display.mjs';
+import { findLyricMatches, lyricCopyText, lyricStyles, normalizeLyricDisplay } from '../shared/lyric-display.mjs';
 
 test('lyric display preferences validate saved data and clamp font size', () => {
   const defaults = { translation: true, romanized: false, size: 24, alignment: 'center', style: 'classic' };
@@ -13,7 +13,7 @@ test('lyric display preferences validate saved data and clamp font size', () => 
 });
 
 test('lyric styles migrate existing preferences and only accept named layouts', () => {
-  for (const style of ['classic', 'immersive']) {
+  for (const { id: style } of lyricStyles) {
     assert.deepEqual(normalizeLyricDisplay({ style, size: 30, alignment: 'left', romanized: true }),
       { style, size: 30, alignment: 'left', romanized: true, translation: true });
   }

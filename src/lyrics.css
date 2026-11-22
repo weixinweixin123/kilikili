@@ -159,3 +159,82 @@
   .lyrics-song-action svg, .lyrics-page .lyric-line { transition: none; }
   .lyrics-page[data-style="immersive"] .lyric-line { transition: none; }
 }
+
+/* Each timestamp belongs to its lyric row, so scrolling keeps them together. */
+.lyrics-page.lyrics-page { color: var(--text); background: radial-gradient(ellipse at 16% 40%, var(--pink-soft), transparent 58%), var(--surface); }
+.lyrics-artwork { display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 26px; padding-bottom: 20px; }
+.lyrics-album-image { flex: none; width: min(90%, 350px, calc(100cqh - 290px)); border-radius: 18px; box-shadow: 0 24px 64px #0003, 0 2px 8px #0001; }
+.lyrics-album-image img { object-fit: cover; }
+.lyrics-artwork-caption { text-align: center; max-width: 100%; padding: 0 12px; }
+.lyrics-artwork-caption strong { display: block; color: var(--text); font-size: 1.05rem; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lyrics-artwork-caption p { margin: 7px 0 0; color: var(--muted); font-size: .75rem; }
+.lyrics-viewport { position: relative; flex: 1; min-height: 0; container-type: size; }
+.lyrics-viewport .lyrics-scroll { height: 100%; }
+.lyrics-page .lyrics-lines { padding: 50cqh 4px; }
+.lyrics-page .lyric-line { position: relative; padding: 18px 88px 18px 12px; border-radius: 12px; transition: color .25s, background .25s; }
+.lyrics-page .lyric-line.current { text-shadow: 0 0 24px color-mix(in srgb, var(--pink-text) 14%, transparent); }
+.lyrics-page .lyric-line:hover:not(:disabled) { background: color-mix(in srgb, var(--text) 4%, transparent); }
+.lyrics-page .lyric-line:focus-visible { outline-offset: -3px; }
+.lyric-line-timeline { position: absolute; right: 8px; top: 50%; transform: translateY(-50%); display: flex; align-items: center; gap: 7px; width: 72px; opacity: 0; visibility: hidden; color: var(--muted); }
+.lyric-line-rule { flex: 1; border-top: 1px dashed currentColor; opacity: .5; }
+.lyric-line-time { display: inline-flex; align-items: center; gap: 4px; font-size: .7rem; font-weight: 500; letter-spacing: .02em; font-variant-numeric: tabular-nums; }
+.lyric-line:hover .lyric-line-timeline { opacity: 1; visibility: visible; color: var(--pink-text); }
+.lyrics-follow { right: 4px; bottom: 44px; border: 1px solid var(--line); border-radius: 50%; }
+.lyrics-seek-error { position: absolute; left: 50%; bottom: 76px; transform: translateX(-50%); padding: 8px 14px; border-radius: 8px; background: var(--surface); color: var(--danger); font-size: .75rem; box-shadow: 0 4px 18px #0002; white-space: nowrap; }
+.lyrics-display-options { width: 310px; border-radius: 16px; padding: 14px; box-shadow: 0 16px 48px #0003; }
+.lyrics-style-control { display: block; padding: 8px 0 14px; }
+.lyrics-style-control > span { display: block; margin: 0 0 10px 8px; color: var(--muted); font-size: .65rem; }
+.lyrics-style-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px 8px; }
+.lyrics-style-card { padding: 4px; border-radius: 10px; color: var(--text-secondary); font-size: .65rem; }
+.lyrics-style-card:hover { background: var(--surface-hover-soft); }
+.lyrics-style-card.active { color: var(--pink-text); background: var(--pink-soft); }
+.lyrics-style-swatch { position: relative; display: grid; place-items: center; height: 48px; border: 1px solid #ffffff18; border-radius: 7px; margin-bottom: 6px; color: #dec7ce; background: linear-gradient(135deg, #393137, #191b24); }
+.lyrics-style-swatch > svg + svg { position: absolute; right: 4px; bottom: 4px; border-radius: 50%; background: #e8c6cf; color: #36232d; padding: 1px; }
+[data-swatch="immersive"] .lyrics-style-swatch { color: #fff; background: linear-gradient(125deg, #785b82, #b17c68 52%, #3c3c63); }
+[data-swatch="vinyl"] .lyrics-style-swatch { color: #d9ae73; background: repeating-radial-gradient(circle at center, #252622 0 2px, #32312b 3px, #252622 4px 6px); }
+[data-swatch="focus"] .lyrics-style-swatch { color: #68677e; background: #ecebf3; }
+[data-swatch="paper"] .lyrics-style-swatch { color: #926c46; background: #eee1c9; }
+
+.lyrics-page[data-style="vinyl"] { --surface: #1d211f; --surface-inset: #171a18; --surface-hover-soft: #ffffff0a; --text: #f4ebdb; --text-secondary: #b9b5aa; --muted: #93978d; --line: #ffffff14; --pink-text: #e6bc81; --pink-soft: #e6bc8110; background: radial-gradient(ellipse at 22% 45%, #55533a52, transparent 62%), #1d211f; }
+.lyrics-page[data-style="vinyl"] .lyrics-album-image { position: relative; border-radius: 50%; width: min(100%, 390px, calc(100cqh - 280px)); background: repeating-radial-gradient(circle at center, #151716 0 2px, #272a27 3px, #171a18 4px 6px); border: 9px solid #141615; box-shadow: 0 28px 65px #0007, inset 0 0 0 1px #ffffff14; }
+.lyrics-page[data-style="vinyl"] .lyrics-album-image img { width: 48%; height: 48%; border-radius: 50%; }
+.lyrics-page[data-style="vinyl"] .lyrics-album-image::after { content: ''; position: absolute; top: 50%; left: 50%; width: 10px; height: 10px; transform: translate(-50%, -50%); border-radius: 50%; background: #171a18; border: 2px solid #ffffff38; }
+
+.lyrics-page[data-style="focus"] { background: radial-gradient(ellipse at 50% 20%, var(--pink-soft), transparent 65%), var(--surface); }
+.lyrics-page[data-style="focus"] .lyrics-artwork { display: none; }
+.lyrics-page[data-style="focus"] .lyrics-body { grid-template-columns: minmax(0, 1fr); padding-inline: 32px; }
+.lyrics-page[data-style="focus"] .lyrics-reader { width: min(100%, 820px); margin-inline: auto; }
+.lyrics-page[data-style="focus"] .lyric-line { font-weight: 550; letter-spacing: .035em; padding-block: 22px; }
+.lyrics-page[data-style="focus"] .lyric-line.current { font-weight: 750; color: var(--text); }
+
+.lyrics-page[data-style="paper"] { color-scheme: light; --surface: #f3ecdf; --surface-inset: #e8dfcf; --surface-hover-soft: #8a64350a; --text: #493c30; --text-secondary: #817360; --muted: #958571; --line: #80644826; --pink-text: #a25d3c; --pink-soft: #ad6f3510; --danger: #b44836; background: radial-gradient(ellipse at 10% 0, #fffcf2, transparent 65%), #f3ecdf; }
+.lyrics-page[data-style="paper"] .lyrics-album-image { border: 10px solid #fffbf1; border-bottom-width: 36px; border-radius: 2px; transform: rotate(-3deg); box-shadow: 0 16px 30px #6f55332b; }
+.lyrics-page[data-style="paper"] .lyric-line { font-family: 'Noto Serif SC', 'Source Han Serif SC', 'Songti SC', SimSun, serif; }
+.lyrics-page[data-style="paper"] .lyric-line.current { font-weight: 700; }
+.lyrics-page[data-style="paper"] .lyrics-reader { background: repeating-linear-gradient(transparent 0 43px, #9e825008 43px 44px); }
+
+.lyrics-page[data-style="immersive"] { --text: #fff; --muted: #ffffffa6; --line: #ffffff28; --pink-text: #fff; }
+.lyrics-page[data-style="immersive"] .lyrics-display-options { --text: #f4f4f7; --text-secondary: #d1d1db; --muted: #a6a6b7; --surface: #27272f; --surface-hover-soft: #ffffff0c; --pink-text: #f2b5d0; --pink-soft: #f2b5d014; --line: #ffffff20; }
+.lyrics-page[data-style="immersive"] .lyrics-artwork-caption { display: none; }
+.lyrics-page[data-style="immersive"] .lyrics-album-image { border-radius: 0; }
+
+@container (max-width: 780px) { .lyrics-artwork { display: none; } }
+@container (max-width: 600px) {
+  .lyrics-page[data-style="focus"] .lyrics-body { padding-inline: 12px; }
+  .lyrics-page .lyric-line { padding-left: 8px; padding-right: 78px; }
+  .lyric-line-timeline { right: 4px; width: 66px; gap: 5px; }
+  .lyric-line-time { font-size: .65rem; }
+}
+@container (max-width: 350px) {
+  .lyrics-page .lyric-line { padding-block: 12px; }
+  .lyrics-display-options { padding: 8px; border-radius: 10px; }
+}
+@container (max-height: 500px) {
+  .lyrics-artwork-caption { display: none; }
+  .lyrics-album-image, .lyrics-page[data-style="vinyl"] .lyrics-album-image { width: min(90%, 350px, calc(100cqh - 160px)); }
+}
+@container (max-height: 360px) { .lyrics-artwork { display: none; } }
+@container (max-height: 180px) {
+  .lyrics-page .lyric-line { padding-block: 4px; }
+}
+@media (prefers-reduced-motion: reduce) { .lyric-line-timeline, .lyrics-page .lyric-line { transition: none; } }

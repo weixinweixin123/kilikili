@@ -6,6 +6,7 @@ contextBridge.exposeInMainWorld('kilikiliTaskbar', {
   interacting: value => ipcRenderer.send('taskbar-popup:interacting', value === true),
   hide: () => ipcRenderer.send('taskbar-popup:hide'),
   openMain: () => ipcRenderer.send('taskbar-popup:open-main'),
+  closeApp: () => ipcRenderer.send('taskbar-popup:close-app'),
   onState: callback => {
     const listener = (_event, state) => callback(state);
     ipcRenderer.on('taskbar-popup:state', listener);

@@ -9,6 +9,7 @@ import { AccountSettings } from './AccountSettings';
 import { NeteaseRefreshSettings } from './NeteaseRefreshSettings';
 import { FontSettings } from './FontSettings';
 import { GlobalShortcutSettings } from './GlobalShortcutSettings';
+import { LibrarySyncSettings } from './LibrarySyncSettings';
 
 interface Props {
   theme: Theme;
@@ -220,6 +221,7 @@ export function SettingsPage({ theme, onThemeChange, fontScale, onFontScaleChang
       <TaskbarPopupSettings />
       <GlobalShortcutSettings />
       <NeteaseRefreshSettings />
+      <LibrarySyncSettings />
 
       <DownloadSettings onOpen={onOpenDownloads} />
 

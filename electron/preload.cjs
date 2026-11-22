@@ -2,6 +2,12 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('shengban', {
   initialTheme: process.argv.includes('--kilikili-theme=dark') ? 'dark' : 'light',
+  loadSyncedSettings: () => ipcRenderer.invoke('settings:load'),
+  onSyncedSettingsChanged: callback => {
+    const listener = (_event, settings) => callback(settings);
+    ipcRenderer.on('settings:changed', listener);
+    return () => ipcRenderer.removeListener('settings:changed', listener);
+  },
   loadTheme: () => ipcRenderer.invoke('appearance:load'),
   saveTheme: (theme) => ipcRenderer.invoke('appearance:save', theme),
   loadFontScale: () => ipcRenderer.invoke('ui-settings:font-scale:load'),
@@ -9,7 +15,7 @@ contextBridge.exposeInMainWorld('shengban', {
   loadFontFamily: () => ipcRenderer.invoke('ui-settings:font-family:load'),
   saveFontFamily: (value) => ipcRenderer.invoke('ui-settings:font-family:save', value),
   loadPlaylistDisplay: () => ipcRenderer.invoke('ui-settings:playlist-display:load'),
-  savePlaylistDisplay: value => ipcRenderer.invoke('ui-settings:playlist-display:save', value),
+  savePlaylistDisplay: (value, base) => ipcRenderer.invoke('ui-settings:playlist-display:save', value, ...(base === undefined ? [] : [base])),
   loadTrackIndicators: () => ipcRenderer.invoke('ui-settings:track-indicators:load'),
   loadTrackLocateSelection: () => ipcRenderer.invoke('ui-settings:track-locate-selection:load'),
   saveTrackLocateSelection: value => ipcRenderer.invoke('ui-settings:track-locate-selection:save', value),
@@ -17,13 +23,13 @@ contextBridge.exposeInMainWorld('shengban', {
   saveReorderAnimation: value => ipcRenderer.invoke('ui-settings:reorder-animation:save', value),
   loadNeteaseRefreshMinutes: () => ipcRenderer.invoke('ui-settings:netease-refresh:load'),
   saveNeteaseRefreshMinutes: value => ipcRenderer.invoke('ui-settings:netease-refresh:save', value),
-  saveTrackIndicators: value => ipcRenderer.invoke('ui-settings:track-indicators:save', value),
+  saveTrackIndicators: (value, base) => ipcRenderer.invoke('ui-settings:track-indicators:save', value, ...(base === undefined ? [] : [base])),
   loadPageScale: () => ipcRenderer.invoke('ui-settings:page-scale:load'),
   savePageScale: (value) => ipcRenderer.invoke('ui-settings:page-scale:save', value),
   loadWebTheme: () => ipcRenderer.invoke('ui-settings:web-theme:load'),
   saveWebTheme: (value) => ipcRenderer.invoke('ui-settings:web-theme:save', value),
   loadPopupTiming: () => ipcRenderer.invoke('ui-settings:popup-timing:load'),
-  savePopupTiming: value => ipcRenderer.invoke('ui-settings:popup-timing:save', value),
+  savePopupTiming: (value, base) => ipcRenderer.invoke('ui-settings:popup-timing:save', value, ...(base === undefined ? [] : [base])),
   loadGlobalShortcuts: () => ipcRenderer.invoke('global-shortcuts:load'),
   saveGlobalShortcuts: value => ipcRenderer.invoke('global-shortcuts:save', value),
   setGlobalShortcutRecording: value => ipcRenderer.invoke('global-shortcuts:recording', value),
@@ -119,6 +125,46 @@ contextBridge.exposeInMainWorld('shengban', {
   saveAudioSettings: (settings) => ipcRenderer.invoke('audio-settings:save', settings),
   loadLibrary: () => ipcRenderer.invoke('library:load'),
   saveLibrary: (library) => ipcRenderer.invoke('library:save', library),
+  loadLibraryState: () => ipcRenderer.invoke('library:state:load'),
+  playlistBindingsStatus: () => ipcRenderer.invoke('playlist-bindings:status'),
+  listBindingSources: provider => ipcRenderer.invoke('playlist-bindings:list', provider),
+  bindPlaylistSource: input => ipcRenderer.invoke('playlist-bindings:bind', input),
+  removePlaylistBinding: id => ipcRenderer.invoke('playlist-bindings:remove', id),
+  syncPlaylistBindings: id => ipcRenderer.invoke('playlist-bindings:sync', id),
+  onPlaylistBindingsChanged: callback => {
+    const listener = (_event, state) => callback(state);
+    ipcRenderer.on('playlist-bindings:changed', listener);
+    return () => ipcRenderer.removeListener('playlist-bindings:changed', listener);
+  },
+  saveLibraryState: (library, base) => ipcRenderer.invoke('library:state:save', library, base),
+  onLibraryChanged: callback => {
+    const listener = (_event, snapshot) => callback(snapshot);
+    ipcRenderer.on('library:changed', listener);
+    return () => ipcRenderer.removeListener('library:changed', listener);
+  },
+  librarySyncStatus: () => ipcRenderer.invoke('library-sync:status'),
+  baiduDriveStatus: () => ipcRenderer.invoke('baidu-drive:status'),
+  configureBaiduDrive: config => ipcRenderer.invoke('baidu-drive:configure', config),
+  loginBaiduDrive: () => ipcRenderer.invoke('baidu-drive:login'),
+  enableBaiduDrive: () => ipcRenderer.invoke('baidu-drive:enable'),
+  logoutBaiduDrive: () => ipcRenderer.invoke('baidu-drive:logout'),
+  onBaiduDriveStatus: callback => {
+    const listener = (_event, state) => callback(state);
+    ipcRenderer.on('baidu-drive:status', listener);
+    return () => ipcRenderer.removeListener('baidu-drive:status', listener);
+  },
+  chooseLibrarySyncDirectory: () => ipcRenderer.invoke('library-sync:choose'),
+  setLibrarySyncEnabled: enabled => ipcRenderer.invoke('library-sync:enabled', enabled),
+  setSettingsSyncEnabled: enabled => ipcRenderer.invoke('library-sync:settings-enabled', enabled),
+  syncLibrary: () => ipcRenderer.invoke('library-sync:run'),
+  openLibrarySyncDirectory: () => ipcRenderer.invoke('library-sync:open'),
+  exportLibrary: () => ipcRenderer.invoke('library:export'),
+  importLibrary: () => ipcRenderer.invoke('library:import'),
+  onLibrarySyncStatus: callback => {
+    const listener = (_event, state) => callback(state);
+    ipcRenderer.on('library-sync:status', listener);
+    return () => ipcRenderer.removeListener('library-sync:status', listener);
+  },
   loadWorkspace: () => ipcRenderer.invoke('workspace:load'),
   saveWorkspace: (state) => ipcRenderer.invoke('workspace:save', state),
   videoMetadata: (url) => ipcRenderer.invoke('library:metadata', url),

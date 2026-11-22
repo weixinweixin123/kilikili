@@ -22,8 +22,8 @@ function createAppearanceStore(filePath) {
         return isTheme(value?.theme) ? value.theme : null;
       } catch { return null; }
     },
-    save(theme) {
-      if (!isTheme(theme)) return Promise.reject(new Error('无效的主题'));
+    save(theme, { allowSystem = false } = {}) {
+      if (!(allowSystem && theme === null) && !isTheme(theme)) return Promise.reject(new Error('无效的主题'));
       const write = pending.then(async () => {
         await fs.mkdir(path.dirname(filePath), { recursive: true });
         const temporaryPath = `${filePath}.${randomUUID()}.tmp`;

@@ -84,6 +84,13 @@ function createGlobalShortcutController({ api, load, save, dispatch, onError = c
   }
   return {
     snapshot,
+    reload: () => serial(async () => {
+      const next = normalizeGlobalShortcuts(await load());
+      if (JSON.stringify(next) !== JSON.stringify(settings)) {
+        release(); settings = next; lastActionAt.clear(); error = ''; activate();
+      }
+      return snapshot();
+    }),
     initialize: () => serial(async () => {
       try { settings = normalizeGlobalShortcuts(await load()); }
       catch (cause) {

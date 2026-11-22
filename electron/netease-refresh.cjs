@@ -12,6 +12,8 @@ function createNeteaseRefresh({ filePath, service, loadMinutes, onAccount = () =
   let settingsRevision = 0, retryAt = 0, metadataRevision = 0;
   const pending = new Map(), attempts = new Map();
   const interval = () => minutes * 60000;
+  const pauseRemaining = () => (service.rateLimitedUntil?.(['login_status', 'user_playlist', 'playlist_detail', 'song_detail']) ?? 0) - now();
+  const pageRetryAt = key => (attempts.get(key) ?? -Infinity) + Math.min(interval(), 300000);
   const pageNumber = page => Number.isInteger(page) && page > 0 && page <= 1000 ? page : 1;
   const isCurrent = revision => !disposed && revision === generation;
   async function cleanProfile(value) {
@@ -125,8 +127,7 @@ function createNeteaseRefresh({ filePath, service, loadMinutes, onAccount = () =
   }
   function due(key) {
     const entry = entries.get(key);
-    return (!entry || now() - entry.at >= interval()) &&
-      (!attempts.has(key) || now() - attempts.get(key) >= Math.min(interval(), 300000));
+    return (!entry || now() - entry.at >= interval()) && now() >= pageRetryAt(key);
   }
   function fetchKey(key, notify = false) {
     const existing = pending.get(key);
@@ -144,6 +145,10 @@ function createNeteaseRefresh({ filePath, service, loadMinutes, onAccount = () =
       entries.delete(key); entries.set(key, { value, at: now() }); trim(); save();
       if (notify && parts[0] === 'p') onUpdate({ account: accountId, kind: 'playlist', result: value });
       return value;
+    }).catch(error => {
+      // The shared pause already throttles restricted reads. Keep this page due when it ends.
+      if (error?.code === 'NETEASE_RATE_LIMITED' && pending.get(key) === task) attempts.set(key, null);
+      throw error;
     }).finally(() => { if (pending.get(key) === task) pending.delete(key); });
     pending.set(key, task);
     return task;
@@ -192,6 +197,7 @@ function createNeteaseRefresh({ filePath, service, loadMinutes, onAccount = () =
     save();
     onUpdate({ account: result.account, kind: 'invalidated', id: result.id,
       ...(result.ids ? { ids: result.ids } : {}), ...(result.deleted ? { deleted: true } : {}),
+      ...(typeof result.renamed === 'string' ? { renamed: result.renamed.slice(0, 80) } : {}),
       ...(result.created ? { created: result.created } : {}) });
     return result;
   }
@@ -202,18 +208,22 @@ function createNeteaseRefresh({ filePath, service, loadMinutes, onAccount = () =
       timer = undefined;
       void refreshDue().catch(() => { retryAt = now() + Math.min(interval(), 300000); })
         .finally(() => { if (started && minutes && !disposed) schedule(); });
-    }, delay);
+    }, Math.max(delay, pauseRemaining()));
     timer?.unref?.();
   }
   function schedule() {
+    const pause = pauseRemaining();
+    if (pause > 0) { wake(Math.max(1000, pause, retryAt - now())); return; }
     const keys = profile ? ['d:1', ...entries.keys(), ...attempts.keys()] : [];
-    const next = keys.map(key => Math.max((entries.get(key)?.at ?? 0) + interval(),
-      attempts.has(key) ? attempts.get(key) + Math.min(interval(), 300000) : 0) - now());
+    const next = keys.map(key => {
+      const entry = entries.get(key);
+      return Math.max(entry ? entry.at + interval() : 0, pageRetryAt(key)) - now();
+    });
     wake(Math.max(1000, retryAt - now(), Math.min(interval(), ...next)));
   }
   async function runCycle() {
     await load();
-    if (!minutes || disposed || now() < retryAt) return;
+    if (!minutes || disposed || now() < retryAt || pauseRemaining() > 0) return;
     // Account verification is background-only; cached UI reads never await this network call.
     try {
       if (service.hasCredentials && !await service.hasCredentials()) {
@@ -222,7 +232,10 @@ function createNeteaseRefresh({ filePath, service, loadMinutes, onAccount = () =
       }
       await account(true); retryAt = 0;
     }
-    catch { retryAt = now() + Math.min(interval(), 300000); return; }
+    catch (error) {
+      if (error?.code !== 'NETEASE_RATE_LIMITED') retryAt = now() + Math.min(interval(), 300000);
+      return;
+    }
     if (!profile || !minutes || disposed) return;
     const revision = generation, directoryRevision = metadataRevision;
     const directoryDue = due('d:1') || [...entries.keys(), ...attempts.keys()].some(key => key.startsWith('d:') && due(key));
@@ -230,6 +243,7 @@ function createNeteaseRefresh({ filePath, service, loadMinutes, onAccount = () =
       try {
         const pages = [];
         for (let page = 1; page <= 100 && isCurrent(revision) && minutes; page++) {
+          if (pauseRemaining() > 0) return;
           const key = `d:${page}`;
           const value = due(key) ? await fetchKey(key) : entries.get(key)?.value;
           if (!value) break;
@@ -239,12 +253,13 @@ function createNeteaseRefresh({ filePath, service, loadMinutes, onAccount = () =
             save(); break;
           }
         }
-        if (isCurrent(revision) && directoryRevision === metadataRevision && pages.length) onUpdate({ account: profile.id, kind: 'directory', pages });
+        if (isCurrent(revision) && directoryRevision === metadataRevision && pages.length && !pages.at(-1).hasMore)
+          onUpdate({ account: profile.id, kind: 'directory', pages });
       } catch { /* Keep the last usable directory and retry with backoff. */ }
     }
     const keys = [...entries.keys()].filter(key => key.startsWith('p:') && due(key));
     for (const key of keys) {
-      if (!isCurrent(revision) || !minutes) break;
+      if (!isCurrent(revision) || !minutes || pauseRemaining() > 0) break;
       try { await fetchKey(key, true); } catch { /* A failed page must not block other cached playlists. */ }
     }
   }

@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { MAX_PLAYLIST_TRACKS } from '../shared/library.mjs';
 import { createRemoteTrackDrag } from '../shared/remote-track-drag.mjs';
 
 const song = id => ({ url: `kilikili-netease:${id}`, kind: 'netease', title: `Song ${id}`, artist: 'QA', duration: 30 });
@@ -19,7 +20,7 @@ test('remote drag uses registered snapshot and logical identities, never payload
   assert.deepEqual(drag.resolve({ ...payload, urls: [song(3).url] }), []);
   assert.deepEqual(drag.resolve({ ...payload, remoteToken: 'forged' }), []);
   assert.deepEqual(drag.resolve({ ...payload, playlistId: 'other' }), []);
-  for (const urls of [null, [], [4], ['kilikili-local:fake'], Array(501).fill(song(1).url)]) {
+  for (const urls of [null, [], [4], ['kilikili-local:fake'], Array(MAX_PLAYLIST_TRACKS + 1).fill(song(1).url)]) {
     assert.deepEqual(drag.resolve({ ...payload, urls }), []);
   }
 });

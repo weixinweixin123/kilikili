@@ -553,6 +553,16 @@ input[type="range"]:disabled { opacity: .45; cursor: default; }
 @media (prefers-reduced-motion: reduce) {
   .reorder-motion-item { transition: none !important; }
 }
+.settings-sync-note { margin: 0; color: var(--text-secondary); font-size: calc(11px * var(--font-scale, 1)); line-height: 1.7; overflow-wrap: anywhere; }
+.settings-sync-directory { flex-wrap: wrap; gap: 12px; }
+.settings-sync-directory .settings-label { min-width: 0; flex: 1 1 220px; }
+.settings-sync-directory .settings-cache-actions { flex-wrap: wrap; }
+.settings-sync-directory .settings-label span { overflow-wrap: anywhere; white-space: normal; }
+.settings-sync-setup-row { display: block; min-height: 0; }
+.settings-sync-setup { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; }
+.settings-sync-setup > p { flex-basis: 100%; }
+.settings-sync-setup label { display: grid; gap: 6px; flex: 1 1 180px; min-width: 0; color: var(--text-secondary); font-size: calc(11px * var(--font-scale, 1)); }
+.settings-sync-setup input { min-width: 0; width: 100%; height: 34px; padding: 0 9px; border: 1px solid var(--line); border-radius: 5px; color: var(--text); background: var(--surface-inset); }
 .track-selection-bar { display: flex; flex-wrap: wrap; align-items: center; flex: 0 1 auto; gap: 6px; min-width: 0; max-width: 100%; min-height: 30px; color: var(--pink-text); font-size: calc(11px * var(--font-scale, 1)); white-space: nowrap; }
 .track-selection-bar > .icon-button { width: 28px; height: 28px; }
 .track-artist-edit { display: block; width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: inherit; text-align: left; }
@@ -984,3 +994,16 @@ input[type="range"]:disabled { opacity: .45; cursor: default; }
   .netease-picker-footer { padding-top: 5px; }
   .netease-picker-footer .command { min-height: 26px; padding: 2px 8px; font-size: .65rem; }
 }
+.bindings-modal { width: min(660px, calc(100vw - 40px)); max-height: calc(100vh - 60px); overflow: auto; padding: 22px; }
+.bindings-modal > p { font-size: 14px; line-height: 1.6; }
+.bindings-title h2 { margin: 0; font-size: 18px; }
+.bindings-title, .bindings-title h2 { display: flex; align-items: center; gap: 10px; }
+.bindings-title { justify-content: space-between; }
+.bindings-hint { font-size: 12px; color: var(--muted); line-height: 1.7; }
+.bindings-existing { display: grid; gap: 10px; margin: 16px 0; }
+.binding-card { display: grid; gap: 8px; padding: 12px; border: 1px solid var(--line); border-radius: 10px; }
+.binding-card > span { font-size: 12px; }
+.binding-card > button { justify-self: start; }
+.bindings-form { display: grid; gap: 12px; margin-top: 20px; }
+.bindings-form label { display: grid; gap: 7px; }
+.bindings-form input, .bindings-form select { width: 100%; min-width: 0; padding: 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--text); }

@@ -13,7 +13,9 @@
     "build": "tsc -b && vite build",
     "test": "node --test tests/*.test.mjs",
     "package:win": "npm run build && electron-builder --win --dir",
-    "package:win:latest": "npm run build && electron-builder --win --dir --config.directories.output=release/latest"
+    "postpackage:win": "node scripts/update-desktop-shortcut.mjs release/win-unpacked/kilikili.exe",
+    "package:win:latest": "npm run build && electron-builder --win --dir --config.directories.output=release/latest",
+    "postpackage:win:latest": "node scripts/update-desktop-shortcut.mjs release/latest/win-unpacked/kilikili.exe"
   },
   "dependencies": {
     "@soundtouchjs/audio-worklet": "2.1.1",

@@ -2,10 +2,29 @@ const schema = import('../shared/netease.mjs');
 const { createNeteaseContent } = require('./netease-content.cjs');
 const writeEndpoints = new Set(['playlist_tracks', 'playlist_create', 'playlist_delete', 'playlist_name_update', 'song_order_update']);
 const management = list => ({ canManage: Number.isInteger(list?.specialType) && list.specialType !== 5 });
+const isRateLimit = code => code === -460 || code === 429;
+const rateLimitPauseMs = 60000;
+const unconfirmedWrite = '未能确认网易云歌单修改结果，请先刷新歌单核实后再操作';
 
-function createNeteaseService({ auth, api: suppliedApi, timeout = 15000 }) {
+function createNeteaseService({ auth, api: suppliedApi, timeout = 15000, directoryRetryDelayMs = 800, now = Date.now }) {
   let api, cookie = '', loaded = false, loadTask, loginTask, profile = null, qrKey = '', loginRevision = 0;
   let authRevision = 0, editing = false;
+  const limits = new Map();
+  function activeLimit(name) {
+    const endpoint = limits.get(name), shared = limits.get('*');
+    return (endpoint?.until ?? 0) > (shared?.until ?? 0) ? endpoint : shared;
+  }
+  function rateLimitedUntil(names = [...limits.keys()]) {
+    return Math.max(0, limits.get('*')?.until ?? 0, ...names.map(name => limits.get(name)?.until ?? 0));
+  }
+  function limitError(name, writeSent = false) {
+    const limit = activeLimit(name);
+    const seconds = Math.max(1, Math.ceil(((limit?.until ?? 0) - now()) / 1000));
+    const reason = limit?.code === 429 ? '网易云请求过于频繁，已暂停应用请求'
+      : name === 'song_url_v1' ? '网易云暂时限制了播放请求' : '网易云暂时限制了当前操作的请求';
+    const action = writeSent ? '刷新歌单核实修改结果' : '重试';
+    return Object.assign(new Error(`${reason}，约 ${seconds} 秒后可${action}`), { code: 'NETEASE_RATE_LIMITED' });
+  }
   const checkAuth = revision => {
     if (revision !== authRevision) throw new Error('网易云账号已变更，请重新选择歌单');
   };
@@ -23,30 +42,48 @@ function createNeteaseService({ auth, api: suppliedApi, timeout = 15000 }) {
   async function call(name, input = {}, checkCode = true, revision) {
     await load();
     if (revision !== undefined) checkAuth(revision);
+    const requestedAt = now();
+    if (requestedAt < (activeLimit(name)?.until ?? 0)) throw limitError(name);
     api ||= suppliedApi || require('./netease-api.cjs').createNeteaseApi();
     let timer;
     try {
       const response = await Promise.race([
-        api[name]({ ...input, cookie, timestamp: Date.now() }),
-        new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('timeout')), timeout); }),
+        api[name]({ ...input, cookie, timestamp: requestedAt }),
+        new Promise((_, reject) => { timer = setTimeout(() => reject(Object.assign(new Error('timeout'), { code: 'ETIMEDOUT' })), timeout); }),
       ]);
       // playlist_tracks wraps the request result once more on its normal success path.
       const body = name === 'playlist_tracks' && response?.body?.body
         ? response.body.body : response?.body;
       if (!body || typeof body !== 'object') throw new Error('response');
-      const code = body.code ?? body.data?.code;
+      const code = Number(body.code ?? body.data?.code);
+      // QR and account endpoints accept special codes, but must still report a restriction.
+      if (isRateLimit(code)) throw { body: { code } };
       if (checkCode && code !== 200) {
-        if (code === 301 || code === 302) throw Object.assign(new Error('auth'), { expired: true });
-        if (code === -460) throw Object.assign(new Error('risk'), { restricted: true });
-        throw new Error('response');
+        throw Object.assign(new Error('response'), { body: { code } });
       }
       return body;
     } catch (error) {
-      if (error?.expired || [301, 302].includes(error?.body?.code)) throw new Error('网易云登录已失效，请重新扫码登录');
-      if (error?.restricted || error?.body?.code === -460) throw new Error('网易云暂时限制了当前网络的请求，请稍后重试');
-      throw new Error(writeEndpoints.has(name)
-        ? '未能确认网易云歌单修改结果，请先刷新歌单核实后再操作'
-        : '网易云请求失败，请检查网络后重试');
+      const code = Number(error?.body?.code) || 0;
+      if (isRateLimit(code)) {
+        // -460 may reject a particular endpoint even when other APIs work normally.
+        // Keep HTTP-style frequency limits shared, and do not extend pauses for old in-flight calls.
+        const key = code === 429 ? '*' : name;
+        if (requestedAt >= (limits.get(key)?.until ?? 0)) {
+          limits.set(key, { until: now() + rateLimitPauseMs, code });
+        }
+        throw limitError(name, writeEndpoints.has(name));
+      }
+      if (code === 301 || code === 302) throw new Error('网易云登录已失效，请重新扫码登录');
+      if (writeEndpoints.has(name)) throw new Error(unconfirmedWrite);
+      const timedOut = ['ETIMEDOUT', 'ECONNABORTED'].includes(error?.code);
+      const network = ['ECONNRESET', 'ENOTFOUND', 'EAI_AGAIN', 'ECONNREFUSED'].includes(error?.code);
+      const server = code >= 500 && code < 600;
+      const text = timedOut ? '网易云请求超时，请稍后刷新'
+        : server ? `网易云服务暂不可用（${code}），请稍后刷新`
+        : code ? `网易云接口返回异常（${code}），请稍后刷新`
+        : error?.message === 'response' ? '网易云返回的数据异常，请稍后刷新'
+        : '网易云连接失败，请检查网络后重试';
+      throw Object.assign(new Error(text), { retryable: timedOut || network || server });
     } finally { clearTimeout(timer); }
   }
   const pageNumber = value => Number.isInteger(value) && value > 0 && value <= 1000 ? value : 1;
@@ -124,7 +161,17 @@ function createNeteaseService({ auth, api: suppliedApi, timeout = 15000 }) {
     const revision = authRevision;
     const state = profile ? { profile } : await account();
     if (!state.profile) throw new Error('请先登录网易云音乐');
-    const body = await call('user_playlist', { uid: state.profile.id, limit: 30, offset: (page - 1) * 30 });
+    checkAuth(revision);
+    const input = { uid: state.profile.id, limit: 30, offset: (page - 1) * 30 };
+    let body;
+    try { body = await call('user_playlist', input, true, revision); }
+    catch (error) {
+      // Retry only this read once. Never repeat a successful or uncertain write.
+      if (!error.retryable) throw error;
+      await new Promise(resolve => setTimeout(resolve, directoryRetryDelayMs));
+      checkAuth(revision);
+      body = await call('user_playlist', input, true, revision);
+    }
     if (revision !== authRevision) throw new Error('网易云账号已变更，请刷新歌单');
     const { neteaseId, neteaseCover } = await schema;
     return { page, hasMore: body.more === true, items: (body.playlist || []).flatMap(item => {
@@ -237,7 +284,8 @@ function createNeteaseService({ auth, api: suppliedApi, timeout = 15000 }) {
       if (!management(list).canManage) throw new Error('网易云系统歌单不可删除或重命名，或当前歌单类型尚未确认');
       await call(input.operation === 'delete' ? 'playlist_delete' : 'playlist_name_update',
         input.operation === 'delete' ? { id } : { id, name }, true, revision);
-      return { account: accountId, id, operation: input.operation, ...(input.operation === 'delete' ? { deleted: true } : {}) };
+      return { account: accountId, id, operation: input.operation,
+        ...(input.operation === 'delete' ? { deleted: true } : { renamed: name }) };
     });
   }
   async function moveTracks(input) {
@@ -332,7 +380,10 @@ function createNeteaseService({ auth, api: suppliedApi, timeout = 15000 }) {
     const { neteaseSongId, neteaseStreamUrl } = await schema;
     const id = neteaseSongId(identity);
     if (!id) throw new Error('无效的网易云歌曲');
-    const body = await call('song_url_v1', { id, level: 'standard' });
+    // This desktop app authenticates with a web QR session. Select its web protocol
+    // explicitly; the dependency defaults to mobile EAPI, which can return -460
+    // for a song whose web request succeeds with the same account and permissions.
+    const body = await call('song_url_v1', { id, level: 'standard', crypto: 'weapi' });
     const song = body.data?.find(item => String(item.id) === id);
     if (!song || song.code !== 200 || !song.url) throw new Error('这首网易云歌曲暂不可播放，请检查登录、会员或版权权限');
     if (song.freeTrialInfo) throw new Error('这首歌曲仅可试听，请在网易云确认播放权限');
@@ -342,6 +393,7 @@ function createNeteaseService({ auth, api: suppliedApi, timeout = 15000 }) {
   }
   return { account, startLogin, checkLogin, cancelLogin, logout, playlists, search, playlist, changeTracks,
     managePlaylist, moveTracks, reorderTracks, stream, matchAudio,
+    rateLimitedUntil,
     hasCredentials: async () => { await load(); return Boolean(cookie); },
     lyrics: content.lyrics, comments: content.comments,
     flush: async () => { cancelLogin(); await loginTask?.catch(() => {}); await auth.flush(); await api?.close?.(); } };

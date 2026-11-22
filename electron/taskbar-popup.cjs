@@ -51,6 +51,8 @@ function createTaskbarPopup({ host, BrowserWindow, screen, url, preload, dispatc
     if (ready && popup && !popup.isDestroyed() && popup.isVisible()) popup.webContents.send('taskbar-popup:state', snapshot());
   };
   const clearRequests = () => { for (const request of pending.values()) { clearTimeout(request.timer); request.resolve(false); } pending.clear(); };
+  const isTrusted = event => !disposed && popup && !popup.isDestroyed() && event.sender === popup.webContents &&
+    event.senderFrame === popup.webContents.mainFrame && event.senderFrame.url === url;
   function hide() {
     if (anchor?.button) dismissedButton = anchor.button;
     hoverStart = 0; hoverButton = undefined;
@@ -229,9 +231,13 @@ function createTaskbarPopup({ host, BrowserWindow, screen, url, preload, dispatc
       else if (!requestedAt || Date.now() - requestedAt >= Math.max(1200, delays.showDelay + 1200)) requestedAt = Date.now();
     },
     prepare,
-    isTrusted(event) {
-      return !disposed && popup && !popup.isDestroyed() && event.sender === popup.webContents &&
-        event.senderFrame === popup.webContents.mainFrame && event.senderFrame.url === url;
+    isTrusted,
+    closeApp(event) {
+      if (!isTrusted(event) || host.isDestroyed()) return false;
+      hide();
+      // Use the main window's close flow to preserve recording prompts and storage flushing.
+      host.close();
+      return true;
     },
     snapshot,
     async request(input) {

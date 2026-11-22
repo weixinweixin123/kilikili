@@ -2,7 +2,7 @@ import { isBilibiliUrl } from './bilibili.mjs';
 import { neteaseCover, neteaseSongId } from './netease.mjs';
 
 export const MAX_PLAYLISTS = 100;
-export const MAX_PLAYLIST_TRACKS = 500;
+export const MAX_PLAYLIST_TRACKS = 10000;
 export const MAX_TRASH_TRACKS = 5000;
 export const TRASH_PLAYLIST_ID = 'recycle-bin';
 
@@ -106,6 +106,7 @@ export function findTrackInPlaylists(playlists, track, preferredPlaylistId = '')
 
 /** @param {MusicLibrary} library @param {string} id @param {string} name @param {VideoTrack[]} values */
 export function importNeteaseCollection(library, id, name, values) {
+  const importChunkSize = 500;
   if (!/^[1-9]\d{0,16}$/.test(id)) throw new Error('无效的网易云歌单 ID');
   const tracks = values.map(normalizeTrack);
   if (tracks.some(track => !track || track.kind !== 'netease')) throw new Error('网易云歌单包含无效歌曲');
@@ -115,11 +116,11 @@ export function importNeteaseCollection(library, id, name, values) {
   // Reimport adds/refreshes cloud entries without deleting local additions or older snapshots.
   const unique = [...new Map([...existingTracks, ...tracks.map(track => inheritTrackEdits(library, track))]
     .map(track => [track.url, track])).values()];
-  const count = Math.max(1, Math.ceil(unique.length / MAX_PLAYLIST_TRACKS));
+  const count = Math.max(1, Math.ceil(unique.length / importChunkSize));
   const lists = Array.from({ length: count }, (_, index) => ({
     id: `netease-playlist-${id}${index ? `-${index + 1}` : ''}`,
     name: `${name.slice(0, 65)}${count > 1 ? ` (${index + 1}/${count})` : ''}`,
-    tracks: unique.slice(index * MAX_PLAYLIST_TRACKS, (index + 1) * MAX_PLAYLIST_TRACKS),
+    tracks: unique.slice(index * importChunkSize, (index + 1) * importChunkSize),
   }));
   const existing = new Set(library.playlists.map(list => list.id));
   if (library.playlists.length + lists.filter(list => !existing.has(list.id)).length > MAX_PLAYLISTS) {

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ListPlus, Music2, Pause, Play, SkipBack, SkipForward, Volume2, VolumeX } from 'lucide-react';
+import { ListPlus, Music2, Pause, Play, Power, SkipBack, SkipForward, Volume2, VolumeX } from 'lucide-react';
 import { SeekBar } from './SeekBar';
 import { fontStack } from '../shared/fonts.mjs';
 import type { TaskbarPopupState, TaskbarRequest } from './types';
@@ -74,10 +74,15 @@ export function TaskbarPopup() {
     }}>
     <header className="taskbar-popup-heading">
       <span className="taskbar-popup-brand">kilikili</span>
+      <div className="taskbar-popup-heading-actions">
       <button className="command taskbar-popup-collect" aria-label="加入歌单" title="加入歌单"
         disabled={!state.canCollect || state.locked} onClick={() => void request('collect')}>
         <ListPlus size={14} />加入歌单
       </button>
+      <button className="icon-button taskbar-popup-exit" aria-label="退出应用" title="退出 kilikili" onClick={() => bridge.closeApp()}>
+        <Power size={14} />
+      </button>
+      </div>
     </header>
     <section className="taskbar-popup-track">
       <div className="taskbar-popup-art">

@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { appendUniqueTracks, canonicalVideoUrl, editLibraryTrack, editTrackFields, emptyLibrary, importNeteaseCollection, inheritTrackEdits, isBilibiliTrack, libraryTrackEdits, MAX_PLAYLISTS, MAX_PLAYLIST_TRACKS, normalizeLibrary, normalizeTrack, refreshTrackMetadata, reorderPlaylists, reorderTracks, resolvedVideoUrl, restoreTrash, trashTracks, TRASH_PLAYLIST_ID } from '../shared/library.mjs';
 import type { MusicLibrary, VideoTrack } from '../shared/library.mjs';
 import type { SourceState } from './types';
+import type { LibrarySnapshot } from './types';
+import { mergeLibraryEdits } from '../shared/library-sync.mjs';
 
 const bridge = window.shengban;
 function readBrowserLibrary() {
@@ -17,16 +19,37 @@ export function useMusicLibrary(source: SourceState, inform: (message: string) =
   const currentLibrary = useRef(library);
   currentLibrary.current = library;
   const storedLibrary = useRef<MusicLibrary | null>(null);
+  const confirmed = useRef<LibrarySnapshot>({ library: null, revision: -1 });
+  const acceptSnapshot = useCallback((snapshot: LibrarySnapshot) => {
+    if (snapshot.revision <= confirmed.current.revision) return;
+    const remote = snapshot.library ?? emptyLibrary();
+    const base = confirmed.current.library ?? emptyLibrary();
+    confirmed.current = snapshot;
+    storedLibrary.current = remote;
+    setLibrary(previous => {
+      try {
+        const next = mergeLibraryEdits(base, previous, remote);
+        currentLibrary.current = next;
+        return next;
+      } catch {
+        queueMicrotask(() => inform('同步后的歌单容量不足，当前编辑已保留，请整理后重试'));
+        return previous;
+      }
+    });
+  }, [inform]);
   const writes = useRef(new WeakMap<MusicLibrary, Promise<MusicLibrary>>());
   const persist = useCallback((value: MusicLibrary) => {
     let task = writes.current.get(value);
     if (!task) {
-      task = bridge!.saveLibrary(value).then(saved => { storedLibrary.current = value; return saved; })
+      task = bridge!.saveLibraryState(value, confirmed.current.library).then(snapshot => {
+          acceptSnapshot(snapshot);
+          return snapshot.library!;
+        })
         .finally(() => { writes.current.delete(value); });
       writes.current.set(value, task);
     }
     return task;
-  }, []);
+  }, [acceptSnapshot]);
   const metadataAttempted = useRef(new Set<string>());
   const metadataTail = useRef(Promise.resolve());
   const mounted = useRef(false);
@@ -35,10 +58,22 @@ export function useMusicLibrary(source: SourceState, inform: (message: string) =
   useEffect(() => {
     if (!bridge) return;
     let active = true;
-    bridge.loadLibrary().then(stored => {
+    const off = bridge.onLibraryChanged(snapshot => {
+      if (active) {
+        try { acceptSnapshot(snapshot); }
+        catch { inform('同步歌单合并失败，当前编辑已保留，请重新打开应用后重试'); }
+      }
+    });
+    const load = bridge.loadLibraryState();
+    load.then(snapshot => {
       if (!active) return;
-      storedLibrary.current = stored;
-      setLibrary(stored ?? readBrowserLibrary());
+      if (snapshot.library) acceptSnapshot(snapshot);
+      else if (snapshot.revision > confirmed.current.revision) {
+        confirmed.current = snapshot;
+        const library = readBrowserLibrary();
+        currentLibrary.current = library;
+        setLibrary(library);
+      }
       setReady(true);
     }).catch((error) => {
       if (!active) return;
@@ -46,8 +81,8 @@ export function useMusicLibrary(source: SourceState, inform: (message: string) =
       setLoadError(message);
       inform(message);
     });
-    return () => { active = false; };
-  }, [inform]);
+    return () => { active = false; off?.(); };
+  }, [inform, acceptSnapshot]);
 
   useEffect(() => {
     if (!ready || storedLibrary.current === library) return;

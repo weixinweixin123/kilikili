@@ -40,7 +40,7 @@ test('create/rename/delete use narrow payloads and sanitize the created playlist
   assert.ok(!JSON.stringify(created).includes('PRIVATE'));
   assert.equal(state.calls.at(-1).name, 'playlist_create');
   assert.equal(state.calls.at(-1).input.type, 'NORMAL');
-  await service.managePlaylist(manage('rename'));
+  assert.equal((await service.managePlaylist(manage('rename'))).renamed, '新歌单');
   assert.equal(state.calls.at(-1).input.name, '新歌单');
   assert.equal(state.calls.at(-1).name, 'playlist_name_update');
   assert.equal((await service.managePlaylist(manage('delete'))).deleted, true);

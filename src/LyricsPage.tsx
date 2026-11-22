@@ -1,10 +1,10 @@
 import { memo, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { AlignCenter, AlignLeft, ArrowLeft, CaseSensitive, Check, ChevronDown, ChevronUp, Copy, Heart, Languages,
-  Image, ListPlus, LoaderCircle, LocateFixed, MessageCircle, MoreHorizontal, Music2, PanelLeft, RefreshCcw, Search, X } from 'lucide-react';
+  Image, ListPlus, LoaderCircle, LocateFixed, MessageCircle, MoreHorizontal, Music2, PanelLeft, Disc3, BookOpen, Type, Play, RefreshCcw, Search, X } from 'lucide-react';
 import type { VideoTrack } from '../shared/library.mjs';
 import type { NeteaseLyrics, Presentation } from './types';
 import { activeLyricIndex, prepareLyrics } from '../shared/lyrics.mjs';
-import { findLyricMatches, lyricCopyText, normalizeLyricDisplay } from '../shared/lyric-display.mjs';
+import { findLyricMatches, lyricCopyText, lyricStyles, normalizeLyricDisplay } from '../shared/lyric-display.mjs';
 import { formatTime } from '../shared/bilibili.mjs';
 import { useEventCallback } from './useEventCallback';
 import './lyrics.css';
@@ -13,6 +13,8 @@ function readDisplay() {
   try { return normalizeLyricDisplay(JSON.parse(localStorage.getItem('kilikili:lyric-display') || 'null')); }
   catch { return normalizeLyricDisplay(null); }
 }
+
+const styleIcons = [PanelLeft, Image, Disc3, Type, BookOpen];
 
 const LyricLines = memo(function LyricLines({ lines, current, canSeek, romanized, translation, matchSet, selectedMatch, onSeek }: {
   lines: ReturnType<typeof prepareLyrics>['lines']; current: number; canSeek: boolean;
@@ -26,6 +28,8 @@ const LyricLines = memo(function LyricLines({ lines, current, canSeek, romanized
       <span>{line.text || '· · ·'}</span>
       {romanized && line.romanized && line.romanized !== line.text && <small className="lyric-romanized">{line.romanized}</small>}
       {translation && line.translation && line.translation !== line.text && <small>{line.translation}</small>}
+      {canSeek && <span className="lyric-line-timeline" aria-hidden="true"><span className="lyric-line-rule" />
+        <span className="lyric-line-time"><Play size={11} fill="currentColor" />{formatTime(line.time)}</span></span>}
     </button>)}</div>;
 });
 
@@ -41,6 +45,8 @@ export function LyricsPage({ track, time, canSeek, onSeek, onClose, onComments, 
   const [revision, setRevision] = useState(0);
   const [display, setDisplay] = useState(readDisplay);
   const [following, setFollowing] = useState(true);
+  const [seeking, setSeeking] = useState(false);
+  const [seekError, setSeekError] = useState('');
   const [optionsOpen, setOptionsOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState('');
@@ -52,6 +58,8 @@ export function LyricsPage({ track, time, canSeek, onSeek, onClose, onComments, 
   const options = useRef<HTMLDivElement>(null);
   const optionsTrigger = useRef<HTMLButtonElement>(null);
   const searchInput = useRef<HTMLInputElement>(null);
+  const followingRef = useRef(following);
+  followingRef.current = following;
   const interaction = useRef({ presentation, onPresentationChange, searchOpen, optionsOpen });
   interaction.current = { presentation, onPresentationChange, searchOpen, optionsOpen };
   const parsed = useMemo(() => prepareLyrics(lyrics || { original: '', translation: '', romanized: '' }), [lyrics]);
@@ -62,9 +70,23 @@ export function LyricsPage({ track, time, canSeek, onSeek, onClose, onComments, 
   const hasTranslation = useMemo(() => parsed.lines.some(line => line.translation), [parsed]);
   const hasRomanized = useMemo(() => parsed.lines.some(line => line.romanized), [parsed]);
   const copyText = useMemo(() => lyricCopyText(parsed, display), [parsed, display]);
-  const seekLine = useEventCallback((value: number) => {
-    setFollowing(true); setSearchOpen(false); setQuery(''); void onSeek(value);
+  const seekLine = useEventCallback(async (value: number) => {
+    if (!canSeek || seeking) return;
+    setSeeking(true); setSeekError('');
+    try {
+      if (await onSeek(value) === false) throw new Error('Seek was not accepted');
+      followingRef.current = true;
+      setFollowing(true); setSearchOpen(false); setQuery('');
+      scrollToLine(activeLyricIndex(parsed.lines, value));
+    } catch {
+      setSeekError('跳转失败，请重试');
+    } finally { setSeeking(false); }
   });
+  function browse() {
+    if (followingRef.current) list.current?.scrollTo({ top: list.current.scrollTop, behavior: 'instant' });
+    followingRef.current = false;
+    setFollowing(false);
+  }
   useEffect(() => {
     try { localStorage.setItem('kilikili:lyric-display', JSON.stringify(display)); } catch { /* Optional visual preference. */ }
   }, [display]);
@@ -126,7 +148,9 @@ export function LyricsPage({ track, time, canSeek, onSeek, onClose, onComments, 
     if (searchOpen && query.trim() && selectedMatch >= 0) scrollToLine(selectedMatch);
   }, [selectedMatch, query, searchOpen]);
   useEffect(() => {
-    const observer = new ResizeObserver(() => { if (following && current >= 0) scrollToLine(current); });
+    const observer = new ResizeObserver(() => {
+      if (following && current >= 0) scrollToLine(current);
+    });
     if (list.current) observer.observe(list.current);
     return () => observer.disconnect();
   }, [following, current]);
@@ -143,6 +167,7 @@ export function LyricsPage({ track, time, canSeek, onSeek, onClose, onComments, 
     } catch { setCopyState('error'); }
   }
   const hasCover = Boolean(track.cover && failedCover !== track.cover);
+  const hasTimedLyrics = Boolean(parsed.lines.length && !lyrics?.instrumental && !loading && !error);
   const artwork = hasCover
     ? <img src={track.cover} alt={`${track.title} 封面`} draggable={false} referrerPolicy="no-referrer" onError={() => setFailedCover(track.cover || '')} />
     : <Music2 size={64} strokeWidth={1} />;
@@ -179,12 +204,17 @@ export function LyricsPage({ track, time, canSeek, onSeek, onClose, onComments, 
         <button className="icon-button" aria-label="关闭歌词选项" title="关闭" onClick={() => { setOptionsOpen(false); optionsTrigger.current?.focus(); }}><X size={16} /></button>
       </div>
       <div className="lyrics-style-control">
-        <span>风格</span>
-        <div className="settings-segmented" role="group" aria-label="歌词风格">
-          <button className={display.style === 'classic' ? 'active' : ''} aria-label="经典歌词风格" title="经典"
-            aria-pressed={display.style === 'classic'} onClick={() => setDisplay(value => ({ ...value, style: 'classic' }))}><PanelLeft size={16} /><span>经典</span></button>
-          <button className={display.style === 'immersive' ? 'active' : ''} aria-label="封面沉浸歌词风格" title="封面沉浸"
-            aria-pressed={display.style === 'immersive'} onClick={() => setDisplay(value => ({ ...value, style: 'immersive' }))}><Image size={16} /><span>封面沉浸</span></button>
+        <span>选择风格</span>
+        <div className="lyrics-style-grid" role="group" aria-label="歌词风格">
+          {lyricStyles.map((style, index) => {
+            const Icon = styleIcons[index];
+            return <button key={style.id} className={`lyrics-style-card ${display.style === style.id ? 'active' : ''}`}
+              data-swatch={style.id} aria-label={`${style.name}歌词风格`} title={style.detail}
+              aria-pressed={display.style === style.id} onClick={() => setDisplay(value => ({ ...value, style: style.id }))}>
+              <span className="lyrics-style-swatch"><Icon size={20} />{display.style === style.id && <Check size={12} />}</span>
+              <span>{style.name}</span>
+            </button>;
+          })}
         </div>
       </div>
       <div className="lyrics-language-controls" role="group" aria-label="歌词语言">
@@ -216,12 +246,13 @@ export function LyricsPage({ track, time, canSeek, onSeek, onClose, onComments, 
     <div className="lyrics-body">
       <aside className="lyrics-artwork" aria-label="歌曲封面">
         <div className="lyrics-album-image">{artwork}</div>
+        <div className="lyrics-artwork-caption"><strong>{track.title}</strong><p>{track.artist || '网易云音乐'}</p></div>
       </aside>
       <div className="lyrics-reader">
         {searchOpen && <div className="lyrics-searchbar">
           <Search size={15} />
           <input ref={searchInput} type="search" aria-label="搜索歌词文字" placeholder="搜索歌词" maxLength={100} value={query}
-            onChange={event => { setQuery(event.target.value); setMatchPosition(0); if (event.target.value.trim()) setFollowing(false); }}
+            onChange={event => { setQuery(event.target.value); setMatchPosition(0); if (event.target.value.trim()) browse(); }}
             onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); navigateMatch(event.shiftKey ? -1 : 1); } }} />
           <output aria-live="polite">{query.trim() ? matches.length ? `${matchPosition % matches.length + 1}/${matches.length}` : '无匹配' : ''}</output>
           <button className="icon-button" aria-label="上一处歌词匹配" title="上一处" disabled={!matches.length} onClick={() => navigateMatch(-1)}><ChevronUp size={16} /></button>
@@ -229,10 +260,11 @@ export function LyricsPage({ track, time, canSeek, onSeek, onClose, onComments, 
           <button className="icon-button" aria-label="关闭歌词搜索" title="关闭搜索"
             onClick={() => { setSearchOpen(false); setQuery(''); }}><X size={16} /></button>
         </div>}
+        <div className="lyrics-viewport">
         <div className="lyrics-scroll" ref={list} aria-busy={loading} tabIndex={0} aria-label="歌词正文"
-          data-alignment={display.alignment} onWheel={() => setFollowing(false)} onTouchStart={() => setFollowing(false)}
-          onPointerDown={event => { if (event.target === event.currentTarget) setFollowing(false); }}
-          onKeyDown={event => { if (['ArrowDown', 'ArrowUp', 'PageDown', 'PageUp', 'Home', 'End', 'Tab'].includes(event.key)) setFollowing(false); }}>
+          data-alignment={display.alignment} onWheel={browse} onTouchStart={browse}
+          onPointerDown={event => { if (event.target === event.currentTarget) browse(); }}
+          onKeyDown={event => { if (['ArrowDown', 'ArrowUp', 'PageDown', 'PageUp', 'Home', 'End', 'Tab'].includes(event.key)) browse(); }}>
           {loading ? <div className="lyrics-empty" role="status"><LoaderCircle size={28} className="spin" /><p>正在读取歌词</p></div>
             : error ? <div className="lyrics-empty" role="alert"><Music2 size={32} /><p>{error}</p>
               <button className="command" onClick={() => setRevision(value => value + 1)}><RefreshCcw size={15} />重试</button></div>
@@ -243,11 +275,13 @@ export function LyricsPage({ track, time, canSeek, onSeek, onClose, onComments, 
             : parsed.plain ? <div className="lyrics-plain">{parsed.plain}</div>
             : <div className="lyrics-empty"><Music2 size={36} /><p>暂无歌词</p></div>}
         </div>
+        </div>
         <div className="lyrics-reader-footer">
           <div className="lyrics-song-actions">{songActions}</div>
-          {!following && canSeek && current >= 0 && <button className="icon-button lyrics-follow" title="定位当前歌词" aria-label="定位当前歌词"
-            onClick={() => { setFollowing(true); setSearchOpen(false); setQuery(''); scrollToLine(current); }}><LocateFixed size={17} /></button>}
+          {!following && canSeek && hasTimedLyrics && current >= 0 && <button className="icon-button lyrics-follow" title="定位当前歌词" aria-label="定位当前歌词"
+            onClick={() => { followingRef.current = true; setFollowing(true); setSeekError(''); setSearchOpen(false); setQuery(''); scrollToLine(current); }}><LocateFixed size={17} /></button>}
         </div>
+        {seekError && <button className="lyrics-seek-error" role="alert" onClick={() => setSeekError('')}>{seekError}</button>}
         {copyState === 'done' || copyState === 'error' ? <div className="lyrics-copy-status" role="status">
           {copyState === 'done' ? '歌词已复制' : '复制失败，请重试'}</div> : null}
       </div>

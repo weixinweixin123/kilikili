@@ -16,6 +16,10 @@ const { allowLocalFonts } = require('./font-access.cjs');
 const { createGlobalShortcutController } = require('./global-shortcuts.cjs');
 const { createWebThemeController } = require('./web-theme.cjs');
 const { createLibraryStore } = require('./library-store.cjs');
+const { createLibrarySync, readJson: readLibraryJson, writeJson: writeLibraryJson } = require('./library-sync.cjs');
+const { createSettingsSyncStore } = require('./settings-sync-store.cjs');
+const { createBaiduDrive, checkedConfig: checkedBaiduConfig } = require('./baidu-drive.cjs');
+const { authorizeBaidu } = require('./baidu-oauth.cjs');
 const { getProfilePath } = require('./profile-path.cjs');
 const { exportRecording, allowMicrophone } = require('./recording.cjs');
 const { createTaskbarController } = require('./taskbar.cjs');
@@ -32,6 +36,8 @@ const { createAudioCache } = require('./audio-cache.cjs');
 const { createListeningBrowser } = require('./listening-browser.cjs');
 const { createWorkspaceStore, normalizeWindowState, fitWindowBounds } = require('./workspace-store.cjs');
 const { createNeteaseService } = require('./netease.cjs');
+const { createBilibiliCollections } = require('./bilibili-collections.cjs');
+const { createPlaylistBindings } = require('./playlist-bindings.cjs');
 const { createSongRecognition } = require('./song-recognition.cjs');
 const { createNeteaseRefresh } = require('./netease-refresh.cjs');
 const { createBilibiliAccount } = require('./bilibili-account.cjs');
@@ -96,6 +102,18 @@ const audioSettingsStore = createAudioSettingsStore(path.join(appDataPath, 'audi
 const appearanceStore = createAppearanceStore(path.join(appDataPath, 'appearance.json'));
 const uiSettingsStore = createUiSettingsStore(path.join(appDataPath, 'ui-settings.json'));
 const libraryStore = createLibraryStore(path.join(appDataPath, 'library.json'));
+let applySyncedSettings = async () => {};
+const syncedSettingsStore = createSettingsSyncStore({ ui: uiSettingsStore, audio: audioSettingsStore, appearance: appearanceStore,
+  onApplied: settings => applySyncedSettings(settings) });
+const baiduDrive = createBaiduDrive({ filePath: path.join(appDataPath, 'baidu-drive.json'), encryption: safeStorage,
+  onStatus: state => send('baidu-drive:status', state) });
+const librarySync = createLibrarySync({ filePath: path.join(appDataPath, 'library-sync.json'), store: libraryStore, cloud: baiduDrive, settings: syncedSettingsStore,
+  onLibrary: snapshot => {
+    for (const track of snapshot.library.playlists.flatMap(item => item.tracks)) {
+      if (track.kind === 'local') localAudioFiles.set(track.url, track.localPath);
+    }
+    send('library:changed', snapshot);
+  }, onStatus: state => send('library-sync:status', state) });
 const windowStore = createWorkspaceStore(path.join(appDataPath, 'window-state.json'), normalizeWindowState);
 const netease = createNeteaseService({ auth: createNeteaseAuthStore(path.join(appDataPath, 'netease-auth.json'), safeStorage) });
 const songRecognition = createSongRecognition({ match: (fingerprint, duration) => netease.matchAudio(fingerprint, duration) });
@@ -130,6 +148,12 @@ function trusted(event) {
 function handle(channel, fn) {
   ipcMain.handle(channel, (event, ...args) => {
     if (!trusted(event)) throw new Error('不允许的页面请求');
+    if (['appearance:save', 'audio-settings:save', 'global-shortcuts:save'].includes(channel) ||
+        channel.startsWith('ui-settings:') && channel.endsWith(':save')) return librarySync.saveSettings(async () => {
+      const result = await fn(...args);
+      send('settings:changed', { ...await syncedSettingsStore.snapshot(), theme: currentTheme, shortcutStatus: shortcuts.snapshot() });
+      return result;
+    });
     return fn(...args);
   });
 }
@@ -380,6 +404,7 @@ async function createWindow() {
     if (taskbarPopup.isTrusted(event)) taskbarPopup.setInteracting(value);
   });
   ipcMain.on('taskbar-popup:hide', event => { if (taskbarPopup.isTrusted(event)) taskbarPopup.hide(); });
+  ipcMain.on('taskbar-popup:close-app', event => { taskbarPopup.closeApp(event); });
   ipcMain.on('taskbar-popup:open-main', event => {
     if (taskbarPopup.isTrusted(event)) openMainFromPopup();
   });
@@ -561,6 +586,23 @@ async function createWindow() {
   const ses = session.defaultSession;
   const bilibiliAccount = createBilibiliAccount({ session: ses, BrowserWindow, parent: mainWindow,
     onChange: () => send('bilibili-account:changed') });
+  const playlistBindings = createPlaylistBindings({ filePath: path.join(appDataPath, 'playlist-bindings.json'), librarySync,
+    onChange: state => send('playlist-bindings:changed', state),
+    providers: {
+      netease: {
+        list: async () => {
+          const { loadNeteaseDirectory } = await import('../shared/netease-directory.mjs');
+          return loadNeteaseDirectory(page => neteaseRefresh.playlists(page));
+        },
+        read: id => netease.playlist(id, 1, true),
+      },
+      bilibili: createBilibiliCollections({ fetch: (url, options) => ses.fetch(url, options), account: () => bilibiliAccount.account() }),
+    } });
+  handle('playlist-bindings:status', () => playlistBindings.status());
+  handle('playlist-bindings:list', provider => playlistBindings.list(provider));
+  handle('playlist-bindings:bind', input => playlistBindings.bind(input));
+  handle('playlist-bindings:remove', id => playlistBindings.remove(id));
+  handle('playlist-bindings:sync', id => playlistBindings.sync(id));
   handle('bilibili-account:status', () => bilibiliAccount.account());
   handle('bilibili-account:login', () => bilibiliAccount.login());
   handle('bilibili-account:logout', async () => {
@@ -967,11 +1009,70 @@ async function createWindow() {
     return true;
   });
   handle('library:load', async () => {
-    const library = await libraryStore.load();
+    const { library } = await librarySync.loadLibrary();
     for (const track of library?.playlists.flatMap(item => item.tracks) || []) {
       if (track.kind === 'local') localAudioFiles.set(track.url, track.localPath);
     }
     return library;
+  });
+  handle('library:state:load', async () => {
+    const snapshot = await librarySync.loadLibrary();
+    for (const track of snapshot.library?.playlists.flatMap(item => item.tracks) || []) {
+      if (track.kind === 'local') localAudioFiles.set(track.url, track.localPath);
+    }
+    return snapshot;
+  });
+  handle('library:state:save', (library, base) => librarySync.saveLibrary(library, base));
+  handle('library-sync:status', () => librarySync.status());
+  handle('baidu-drive:status', () => baiduDrive.status());
+  handle('baidu-drive:configure', async input => {
+    const config = checkedBaiduConfig(input), current = await baiduDrive.status();
+    if ((config.clientId !== current.clientId || config.appName !== current.appName) &&
+        (await librarySync.status()).backend === 'baidu') await librarySync.setEnabled(false);
+    return baiduDrive.configure(config);
+  });
+  handle('baidu-drive:login', async () => {
+    await baiduDrive.login(clientId => authorizeBaidu({ BrowserWindow, session, parent: mainWindow, clientId }));
+    await librarySync.configureCloud();
+    return baiduDrive.status();
+  });
+  handle('baidu-drive:enable', () => librarySync.configureCloud());
+  handle('baidu-drive:logout', async () => {
+    if ((await librarySync.status()).backend === 'baidu') await librarySync.setEnabled(false);
+    const result = await baiduDrive.logout();
+    await session.fromPartition('persist:kilikili-baidu-oauth').clearStorageData();
+    return result;
+  });
+  handle('library-sync:choose', async () => {
+    const result = await dialog.showOpenDialog(mainWindow, { title: '选择网盘自动同步的本机文件夹',
+      buttonLabel: '启用并合并歌单', defaultPath: (await librarySync.status()).directory || undefined,
+      properties: ['openDirectory', 'createDirectory'] });
+    return result.canceled ? null : librarySync.configure(result.filePaths[0]);
+  });
+  handle('library-sync:enabled', enabled => librarySync.setEnabled(enabled));
+  handle('library-sync:settings-enabled', enabled => librarySync.setSettingsEnabled(enabled));
+  handle('library-sync:run', () => librarySync.sync());
+  handle('library-sync:open', async () => {
+    const directory = (await librarySync.status()).directory;
+    if (!directory) throw new Error('请先选择同步文件夹');
+    const error = await shell.openPath(directory);
+    if (error) throw new Error('无法打开同步文件夹');
+  });
+  handle('library:export', async () => {
+    const data = await librarySync.exportLibrary();
+    const result = await dialog.showSaveDialog(mainWindow, { title: '导出歌单到百度网盘或本机',
+      defaultPath: 'kilikili歌单.json', filters: [{ name: 'kilikili 歌单', extensions: ['json'] }] });
+    if (result.canceled || !result.filePath) return false;
+    if (path.extname(result.filePath).toLowerCase() !== '.json') throw new Error('请使用 .json 扩展名保存歌单');
+    await writeLibraryJson(result.filePath, data);
+    return true;
+  });
+  handle('library:import', async () => {
+    const result = await dialog.showOpenDialog(mainWindow, { title: '导入从百度网盘下载的歌单文件',
+      properties: ['openFile'], filters: [{ name: 'kilikili 歌单', extensions: ['json'] }] });
+    if (result.canceled) return false;
+    await librarySync.importLibrary(await readLibraryJson(result.filePaths[0]));
+    return true;
   });
   handle('library:import-audio', async () => {
     const result = await dialog.showOpenDialog(mainWindow, {
@@ -1082,9 +1183,39 @@ async function createWindow() {
   });
   handle('recent:load', () => recentStore.load((url) => tools.isBilibiliUrl(url)));
   handle('recent:save', (tracks) => recentStore.save(tracks, (url) => tools.isBilibiliUrl(url)));
+  let appliedRefreshMinutes = await uiSettingsStore.loadNeteaseRefreshMinutes();
+  applySyncedSettings = async settings => {
+    nativeTheme.themeSource = settings.theme || 'system';
+    const theme = settings.theme || (nativeTheme.shouldUseDarkColors ? 'dark' : 'light');
+    currentTheme = theme;
+    mainWindow.setBackgroundColor(theme === 'dark' ? '#1c1c1f' : '#ffffff');
+    await webTheme.setAppTheme(theme);
+    currentWebTheme = settings.webTheme;
+    await webTheme.setPreference(settings.webTheme);
+    currentPageScale = settings.pageScale;
+    for (const wc of [mainWindow.webContents, sourceView?.webContents, browser.view?.webContents]) {
+      if (wc && !wc.isDestroyed()) wc.setZoomFactor(currentPageScale);
+    }
+    sourceLayout.apply();
+    taskbarPopup?.setFontFamily(settings.fontFamily);
+    taskbarPopup?.setTiming(settings.popupTiming);
+    if (appliedRefreshMinutes !== settings.neteaseRefreshMinutes) {
+      neteaseRefresh.setMinutes(settings.neteaseRefreshMinutes);
+      appliedRefreshMinutes = settings.neteaseRefreshMinutes;
+    }
+    pauseOnLeaveVideo = settings.pauseOnLeaveVideo;
+    const shortcutStatus = await shortcuts.reload();
+    send('settings:changed', { ...settings, theme, shortcutStatus });
+  };
+  handle('settings:load', async () => ({ ...await librarySync.loadSettings(), theme: currentTheme, shortcutStatus: shortcuts.snapshot() }));
   handle('audio-settings:load', () => audioSettingsStore.load());
   handle('audio-settings:save', async settings => {
-    const saved = await audioSettingsStore.save(settings);
+    const patch = {};
+    for (const key of ['muted', 'volumeLeveling', 'pauseOnLeaveVideo']) {
+      if (typeof settings?.[key] === 'boolean') patch[key] = settings[key];
+    }
+    if (typeof settings?.volume === 'number' && Number.isFinite(settings.volume)) patch.volume = settings.volume;
+    const saved = await audioSettingsStore.save({ ...await audioSettingsStore.load(), ...patch });
     pauseOnLeaveVideo = saved.pauseOnLeaveVideo;
     return saved;
   });
@@ -1106,7 +1237,10 @@ async function createWindow() {
     return saved;
   });
   handle('ui-settings:playlist-display:load', () => uiSettingsStore.loadPlaylistDisplay());
-  handle('ui-settings:playlist-display:save', value => uiSettingsStore.savePlaylistDisplay(value));
+  const mergePreference = (value, base, current) => !base ? value : Object.fromEntries(Object.keys(current)
+    .map(key => [key, value?.[key] === base[key] ? current[key] : value?.[key]]));
+  handle('ui-settings:playlist-display:save', async (value, base) => uiSettingsStore.savePlaylistDisplay(
+    mergePreference(value, base, await uiSettingsStore.loadPlaylistDisplay())));
   handle('ui-settings:track-indicators:load', () => uiSettingsStore.loadTrackIndicators());
   handle('ui-settings:track-locate-selection:load', () => uiSettingsStore.loadTrackLocateSelection());
   handle('ui-settings:track-locate-selection:save', value => uiSettingsStore.saveTrackLocateSelection(value));
@@ -1118,7 +1252,8 @@ async function createWindow() {
     neteaseRefresh.setMinutes(saved);
     return saved;
   });
-  handle('ui-settings:track-indicators:save', value => uiSettingsStore.saveTrackIndicators(value));
+  handle('ui-settings:track-indicators:save', async (value, base) => uiSettingsStore.saveTrackIndicators(
+    mergePreference(value, base, await uiSettingsStore.loadTrackIndicators())));
   handle('ui-settings:page-scale:load', () => currentPageScale);
   handle('ui-settings:page-scale:save', value => {
     currentPageScale = normalizePageScale(value);
@@ -1136,8 +1271,8 @@ async function createWindow() {
     return value;
   });
   handle('ui-settings:popup-timing:load', () => uiSettingsStore.loadPopupTiming());
-  handle('ui-settings:popup-timing:save', async value => {
-    const saved = await uiSettingsStore.savePopupTiming(value);
+  handle('ui-settings:popup-timing:save', async (value, base) => {
+    const saved = await uiSettingsStore.savePopupTiming(mergePreference(value, base, await uiSettingsStore.loadPopupTiming()));
     taskbarPopup.setTiming(saved);
     return saved;
   });
@@ -1145,7 +1280,7 @@ async function createWindow() {
   handle('global-shortcuts:save', value => shortcuts.save(value));
   handle('global-shortcuts:recording', value => shortcuts.setRecording(value));
   handle('library:save', async (library) => {
-    const saved = await libraryStore.save(library);
+    const saved = (await librarySync.saveLibrary(library)).library;
     for (const track of saved.playlists.flatMap(item => item.tracks)) {
       if (track.kind === 'local') localAudioFiles.set(track.url, track.localPath);
     }
@@ -1256,6 +1391,7 @@ async function createWindow() {
           neteaseLocal.dispose(),
           ncmAudio.dispose(),
           neteaseRefresh.dispose(),
+          playlistBindings.dispose().then(() => librarySync.dispose()).then(() => baiduDrive.dispose()),
           recentStore.flush(), audioSettingsStore.flush(), appearanceStore.flush(), uiSettingsStore.flush(), libraryStore.flush(), workspaceStore.flush(), windowStore.flush(), netease.flush(), neteaseOrderStore.flush(), neteaseVisibilityStore.flush(), ses.cookies.flushStore(),
         ]);
         if (results.some(result => result.status === 'rejected')) console.error('Some application data could not be flushed.');
@@ -1271,6 +1407,8 @@ async function createWindow() {
   });
   await mainWindow.loadURL(appUrl);
   neteaseRefresh.start();
+  void librarySync.start();
+  void playlistBindings.start().catch(() => console.error('歌单绑定配置读取失败，原文件已保留'));
 }
 
 if (instanceLock) app.whenReady().then(async () => {

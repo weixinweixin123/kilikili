@@ -43,7 +43,11 @@ export function GlobalShortcutSettings() {
     void bridge?.loadGlobalShortcuts().then(value => { if (alive.current) setStatus(value); })
       .catch(() => { if (alive.current) setError('无法读取快捷键设置'); });
     window.addEventListener('blur', cancel);
+    const off = bridge?.onSyncedSettingsChanged?.(settings => {
+      if (settings.shortcutStatus) setStatus(settings.shortcutStatus);
+    });
     return () => {
+      off?.();
       alive.current = false; generation.current++;
       window.removeEventListener('blur', cancel);
       if (editor.current) void bridge?.setGlobalShortcutRecording(false).catch(() => {});

@@ -20,3 +20,30 @@ export async function loadNeteaseDirectory(fetchPage, isCurrent = () => true) {
   }
   throw new Error('歌单分页过多，请重试');
 }
+
+/** Refresh either the visible page or the selected playlists' complete directory, using each page once.
+ * @template {{id: string}} T
+ * @param {(page: number) => Promise<{items: T[], page: number, hasMore: boolean}>} fetchPage
+ * @param {{page?: number, all?: boolean, isCurrent?: () => boolean}} [options]
+ */
+export async function refreshNeteaseCollections(fetchPage, { page = 1, all = false, isCurrent = () => true } = {}) {
+  try {
+    if (!isCurrent()) return null;
+    if (!all) {
+      const current = await fetchPage(page);
+      return isCurrent() ? { current, directory: null } : null;
+    }
+    const pages = new Map();
+    const directory = await loadNeteaseDirectory(async number => {
+      const value = await fetchPage(number);
+      pages.set(number, value);
+      return value;
+    }, isCurrent);
+    if (!directory || !isCurrent()) return null;
+    return { current: pages.get(page) || [...pages.values()].at(-1), directory };
+  } catch (error) {
+    // A superseded request must not reintroduce an error after a newer successful refresh.
+    if (!isCurrent()) return null;
+    throw error;
+  }
+}

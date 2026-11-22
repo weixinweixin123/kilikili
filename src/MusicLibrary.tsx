@@ -1,7 +1,7 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import type { ReactNode, RefObject, UIEvent } from 'react';
-import { ArrowDown, ArrowUp, Check, CheckCheck, Cloud, Download, Heart, ListMusic, ListPlus, LoaderCircle, MessageCircle, MoreHorizontal, MoveRight, Music2, Pencil, Play, Plus, RefreshCcw, RotateCcw, Search, SkipForward, Trash2, X, ListX } from 'lucide-react';
+import { ArrowDown, ArrowUp, Check, CheckCheck, Cloud, Download, Heart, Link2, ListMusic, ListPlus, LoaderCircle, MessageCircle, MoreHorizontal, MoveRight, Music2, Pencil, Play, Plus, RefreshCcw, RotateCcw, Search, SkipForward, Trash2, X, ListX } from 'lucide-react';
 import { ActionMenu } from './ActionMenu';
 import { formatTime } from '../shared/bilibili.mjs';
 import { isBilibiliTrack, MAX_PLAYLIST_TRACKS, TRASH_PLAYLIST_ID } from '../shared/library.mjs';
@@ -17,6 +17,7 @@ const playlistOrderType = 'application/x-kilikili-playlist-order';
 
 export type LibraryDialog =
   | { type: 'create' }
+  | { type: 'bindings'; playlist: Playlist }
   | { type: 'rename'; playlist: Playlist }
   | { type: 'rename-track'; playlist: Playlist; track: VideoTrack }
   | { type: 'rename-artist'; playlist: Playlist; track: VideoTrack }
@@ -345,6 +346,7 @@ export const PlaylistView = memo(function PlaylistView({ playlist, reorderAnimat
           <button className="command primary" disabled={!ready || !playlist.tracks.length} onClick={() => onPlay(0)}><Play size={15} fill="currentColor" />播放全部</button>
           <button className="command" disabled={!ready} onClick={() => onDialog({ type: 'link', playlist })}><Plus size={16} />添加视频</button>
           <button className="command" disabled={!ready} onClick={onImport}><Music2 size={16} />导入本地歌曲</button>
+          <button className="command" disabled={!ready || !window.shengban} onClick={() => onDialog({ type: 'bindings', playlist })}><Link2 size={16} />绑定歌单</button>
           <button className="command" title="清除失效视频歌曲" aria-label="清除失效视频歌曲"
             disabled={!ready || !playlist.tracks.some(isBilibiliTrack)} onClick={() => onDialog({ type: 'cleanup', playlist })}><ListX size={16} />清除失效歌曲</button>
           {playlist.id !== 'favorites' && <>
@@ -585,7 +587,7 @@ export const TrashView = memo(function TrashView({ entries, playlists, ready, lo
 });
 
 interface DialogProps {
-  dialog: Exclude<LibraryDialog, { type: 'cleanup' }>;
+  dialog: Exclude<LibraryDialog, { type: 'cleanup' | 'bindings' }>;
   playlists: Playlist[];
   onClose(): void;
   onCreate(name: string): void;
