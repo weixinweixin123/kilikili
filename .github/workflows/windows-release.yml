@@ -38,7 +38,15 @@ jobs:
             throw "Tag must match the stable version in package.json."
           }
       - run: npm ci
-      - run: npm test
+      - name: Run tests
+        shell: pwsh
+        run: |
+          # Keep fixture paths consistent with the local music index's canonical paths.
+          $tempPath = node -p "require('node:fs').realpathSync.native(require('node:os').tmpdir())"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $env:TEMP = $tempPath
+          $env:TMP = $tempPath
+          node --test --test-concurrency=4 tests/*.test.mjs
       - run: npm run package:win:installer
       - name: Publish Windows installer
         shell: pwsh
