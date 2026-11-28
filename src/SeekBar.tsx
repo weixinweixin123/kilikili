@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import type { PlaybackClock } from '../shared/playback-clock';
 import { formatTime } from '../shared/bilibili.mjs';
 import { seekWheelStep, useRangeWheel } from './useRangeWheel';
 
@@ -12,6 +13,13 @@ interface Props {
 }
 
 const seekKeys = new Set(['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown']);
+
+export function PlaybackSeekBar({ clock, restoredTime, ...props }: Omit<Props, 'time'> & {
+  clock: PlaybackClock; restoredTime?: number;
+}) {
+  const time = useSyncExternalStore(clock.subscribe, clock.read);
+  return <SeekBar {...props} time={restoredTime ?? time} />;
+}
 
 export function SeekBar({ time, duration, displayDuration, disabled, wheelEnabled, onSeek }: Props) {
   const [preview, setPreview] = useState<number | null>(null);

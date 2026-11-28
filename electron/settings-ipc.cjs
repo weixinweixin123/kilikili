@@ -1,0 +1,109 @@
+function mergePreference(value, base, current) {
+  if (!base) return value;
+  return Object.fromEntries(Object.keys(current).map(key => [key, value?.[key] === base[key] ? current[key] : value?.[key]]));
+}
+
+function registerSettingsIpc({ handle, ui, audio, appearance, shortcuts, popup, runtime }) {
+  const synced = (channel, save) => handle(channel, save, { syncSettings: true });
+
+  handle('settings:startup', async () => {
+    const { fontScale, fontFamily, playlistDisplay, playlistIconButtons, neteaseFullPlaylist, shufflePlaylistTracks,
+      trackIndicators, selectOnTrackLocate, reorderAnimation, trackHoverStyle, recentPlaylistsFirst, skipUnavailable,
+      wheelControls } = await ui.snapshot();
+    return { ...runtime.appearance(), fontScale, fontFamily, playlistDisplay, playlistIconButtons, neteaseFullPlaylist,
+      shufflePlaylistTracks, trackIndicators, selectOnTrackLocate, reorderAnimation, trackHoverStyle,
+      recentPlaylistsFirst, skipUnavailable, wheelControls };
+  });
+
+  handle('audio-settings:load', audio.load);
+  synced('audio-settings:save', async settings => {
+    const patch = {};
+    for (const key of ['muted', 'volumeLeveling', 'pauseOnLeaveVideo']) {
+      if (typeof settings?.[key] === 'boolean') patch[key] = settings[key];
+    }
+    if (typeof settings?.volume === 'number' && Number.isFinite(settings.volume)) patch.volume = settings.volume;
+    const saved = await audio.save({ ...await audio.load(), ...patch });
+    runtime.setPauseOnLeaveVideo(saved.pauseOnLeaveVideo);
+    return saved;
+  });
+  handle('appearance:load', () => runtime.appearance().theme);
+  synced('appearance:save', async theme => {
+    await appearance.save(theme);
+    await runtime.setTheme(theme);
+    return theme;
+  });
+  handle('ui-settings:font-scale:load', ui.loadFontScale);
+  synced('ui-settings:font-scale:save', ui.saveFontScale);
+  handle('ui-settings:font-family:load', ui.loadFontFamily);
+  synced('ui-settings:font-family:save', async value => {
+    const saved = await ui.saveFontFamily(value);
+    popup.setFontFamily(saved);
+    return saved;
+  });
+  handle('ui-settings:playlist-display:load', ui.loadPlaylistDisplay);
+  synced('ui-settings:playlist-display:save', async (value, base) =>
+    ui.savePlaylistDisplay(mergePreference(value, base, await ui.loadPlaylistDisplay())));
+  handle('ui-settings:track-indicators:load', ui.loadTrackIndicators);
+  synced('ui-settings:track-indicators:save', async (value, base) =>
+    ui.saveTrackIndicators(mergePreference(value, base, await ui.loadTrackIndicators())));
+  handle('ui-settings:track-locate-selection:load', ui.loadTrackLocateSelection);
+  synced('ui-settings:track-locate-selection:save', ui.saveTrackLocateSelection);
+  handle('ui-settings:reorder-animation:load', ui.loadReorderAnimation);
+  synced('ui-settings:reorder-animation:save', ui.saveReorderAnimation);
+  handle('ui-settings:page-scale:load', () => runtime.appearance().pageScale);
+  synced('ui-settings:page-scale:save', async value => {
+    const saved = await ui.savePageScale(value);
+    runtime.setPageScale(saved);
+    return saved;
+  });
+  handle('ui-settings:web-theme:load', () => runtime.appearance().webTheme);
+  synced('ui-settings:web-theme:save', async value => {
+    const saved = await ui.saveWebTheme(value);
+    await runtime.setWebTheme(saved);
+    return saved;
+  });
+  handle('ui-settings:popup-timing:load', ui.loadPopupTiming);
+  synced('ui-settings:popup-timing:save', async (value, base) => {
+    const saved = await ui.savePopupTiming(mergePreference(value, base, await ui.loadPopupTiming()));
+    popup.setTiming(saved);
+    return saved;
+  });
+  handle('ui-settings:netease-refresh:load', ui.loadNeteaseRefreshMinutes);
+  synced('ui-settings:netease-refresh:save', async value => {
+    const saved = await ui.saveNeteaseRefreshMinutes(value);
+    runtime.setRefreshMinutes(saved);
+    return saved;
+  });
+  handle('global-shortcuts:load', shortcuts.snapshot);
+  synced('global-shortcuts:save', shortcuts.save);
+  handle('global-shortcuts:recording', shortcuts.setRecording);
+
+  handle('ui-settings:playlist-icon-buttons:load', ui.loadPlaylistIconButtons);
+  handle('ui-settings:playlist-icon-buttons:save', ui.savePlaylistIconButtons);
+  handle('ui-settings:netease-full-playlist:load', ui.loadNeteaseFullPlaylist);
+  handle('ui-settings:netease-full-playlist:save', ui.saveNeteaseFullPlaylist);
+  handle('ui-settings:shuffle-playlist-tracks:load', ui.loadShufflePlaylistTracks);
+  handle('ui-settings:shuffle-playlist-tracks:save', ui.saveShufflePlaylistTracks);
+  handle('ui-settings:track-hover-style:load', ui.loadTrackHoverStyle);
+  handle('ui-settings:track-hover-style:save', ui.saveTrackHoverStyle);
+  handle('recent-playlists-first:load', ui.loadRecentPlaylistsFirst);
+  handle('recent-playlists-first:save', ui.saveRecentPlaylistsFirst);
+  handle('skip-unavailable:load', ui.loadSkipUnavailable);
+  handle('skip-unavailable:save', ui.saveSkipUnavailable);
+  handle('ui-settings:wheel-controls:load', ui.loadWheelControls);
+  handle('ui-settings:wheel-controls:save', async value => {
+    const saved = await ui.saveWheelControls(value);
+    popup.setWheelControls(saved);
+    return saved;
+  });
+  handle('taskbar-popup-theme:load', ui.loadTaskbarPopupTheme);
+  handle('taskbar-popup-theme:save', runtime.setPopupTheme);
+  handle('taskbar-playlists:load', ui.loadTaskbarHiddenPlaylists);
+  handle('taskbar-playlists:save', async ids => {
+    const saved = await ui.saveTaskbarHiddenPlaylists(ids);
+    popup.setHiddenPlaylists(saved);
+    return saved;
+  });
+}
+
+module.exports = { registerSettingsIpc };

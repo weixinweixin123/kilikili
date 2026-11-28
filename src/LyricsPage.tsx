@@ -1,4 +1,5 @@
-import { memo, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react';
+import type { PlaybackClock } from '../shared/playback-clock';
 import { AlignCenter, AlignLeft, ArrowLeft, CaseSensitive, Check, ChevronDown, ChevronUp, Copy, Heart, Languages,
   Image, ListPlus, LoaderCircle, LocateFixed, MessageCircle, MoreHorizontal, Music2, PanelLeft, Disc3, BookOpen, Type, Play, RefreshCcw, Search, X } from 'lucide-react';
 import type { VideoTrack } from '../shared/library.mjs';
@@ -33,9 +34,9 @@ const LyricLines = memo(function LyricLines({ lines, current, canSeek, romanized
     </button>)}</div>;
 });
 
-export function LyricsPage({ track, time, canSeek, onSeek, onClose, onComments, favorite, actionsDisabled,
+export function LyricsPage({ track, clock, canSeek, onSeek, onClose, onComments, favorite, actionsDisabled,
   onFavorite, onCollect, presentation, onPresentationChange }: {
-  track: VideoTrack; time: number; canSeek: boolean; onSeek(time: number): Promise<unknown>;
+  track: VideoTrack; clock: PlaybackClock; canSeek: boolean; onSeek(time: number): Promise<unknown>;
   onClose(): void; onComments(track: VideoTrack): void; favorite: boolean; actionsDisabled: boolean;
   onFavorite(): void; onCollect(): void; presentation: Presentation; onPresentationChange(value: Presentation): void;
 }) {
@@ -63,7 +64,7 @@ export function LyricsPage({ track, time, canSeek, onSeek, onClose, onComments, 
   const interaction = useRef({ presentation, onPresentationChange, searchOpen, optionsOpen });
   interaction.current = { presentation, onPresentationChange, searchOpen, optionsOpen };
   const parsed = useMemo(() => prepareLyrics(lyrics || { original: '', translation: '', romanized: '' }), [lyrics]);
-  const current = canSeek ? activeLyricIndex(parsed.lines, time) : -1;
+  const current = useSyncExternalStore(clock.subscribe, () => canSeek ? activeLyricIndex(parsed.lines, clock.read()) : -1);
   const matches = useMemo(() => findLyricMatches(parsed.lines, query), [parsed, query]);
   const matchSet = useMemo(() => new Set(matches), [matches]);
   const selectedMatch = matches.length ? matches[matchPosition % matches.length] : -1;

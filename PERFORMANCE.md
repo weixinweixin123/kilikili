@@ -1,5 +1,33 @@
 # Performance Verification
 
+## Startup and playback on 2026-11-28
+
+The Windows packages use Electron 45.0.0 and the same unpacked build settings.
+The reference is commit `b2c91ee`.
+
+| Measurement | Before | After |
+| --- | ---: | ---: |
+| Startup appearance and playlist preference IPC requests | 16 | 1 |
+| Reads of `ui-settings.json` through restoration of the paused view | 25 | 5 |
+| Main React component commits during 40 position updates in a 500-track playlist | 40 | 0 |
+| Windows `app.asar` size in MB | 61.10 | 29.56 |
+| Unpacked Windows application size in MB | 436.25 | 404.71 |
+
+The hidden Electron smoke test used an isolated profile with a local WAV and
+verified restored preferences, zoom, playback controls, and taskbar renderer
+startup. The renderer comparison used the built-in browser with deterministic
+source snapshots. The progress slider and taskbar received all 40 position
+updates in both builds.
+
+The settings IPC module owns the renderer's preferences and sends a startup
+snapshot. The playback clock updates the progress bar and taskbar directly, and
+the lyrics page subscribes to the active line. Android uses the same clock for
+its progress and lyrics. Settings, song recognition, lyrics, and inspiration
+load when opened. The Windows runtime package carries the built renderer assets
+and only the dependencies required by Electron's main process.
+
+## Earlier profiling
+
 Measured on Windows on 2026-11-07. Baseline: commit `d4e519e`, packaged as
 `kilikili-netease-20261107-r2`. Optimized measurement candidates:
 `kilikili-light-20261107-r3` and `r4`, with identical performance code.

@@ -11,7 +11,8 @@ const { loadSourcePage } = require('./source-navigation.cjs');
 const { createRecentStore } = require('./recent-store.cjs');
 const { createAudioSettingsStore } = require('./audio-settings-store.cjs');
 const { createAppearanceStore } = require('./appearance-store.cjs');
-const { createUiSettingsStore, normalizePageScale } = require('./ui-settings-store.cjs');
+const { createUiSettingsStore } = require('./ui-settings-store.cjs');
+const { registerSettingsIpc } = require('./settings-ipc.cjs');
 const { allowLocalFonts } = require('./font-access.cjs');
 const { createGlobalShortcutController } = require('./global-shortcuts.cjs');
 const { createWebThemeController } = require('./web-theme.cjs');
@@ -152,11 +153,10 @@ function trusted(event) {
   return Boolean(frame && isAppPage(event.sender, frame.url) && frame === event.sender.mainFrame);
 }
 
-function handle(channel, fn) {
+function handle(channel, fn, { syncSettings = false } = {}) {
   ipcMain.handle(channel, (event, ...args) => {
     if (!trusted(event)) throw new Error('不允许的页面请求');
-    if (['appearance:save', 'audio-settings:save', 'global-shortcuts:save'].includes(channel) ||
-        channel.startsWith('ui-settings:') && channel.endsWith(':save')) return librarySync.saveSettings(async () => {
+    if (syncSettings) return librarySync.saveSettings(async () => {
       const result = await fn(...args);
       send('settings:changed', { ...await syncedSettingsStore.snapshot(), theme: currentTheme, shortcutStatus: shortcuts.snapshot() });
       return result;
@@ -301,26 +301,31 @@ function getDoubleClickTime() {
 }
 
 async function createWindow() {
-  let pauseOnLeaveVideo = (await audioSettingsStore.load().catch(() => null))?.pauseOnLeaveVideo === true;
-  const savedWindow = await windowStore.load().catch(() => normalizeWindowState(null));
+  const [savedAudio, savedWindow, savedTheme, startupUi, popupLayout] = await Promise.all([
+    audioSettingsStore.load().catch(() => null),
+    windowStore.load().catch(() => normalizeWindowState(null)),
+    appearanceStore.load().catch(error => {
+      console.error('Failed to load appearance:', error.message);
+      return null;
+    }),
+    uiSettingsStore.snapshot().catch(error => {
+      console.error('Failed to load interface settings:', error.message);
+      return null;
+    }),
+    popupLayoutStore.load().catch(() => undefined),
+  ]);
+  let pauseOnLeaveVideo = savedAudio?.pauseOnLeaveVideo === true;
   const restoredBounds = fitWindowBounds(savedWindow.bounds, screen.getAllDisplays());
   const taskbarTheme = getTaskbarTheme(nativeTheme);
-  const savedTheme = await appearanceStore.load().catch((error) => {
-    console.error('Failed to load appearance:', error.message);
-    return null;
-  });
   currentTheme = savedTheme || (nativeTheme.shouldUseDarkColors ? 'dark' : 'light');
-  let currentWebTheme = await uiSettingsStore.loadWebTheme().catch(error => {
-    console.error('Failed to load webpage appearance:', error.message);
-    return 'app';
-  });
+  let currentWebTheme = startupUi?.webTheme ?? 'app';
   const webTheme = createWebThemeController({ appTheme: currentTheme, preference: currentWebTheme });
   const themePreloadId = session.defaultSession.registerPreloadScript({
     type: 'frame', filePath: path.join(__dirname, 'web-theme-preload.cjs'),
   });
   const initialWebTheme = event => { event.returnValue = webTheme.initialTheme(event); };
   ipcMain.on('web-theme:initial', initialWebTheme);
-  let currentPageScale = await uiSettingsStore.loadPageScale().catch(() => 1);
+  let currentPageScale = startupUi?.pageScale ?? 1;
   nativeTheme.themeSource = currentTheme;
   mainWindow = new BrowserWindow({
     width: 1480, height: 940, minWidth: 600, minHeight: 480,
@@ -358,17 +363,15 @@ async function createWindow() {
   const preview = createTaskbarPreview(mainWindow, { nativeImage,
     fallbackImage: nativeImage.createFromPath(path.join(__dirname, '../assets/kilikili.png')),
     onThumbnailRequested: () => taskbarPopup?.thumbnailRequested() });
-  let popupThemePreference = await uiSettingsStore.loadTaskbarPopupTheme().catch(() => 'system');
+  let popupThemePreference = startupUi?.taskbarPopupTheme ?? 'system';
   const popupTheme = (systemTheme = getTaskbarTheme(nativeTheme)) => resolvePopupTheme(popupThemePreference, currentTheme, systemTheme);
   taskbarPopup = createTaskbarPopup({
     host: mainWindow, BrowserWindow, screen, preview,
     createProbe: createTaskbarHoverProbe, createOrder: createPopupOrderApi,
     url: `${appUrl}#taskbar-popup`, preload: path.join(__dirname, 'taskbar-popup-preload.cjs'),
-    theme: popupTheme(taskbarTheme), timing: await uiSettingsStore.loadPopupTiming().catch(() => undefined),
-    fontFamily: await uiSettingsStore.loadFontFamily().catch(() => ''),
-    wheelControls: await uiSettingsStore.loadWheelControls().catch(() => true),
-    hiddenPlaylists: await uiSettingsStore.loadTaskbarHiddenPlaylists().catch(() => []),
-    layout: await popupLayoutStore.load().catch(() => undefined),
+    theme: popupTheme(taskbarTheme), timing: startupUi?.popupTiming,
+    fontFamily: startupUi?.fontFamily, wheelControls: startupUi?.wheelControls,
+    hiddenPlaylists: startupUi?.taskbarHiddenPlaylists, layout: popupLayout,
     saveLayout: popupLayoutStore.save,
     dispatch: request => send('taskbar:request', request),
     onPlaylistWidget: open => send('taskbar:playlist-widget', open),
@@ -663,10 +666,7 @@ async function createWindow() {
     return answer.response === 1 ? bilibiliAccount.logout() : null;
   });
   const audioDownloader = createSongDownloads({
-    directory: await uiSettingsStore.loadDownloadsDirectory().catch(error => {
-      console.error('Failed to load downloads directory:', error.message);
-      return null;
-    }) ||
+    directory: startupUi?.downloadsDirectory ||
       path.join(smoke || devUrl ? appDataPath : app.getPath('music'), 'kilikili'),
     saveDirectory: value => uiSettingsStore.saveDownloadsDirectory(value),
     canonicalVideoUrl: libraryTools.canonicalVideoUrl,
@@ -1259,30 +1259,41 @@ async function createWindow() {
   });
   handle('recent:load', () => recentStore.load((url) => tools.isBilibiliUrl(url)));
   handle('recent:save', (tracks) => recentStore.save(tracks, (url) => tools.isBilibiliUrl(url)));
-  let appliedRefreshMinutes = await uiSettingsStore.loadNeteaseRefreshMinutes();
-  applySyncedSettings = async settings => {
-    nativeTheme.themeSource = settings.theme || 'system';
-    const theme = settings.theme || (nativeTheme.shouldUseDarkColors ? 'dark' : 'light');
+  async function applyWindowTheme(preference) {
+    nativeTheme.themeSource = preference || 'system';
+    const theme = preference || (nativeTheme.shouldUseDarkColors ? 'dark' : 'light');
     currentTheme = theme;
     mainWindow.setBackgroundColor(theme === 'dark' ? '#1c1c1f' : '#ffffff');
     taskbarPopup.setTheme(popupTheme());
     await webTheme.setAppTheme(theme);
-    currentWebTheme = settings.webTheme;
-    await webTheme.setPreference(settings.webTheme);
-    currentPageScale = settings.pageScale;
+  }
+  async function applyWebTheme(preference) {
+    currentWebTheme = preference;
+    await webTheme.setPreference(preference);
+  }
+  function applyPageScale(scale) {
+    currentPageScale = scale;
     for (const wc of [mainWindow.webContents, sourceView?.webContents, browser.view?.webContents]) {
       if (wc && !wc.isDestroyed()) wc.setZoomFactor(currentPageScale);
     }
     sourceLayout.apply();
+  }
+  let appliedRefreshMinutes = startupUi?.neteaseRefreshMinutes ?? 30;
+  function applyRefreshMinutes(minutes) {
+    if (appliedRefreshMinutes === minutes) return;
+    neteaseRefresh.setMinutes(minutes);
+    appliedRefreshMinutes = minutes;
+  }
+  applySyncedSettings = async settings => {
+    await applyWindowTheme(settings.theme);
+    await applyWebTheme(settings.webTheme);
+    applyPageScale(settings.pageScale);
     taskbarPopup?.setFontFamily(settings.fontFamily);
     taskbarPopup?.setTiming(settings.popupTiming);
-    if (appliedRefreshMinutes !== settings.neteaseRefreshMinutes) {
-      neteaseRefresh.setMinutes(settings.neteaseRefreshMinutes);
-      appliedRefreshMinutes = settings.neteaseRefreshMinutes;
-    }
+    applyRefreshMinutes(settings.neteaseRefreshMinutes);
     pauseOnLeaveVideo = settings.pauseOnLeaveVideo;
     const shortcutStatus = await shortcuts.reload();
-    send('settings:changed', { ...settings, theme, shortcutStatus });
+    send('settings:changed', { ...settings, theme: currentTheme, shortcutStatus });
   };
   handle('settings:load', async () => ({ ...await librarySync.loadSettings(), theme: currentTheme, shortcutStatus: shortcuts.snapshot() }));
   const updates = createAppUpdates({
@@ -1306,108 +1317,23 @@ async function createWindow() {
     mainWindow.close();
     return status;
   });
-  handle('audio-settings:load', () => audioSettingsStore.load());
-  handle('audio-settings:save', async settings => {
-    const patch = {};
-    for (const key of ['muted', 'volumeLeveling', 'pauseOnLeaveVideo']) {
-      if (typeof settings?.[key] === 'boolean') patch[key] = settings[key];
-    }
-    if (typeof settings?.volume === 'number' && Number.isFinite(settings.volume)) patch.volume = settings.volume;
-    const saved = await audioSettingsStore.save({ ...await audioSettingsStore.load(), ...patch });
-    pauseOnLeaveVideo = saved.pauseOnLeaveVideo;
-    return saved;
+  registerSettingsIpc({
+    handle, ui: uiSettingsStore, audio: audioSettingsStore, appearance: appearanceStore,
+    shortcuts, popup: taskbarPopup,
+    runtime: {
+      appearance: () => ({ theme: currentTheme, pageScale: currentPageScale, webTheme: currentWebTheme }),
+      setTheme: applyWindowTheme,
+      setPageScale: applyPageScale,
+      setWebTheme: applyWebTheme,
+      setRefreshMinutes: applyRefreshMinutes,
+      setPauseOnLeaveVideo: value => { pauseOnLeaveVideo = value; },
+      async setPopupTheme(value) {
+        popupThemePreference = await uiSettingsStore.saveTaskbarPopupTheme(value);
+        taskbarPopup.setTheme(popupTheme());
+        return popupThemePreference;
+      },
+    },
   });
-  handle('appearance:load', () => currentTheme);
-  handle('appearance:save', async (theme) => {
-    await appearanceStore.save(theme);
-    currentTheme = theme;
-    nativeTheme.themeSource = theme;
-    mainWindow.setBackgroundColor(theme === 'dark' ? '#1c1c1f' : '#ffffff');
-    taskbarPopup.setTheme(popupTheme());
-    await webTheme.setAppTheme(theme);
-    return theme;
-  });
-  handle('ui-settings:font-scale:load', () => uiSettingsStore.loadFontScale());
-  handle('ui-settings:font-scale:save', value => uiSettingsStore.saveFontScale(value));
-  handle('ui-settings:font-family:load', () => uiSettingsStore.loadFontFamily());
-  handle('ui-settings:font-family:save', async value => {
-    const saved = await uiSettingsStore.saveFontFamily(value);
-    taskbarPopup?.setFontFamily(saved);
-    return saved;
-  });
-  handle('ui-settings:playlist-display:load', () => uiSettingsStore.loadPlaylistDisplay());
-  handle('ui-settings:playlist-icon-buttons:load', () => uiSettingsStore.loadPlaylistIconButtons());
-  handle('ui-settings:playlist-icon-buttons:save', value => uiSettingsStore.savePlaylistIconButtons(value));
-  handle('ui-settings:netease-full-playlist:load', () => uiSettingsStore.loadNeteaseFullPlaylist());
-  handle('ui-settings:netease-full-playlist:save', value => uiSettingsStore.saveNeteaseFullPlaylist(value));
-  handle('ui-settings:shuffle-playlist-tracks:load', () => uiSettingsStore.loadShufflePlaylistTracks());
-  handle('ui-settings:shuffle-playlist-tracks:save', value => uiSettingsStore.saveShufflePlaylistTracks(value));
-  const mergePreference = (value, base, current) => !base ? value : Object.fromEntries(Object.keys(current)
-    .map(key => [key, value?.[key] === base[key] ? current[key] : value?.[key]]));
-  handle('ui-settings:playlist-display:save', async (value, base) => uiSettingsStore.savePlaylistDisplay(
-    mergePreference(value, base, await uiSettingsStore.loadPlaylistDisplay())));
-  handle('ui-settings:track-indicators:load', () => uiSettingsStore.loadTrackIndicators());
-  handle('ui-settings:track-locate-selection:load', () => uiSettingsStore.loadTrackLocateSelection());
-  handle('ui-settings:track-locate-selection:save', value => uiSettingsStore.saveTrackLocateSelection(value));
-  handle('ui-settings:reorder-animation:load', () => uiSettingsStore.loadReorderAnimation());
-  handle('ui-settings:reorder-animation:save', value => uiSettingsStore.saveReorderAnimation(value));
-  handle('ui-settings:track-hover-style:load', () => uiSettingsStore.loadTrackHoverStyle());
-  handle('ui-settings:track-hover-style:save', value => uiSettingsStore.saveTrackHoverStyle(value));
-  handle('recent-playlists-first:load', () => uiSettingsStore.loadRecentPlaylistsFirst());
-  handle('recent-playlists-first:save', value => uiSettingsStore.saveRecentPlaylistsFirst(value));
-  handle('skip-unavailable:load', () => uiSettingsStore.loadSkipUnavailable());
-  handle('skip-unavailable:save', value => uiSettingsStore.saveSkipUnavailable(value));
-  handle('ui-settings:wheel-controls:load', () => uiSettingsStore.loadWheelControls());
-  handle('ui-settings:wheel-controls:save', async value => {
-    const saved = await uiSettingsStore.saveWheelControls(value);
-    taskbarPopup.setWheelControls(saved);
-    return saved;
-  });
-  handle('ui-settings:netease-refresh:load', () => uiSettingsStore.loadNeteaseRefreshMinutes());
-  handle('ui-settings:netease-refresh:save', async value => {
-    const saved = await uiSettingsStore.saveNeteaseRefreshMinutes(value);
-    neteaseRefresh.setMinutes(saved);
-    return saved;
-  });
-  handle('ui-settings:track-indicators:save', async (value, base) => uiSettingsStore.saveTrackIndicators(
-    mergePreference(value, base, await uiSettingsStore.loadTrackIndicators())));
-  handle('ui-settings:page-scale:load', () => currentPageScale);
-  handle('ui-settings:page-scale:save', value => {
-    currentPageScale = normalizePageScale(value);
-    for (const wc of [mainWindow.webContents, sourceView?.webContents, browser.view?.webContents]) {
-      if (wc && !wc.isDestroyed()) wc.setZoomFactor(currentPageScale);
-    }
-    sourceLayout.apply();
-    return uiSettingsStore.savePageScale(currentPageScale);
-  });
-  handle('ui-settings:web-theme:load', () => currentWebTheme);
-  handle('ui-settings:web-theme:save', async value => {
-    await uiSettingsStore.saveWebTheme(value);
-    currentWebTheme = value;
-    await webTheme.setPreference(value);
-    return value;
-  });
-  handle('ui-settings:popup-timing:load', () => uiSettingsStore.loadPopupTiming());
-  handle('taskbar-popup-theme:load', () => uiSettingsStore.loadTaskbarPopupTheme());
-  handle('taskbar-popup-theme:save', async value => {
-    popupThemePreference = await uiSettingsStore.saveTaskbarPopupTheme(value);
-    taskbarPopup.setTheme(popupTheme());
-    return popupThemePreference;
-  });
-  handle('taskbar-playlists:load', () => uiSettingsStore.loadTaskbarHiddenPlaylists());
-  handle('taskbar-playlists:save', async ids => {
-    const saved = await uiSettingsStore.saveTaskbarHiddenPlaylists(ids);
-    taskbarPopup.setHiddenPlaylists(saved);
-    return saved;
-  });
-  handle('ui-settings:popup-timing:save', async (value, base) => {
-    const saved = await uiSettingsStore.savePopupTiming(mergePreference(value, base, await uiSettingsStore.loadPopupTiming()));
-    taskbarPopup.setTiming(saved);
-    return saved;
-  });
-  handle('global-shortcuts:load', () => shortcuts.snapshot());
-  handle('global-shortcuts:save', value => shortcuts.save(value));
-  handle('global-shortcuts:recording', value => shortcuts.setRecording(value));
   handle('library:save', async (library) => {
     const saved = (await librarySync.saveLibrary(library)).library;
     for (const track of saved.playlists.flatMap(item => item.tracks)) {

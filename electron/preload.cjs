@@ -4,6 +4,7 @@ const doubleClickTimeArgument = '--kilikili-double-click-time=';
 contextBridge.exposeInMainWorld('shengban', {
   initialTheme: process.argv.includes('--kilikili-theme=dark') ? 'dark' : 'light',
   doubleClickTime: Number(process.argv.find(arg => arg.startsWith(doubleClickTimeArgument))?.slice(doubleClickTimeArgument.length)) || 500,
+  loadStartupSettings: () => ipcRenderer.invoke('settings:startup'),
   loadSyncedSettings: () => ipcRenderer.invoke('settings:load'),
   appUpdateStatus: () => ipcRenderer.invoke('app-update:status'),
   configureAppUpdates: token => ipcRenderer.invoke('app-update:configure', token),

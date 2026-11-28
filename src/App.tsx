@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   ArrowLeft, AudioLines, Clock3, Download, Check, HardDrive, Headphones, Heart, House, ListPlus, LoaderCircle, ListMusic, MoreHorizontal, Trash2,
   Copy, Maximize, MessageCircle, Mic2, Minus, Music2, PanelTop, Pause, Play, Plus, Settings, Square,
@@ -13,31 +13,34 @@ import { PlaylistDialog, PlaylistIconButtons, PlaylistSidebar, PlaylistView, Tra
 import { PlaylistBindingsDialog } from './PlaylistBindingsDialog';
 import { PlaylistCleanupDialog } from './PlaylistCleanupDialog';
 import { MultiPlaylistDialog, type PlaylistChoice } from './MultiPlaylistDialog';
-import { InspirationView } from './InspirationView';
 import { useMusicLibrary } from './useMusicLibrary';
 import { useEventCallback } from './useEventCallback';
 import { useListeningQueue } from './useListeningQueue';
 import { PlaybackQueue } from './PlaybackQueue';
 import { CommentsPanel } from './CommentsPanel';
-import { LyricsPage } from './LyricsPage';
 import { neteaseSongId } from '../shared/netease.mjs';
 import { usePlaylistTrackOrder } from './usePlaylistTrackOrder';
 import { ActionMenu } from './ActionMenu';
-import { SettingsPage } from './SettingsPage';
-import type { AudioSettings, SyncedSettings, TrackHoverStyle } from './types';
-import { SeekBar } from './SeekBar';
+import type { AudioSettings, StartupSettings, SyncedSettings, TrackHoverStyle } from './types';
+import { PlaybackSeekBar } from './SeekBar';
+import { createPlaybackSource } from './playback-source';
+import { TaskbarPlaybackSync } from './TaskbarPlaybackSync';
 import { stepVolume, useRangeWheel } from './useRangeWheel';
 import { NeteasePage, type NeteaseMixDirectory, type NeteasePlayablePlaylist, type NeteasePlaylistAccess } from './NeteasePage';
 import { isPlayMode, PlaybackModeSelect } from './PlaybackModeSelect';
 import { SearchProviderSelect } from './SearchProviderSelect';
-import { SongRecognition } from './SongRecognition';
 import { applyTheme } from './theme';
 import { fontStack } from '../shared/fonts.mjs';
 import { formatTime, isBilibiliUrl, songQuery } from '../shared/bilibili.mjs';
 import { canonicalVideoUrl, findTrackInPlaylists, isBilibiliTrack, normalizeTrack, trackIdentity, videoCover, TRASH_PLAYLIST_ID } from '../shared/library.mjs';
 import type { Playlist, VideoTrack } from '../shared/library.mjs';
 import { mergePlaylistsForPlayback, normalizeWorkspace, recordPlaylistPlay, sortRecentlyPlayedPlaylists } from '../shared/listening.mjs';
-import type { AudioCacheStats, AudioDownloadProgress, BrowserState, GlobalShortcutAction, NeteaseCollection, PlaylistDisplay, Presentation, RecentTrack, SourceState, Theme, WebTheme, TaskbarAction, TaskbarRequest, TrackIndicators, WorkspaceState } from './types';
+import type { AudioCacheStats, AudioDownloadProgress, BrowserState, GlobalShortcutAction, NeteaseCollection, PlaylistDisplay, Presentation, RecentTrack, Theme, WebTheme, TaskbarAction, TaskbarRequest, TaskbarState, TrackIndicators, WorkspaceState } from './types';
+
+const SettingsPage = lazy(() => import('./SettingsPage').then(module => ({ default: module.SettingsPage })));
+const LyricsPage = lazy(() => import('./LyricsPage').then(module => ({ default: module.LyricsPage })));
+const InspirationView = lazy(() => import('./InspirationView').then(module => ({ default: module.InspirationView })));
+const SongRecognition = lazy(() => import('./SongRecognition').then(module => ({ default: module.SongRecognition })));
 
 type AppMode = 'karaoke' | 'listen';
 type ListenPage = 'playlist' | 'video' | 'netease';
@@ -56,53 +59,37 @@ function IconButton({ icon: Icon, label, active, className = '', ...props }:
     title={label} aria-label={label} {...props}><Icon size={18} strokeWidth={1.7} /></button>;
 }
 
-export function App({ initialNotice = '', initialFontScale = 1, initialFontFamily = '', initialPageScale = 1, initialWebTheme = 'app',
-  initialPlaylistDisplay = { local: 'list', netease: 'tile' }, initialTrackIndicators = { source: true, download: true },
-  initialSelectOnTrackLocate = false, initialReorderAnimation = true, initialWheelControls = true, initialRecentPlaylistsFirst = false,
-  initialSkipUnavailable = false, initialPlaylistIconButtons = false, initialNeteaseFullPlaylist = false,
-  initialShufflePlaylistTracks = false, initialTrackHoverStyle = 'highlight' }: {
-  initialNotice?: string; initialFontScale?: number; initialFontFamily?: string; initialPageScale?: number; initialWebTheme?: WebTheme; initialPlaylistDisplay?: PlaylistDisplay;
-  initialTrackIndicators?: TrackIndicators;
-  initialSelectOnTrackLocate?: boolean;
-  initialReorderAnimation?: boolean;
-  initialWheelControls?: boolean;
-  initialRecentPlaylistsFirst?: boolean;
-  initialSkipUnavailable?: boolean;
-  initialPlaylistIconButtons?: boolean;
-  initialNeteaseFullPlaylist?: boolean;
-  initialShufflePlaylistTracks?: boolean;
-  initialTrackHoverStyle?: TrackHoverStyle;
-}) {
-  const [theme, setTheme] = useState<Theme>(() => document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light');
-  const [fontScale, setFontScale] = useState(initialFontScale);
-  const [fontFamily, setFontFamily] = useState(initialFontFamily);
+export function App({ initialSettings, initialNotice = '' }: { initialSettings: StartupSettings; initialNotice?: string }) {
+  const [theme, setTheme] = useState(initialSettings.theme);
+  const [fontScale, setFontScale] = useState(initialSettings.fontScale);
+  const [fontFamily, setFontFamily] = useState(initialSettings.fontFamily);
   const [fontFamilySaving, setFontFamilySaving] = useState(false);
-  const [pageScale, setPageScale] = useState(initialPageScale);
-  const [webTheme, setWebTheme] = useState(initialWebTheme);
+  const [pageScale, setPageScale] = useState(initialSettings.pageScale);
+  const [webTheme, setWebTheme] = useState(initialSettings.webTheme);
   const [webThemeSaving, setWebThemeSaving] = useState(false);
-  const [playlistDisplay, setPlaylistDisplay] = useState(initialPlaylistDisplay);
+  const [playlistDisplay, setPlaylistDisplay] = useState(initialSettings.playlistDisplay);
   const [playlistDisplaySaving, setPlaylistDisplaySaving] = useState(false);
-  const [playlistIconButtons, setPlaylistIconButtons] = useState(initialPlaylistIconButtons);
+  const [playlistIconButtons, setPlaylistIconButtons] = useState(initialSettings.playlistIconButtons);
   const [playlistIconButtonsSaving, setPlaylistIconButtonsSaving] = useState(false);
-  const [neteaseFullPlaylist, setNeteaseFullPlaylist] = useState(initialNeteaseFullPlaylist);
+  const [neteaseFullPlaylist, setNeteaseFullPlaylist] = useState(initialSettings.neteaseFullPlaylist);
   const [neteaseFullPlaylistSaving, setNeteaseFullPlaylistSaving] = useState(false);
-  const [shufflePlaylistTracks, setShufflePlaylistTracks] = useState(initialShufflePlaylistTracks);
+  const [shufflePlaylistTracks, setShufflePlaylistTracks] = useState(initialSettings.shufflePlaylistTracks);
   const [shufflePlaylistTracksSaving, setShufflePlaylistTracksSaving] = useState(false);
   const [localPlaylistVisit, setLocalPlaylistVisit] = useState(0);
-  const [trackIndicators, setTrackIndicators] = useState(initialTrackIndicators);
+  const [trackIndicators, setTrackIndicators] = useState(initialSettings.trackIndicators);
   const [trackIndicatorsSaving, setTrackIndicatorsSaving] = useState(false);
-  const [selectOnTrackLocate, setSelectOnTrackLocate] = useState(initialSelectOnTrackLocate);
+  const [selectOnTrackLocate, setSelectOnTrackLocate] = useState(initialSettings.selectOnTrackLocate);
   const [trackLocateSelectionSaving, setTrackLocateSelectionSaving] = useState(false);
-  const [reorderAnimation, setReorderAnimation] = useState(initialReorderAnimation);
+  const [reorderAnimation, setReorderAnimation] = useState(initialSettings.reorderAnimation);
   const [reorderAnimationSaving, setReorderAnimationSaving] = useState(false);
-  const [trackHoverStyle, setTrackHoverStyle] = useState(initialTrackHoverStyle);
+  const [trackHoverStyle, setTrackHoverStyle] = useState(initialSettings.trackHoverStyle);
   const [trackHoverStyleSaving, setTrackHoverStyleSaving] = useState(false);
-  const [recentPlaylistsFirst, setRecentPlaylistsFirst] = useState(initialRecentPlaylistsFirst);
+  const [recentPlaylistsFirst, setRecentPlaylistsFirst] = useState(initialSettings.recentPlaylistsFirst);
   const [recentPlaylistsFirstSaving, setRecentPlaylistsFirstSaving] = useState(false);
   const [recentPlaylistIds, setRecentPlaylistIds] = useState<string[]>([]);
-  const [skipUnavailable, setSkipUnavailable] = useState(initialSkipUnavailable);
+  const [skipUnavailable, setSkipUnavailable] = useState(initialSettings.skipUnavailable);
   const [skipUnavailableSaving, setSkipUnavailableSaving] = useState(false);
-  const [wheelControls, setWheelControls] = useState(initialWheelControls);
+  const [wheelControls, setWheelControls] = useState(initialSettings.wheelControls);
   const [wheelControlsSaving, setWheelControlsSaving] = useState(false);
   const [themeSaving, setThemeSaving] = useState(false);
   const engine = useMemo(() => new KaraokeAudio(), []);
@@ -116,16 +103,16 @@ export function App({ initialNotice = '', initialFontScale = 1, initialFontFamil
   const [recognitionOpen, setRecognitionOpen] = useState(false);
   const closeRecognition = useCallback(() => setRecognitionOpen(false), []);
   const [neteaseSearch, setNeteaseSearch] = useState<{ query: string; revision: number } | null>(null);
-  const [source, setSource] = useState<SourceState>({ available: false });
+  const [playback] = useState(createPlaybackSource);
+  const source = useSyncExternalStore(playback.subscribe, playback.read);
+  const { playing } = source;
   const [sourceOpen, setSourceOpen] = useState(false);
   const [browser, setBrowser] = useState<BrowserState>({ active: false });
   const [recent, setRecent] = useState<RecentTrack[]>(() => bridge ? [] : readRecent());
   const [recentReady, setRecentReady] = useState(!bridge);
   const [busy, setBusy] = useState(false);
   const [opening, setOpening] = useState(false);
-  const [playing, setPlaying] = useState(false);
   const [processing, setProcessing] = useState(false);
-  const [time, setTime] = useState(0);
   const [pitch, setPitch] = useState(0);
   const [volume, setVolume] = useState(0.75);
   const [muted, setMuted] = useState(false);
@@ -568,8 +555,9 @@ export function App({ initialNotice = '', initialFontScale = 1, initialFontFamil
       const id = ++sourceOpenRequest.current;
       if (!resume) setPausedPlayback(null);
       engine.stop();
-      setProcessing(false); setPlaying(false); setTime(0);
-      setSourceOpen(true); setSource({ available: false }); setOpening(true); setBusy(false);
+      setProcessing(false);
+      setSourceOpen(true); setOpening(true); setBusy(false);
+      playback.reset();
       try {
         return track.kind === 'local'
           ? await bridge.openLocal(track.localPath!, track.title, track.url, requestId)
@@ -625,7 +613,6 @@ export function App({ initialNotice = '', initialFontScale = 1, initialFontFamil
   }, [workspaceReady, library.ready, appMode, listenPage, library.selected.id, listening.playMode, listening.queue, recentPlaylistIds, pausedPlayback, inform]);
   const restoredPlayback = !source.available && (appMode !== 'listen' || pausedPlayback?.track.url === listening.queue?.tracks[listening.queue.index]?.url)
     ? pausedPlayback : null;
-  const playbackTime = restoredPlayback?.time ?? time;
   const playbackDuration = restoredPlayback?.track.duration || duration;
   useEffect(() => {
     if (source.available && pausedPlayback && !opening && !listening.loading && !karaokeResume.current) setPausedPlayback(null);
@@ -842,30 +829,22 @@ export function App({ initialNotice = '', initialFontScale = 1, initialFontFamil
     };
   });
   useEffect(() => bridge?.onTaskbarRequest(request => taskbarRequest.current(request)), []);
-  useEffect(() => {
-    bridge?.updateTaskbar({
-      title: taskbarTitle, cover: taskbarCover, playing, available: taskbarAvailable,
-      canPrevious: taskbarCanSkip, canNext: taskbarCanSkip, canCollect: taskbarCanCollect, locked: taskbarLocked,
-      artist: taskbarArtist, time: playbackTime, duration: playbackDuration, volume, muted, loading: switchingTrack,
-      audioReady: audioSettingsReady, sourceKey: taskbarSourceKey, playMode: taskbarPlayMode,
-      lyricSongId: taskbarLyricSongId,
-      playlists: appMode === 'listen' ? taskbarPlaylists : [], playlistId: taskbarPlaylistId,
-    });
-  }, [taskbarTitle, taskbarCover, playing, taskbarAvailable, taskbarCanSkip, taskbarCanCollect, taskbarLocked,
-    taskbarArtist, playbackTime, playbackDuration, volume, muted, audioSettingsReady, taskbarSourceKey, taskbarPlayMode, switchingTrack,
+  const taskbarState = useMemo<TaskbarState>(() => ({
+    title: taskbarTitle, cover: taskbarCover, playing, available: taskbarAvailable,
+    canPrevious: taskbarCanSkip, canNext: taskbarCanSkip, canCollect: taskbarCanCollect, locked: taskbarLocked,
+    artist: taskbarArtist, duration: playbackDuration, volume, muted, loading: switchingTrack,
+    audioReady: audioSettingsReady, sourceKey: taskbarSourceKey, playMode: taskbarPlayMode,
+    lyricSongId: taskbarLyricSongId,
+    playlists: appMode === 'listen' ? taskbarPlaylists : [], playlistId: taskbarPlaylistId,
+  }), [taskbarTitle, taskbarCover, playing, taskbarAvailable, taskbarCanSkip, taskbarCanCollect, taskbarLocked,
+    taskbarArtist, playbackDuration, volume, muted, audioSettingsReady, taskbarSourceKey, taskbarPlayMode, switchingTrack,
     appMode, taskbarPlaylists, taskbarPlaylistId, taskbarLyricSongId]);
-  useEffect(() => () => {
-    bridge?.updateTaskbar({ title: '', playing: false, available: false, canPrevious: false, canNext: false, locked: true });
-  }, []);
 
   useEffect(() => {
     engine.onConnectionChange = setAudioConnected;
-    engine.onError = (message) => { void recorder.stop(); setProcessing(false); setVolumeLeveling(false); setPlaying(false); inform(message); };
+    engine.onError = (message) => { void recorder.stop(); setProcessing(false); setVolumeLeveling(false); playback.stopPlaying(); inform(message); };
     const off = bridge?.onState((state) => {
-      setSource(previous => Object.keys(previous).length === Object.keys(state).length &&
-        (Object.keys(state) as (keyof SourceState)[]).every(key => previous[key] === state[key]) ? previous : state);
-      setTime(state.time || 0);
-      setPlaying(Boolean(state.available && !state.paused));
+      playback.receive(state);
       engine.setRate(state.rate || 1);
       if (state.error) inform(state.error);
     });
@@ -874,14 +853,13 @@ export function App({ initialNotice = '', initialFontScale = 1, initialFontFamil
       void recorder.stop();
       engine.stop();
       setProcessing(false);
-      setPlaying(false);
       setBusy(false);
-      setSource({ available: false });
       setPresentation('page');
+      playback.reset();
     });
     const offPresentation = bridge?.onPresentation(setPresentation);
     return () => { off?.(); offReset?.(); offPresentation?.(); engine.stop(); };
-  }, [engine, recorder, inform]);
+  }, [engine, recorder, playback, inform]);
 
   useEffect(() => {
     engine.setPitch(processing ? pitch : 0);
@@ -997,9 +975,10 @@ export function App({ initialNotice = '', initialFontScale = 1, initialFontFamil
     karaokeResume.current = resume;
     if (!resume) setPausedPlayback(null);
     engine.stop();
-    setProcessing(false); setPlaying(false); setTime(0);
+    setProcessing(false);
     setSourceOpen(true);
-    setSource({ available: false }); setOpening(true); setBusy(false);
+    setOpening(true); setBusy(false);
+    playback.reset();
     try {
       if (await bridge.open(text, accompaniment, resume?.token) && resume && karaokeResume.current === resume) {
         // The source may signal readiness after its page has loaded.
@@ -1276,6 +1255,7 @@ export function App({ initialNotice = '', initialFontScale = 1, initialFontFamil
   const pitchLabel = pitch === 0 ? '原调' : `${pitch > 0 ? '+' : ''}${pitch}`;
   return <div className={`app ${appMode === 'listen' ? 'listen-mode' : ''} ${queueOpen && appMode === 'listen' ? 'queue-open' : ''} ${commentsOpen ? 'comments-open' : ''} ${lyricsOpen ? 'lyrics-open' : ''} ${effectiveLyricsPresentation !== 'page' ? 'lyrics-expanded' : ''} ${inspiration ? 'inspiration-mode' : ''} ${settingsOpen ? 'settings-open' : ''}`}
     data-track-hover={trackHoverStyle}>
+    {bridge && <TaskbarPlaybackSync state={taskbarState} clock={playback.clock} restoredTime={restoredPlayback?.time} />}
     <aside className="sidebar" aria-label="操作区">
       <div className="sidebar-scroll">
         <section className="pitch-section" aria-label="升降调">
@@ -1398,7 +1378,7 @@ export function App({ initialNotice = '', initialFontScale = 1, initialFontFamil
       </div>
     </header>
 
-    {settingsOpen && <SettingsPage theme={theme} onThemeChange={next => void selectTheme(next)}
+    {settingsOpen && <Suspense fallback={null}><SettingsPage theme={theme} onThemeChange={next => void selectTheme(next)}
     fontScale={fontScale} onFontScaleChange={changeFontScale}
     fontFamily={fontFamily} fontFamilySaving={fontFamilySaving} onFontFamilyChange={changeFontFamily}
     pageScale={pageScale} onPageScaleChange={changePageScale}
@@ -1429,7 +1409,7 @@ export function App({ initialNotice = '', initialFontScale = 1, initialFontFamil
     cache={cacheStats} cacheBusy={cacheBusy} onRefreshCache={() => void refreshCacheStats()}
     onSaveCacheLimit={setCacheLimit}
     onClearCache={() => clearCache()} onOpenDownloads={() => void bridge?.openDownloadsFolder().catch(fail)}
-    taskbarPlaylists={taskbarPlaylists} onTaskbarSettingsActive={setTaskbarSettingsActive} />}
+    taskbarPlaylists={taskbarPlaylists} onTaskbarSettingsActive={setTaskbarSettingsActive} /></Suspense>}
 
     <main className="video-workspace" aria-label="视频区">
       <div className="stage" ref={stageRef}>
@@ -1439,8 +1419,10 @@ export function App({ initialNotice = '', initialFontScale = 1, initialFontFamil
       </div>
     </main>
     {inspiration && inspirationPlaylist && <main className="inspiration-workspace" aria-label="灵感模式" tabIndex={-1}>
-      <InspirationView key={inspirationPlaylist.id} tracks={inspirationTracks} activeUrl={listeningTrack?.url || ''} playing={playing}
-        disabled={!library.ready} onPlay={index => listenPage === 'netease' ? onNeteasePlay(inspirationPlaylist, index) : playPlaylist(inspirationPlaylist, index)} onExit={closeInspiration} />
+      <Suspense fallback={null}>
+        <InspirationView key={inspirationPlaylist.id} tracks={inspirationTracks} activeUrl={listeningTrack?.url || ''} playing={playing}
+          disabled={!library.ready} onPlay={index => listenPage === 'netease' ? onNeteasePlay(inspirationPlaylist, index) : playPlaylist(inspirationPlaylist, index)} onExit={closeInspiration} />
+      </Suspense>
     </main>}
 
     <PlaylistIconButtons.Provider value={playlistIconButtons}>
@@ -1485,13 +1467,13 @@ export function App({ initialNotice = '', initialFontScale = 1, initialFontFamil
             <div className="empty-stage">{opening ? <LoaderCircle className="spin" size={32} /> : <AudioLines size={58} strokeWidth={1.2} />}</div>
           </div>
         </section>)}
-      {lyricsTrack && <LyricsPage key={lyricsTrack.url} track={lyricsTrack} time={playbackTime}
+      {lyricsTrack && <Suspense fallback={null}><LyricsPage key={lyricsTrack.url} track={lyricsTrack} clock={playback.clock}
         canSeek={source.available && source.url === lyricsTrack.url && !listening.loading}
         favorite={Boolean(library.library.playlists.find(item => item.id === 'favorites')?.tracks.some(track => track.url === lyricsTrack.url))}
         actionsDisabled={!library.ready} onFavorite={() => library.toggleFavorite(lyricsTrack)}
         onCollect={() => setLibraryDialog({ type: 'collect', track: lyricsTrack, selectedId: library.selected.id })}
         presentation={lyricsPresentation} onPresentationChange={setLyricsPresentation}
-        onSeek={seek} onClose={closeLyrics} onComments={openComments} />}
+        onSeek={seek} onClose={closeLyrics} onComments={openComments} /></Suspense>}
     </main>
     </PlaylistIconButtons.Provider>
     {queueOpen && appMode === 'listen' && <PlaybackQueue queue={listening.queue} playing={playing} disabled={false}
@@ -1548,9 +1530,10 @@ export function App({ initialNotice = '', initialFontScale = 1, initialFontFamil
         </button>
         {appMode === 'listen'
           ? <IconButton icon={SkipForward} label="下一首" disabled={!listening.queue || listening.loading} onClick={() => playQueueNext(1)} />
-          : <IconButton icon={RotateCcw} label="后退10秒" disabled={!playbackDuration || switchingTrack || recordingActive} onClick={() => void seek(Math.max(0, playbackTime - 10))} />}
+          : <IconButton icon={RotateCcw} label="后退10秒" disabled={!playbackDuration || switchingTrack || recordingActive}
+            onClick={() => void seek(Math.max(0, (restoredPlayback?.time ?? playback.clock.read()) - 10))} />}
       </div>
-      <SeekBar key={taskbarSourceKey} time={playbackTime} duration={playbackDuration}
+      <PlaybackSeekBar key={taskbarSourceKey} clock={playback.clock} restoredTime={restoredPlayback?.time} duration={playbackDuration}
         displayDuration={playbackDuration || (appMode === 'listen' ? listeningTrack?.duration : 0) || 0}
         disabled={!playbackDuration || switchingTrack || recordingActive} wheelEnabled={wheelControls} onSeek={seek} />
       <div className="transport-tools">
@@ -1599,7 +1582,7 @@ export function App({ initialNotice = '', initialFontScale = 1, initialFontFamil
       </div>
       <button className="icon-button" title="取消歌曲下载" aria-label="取消歌曲下载" disabled={audioDownload.canceling} onClick={cancelAudioDownload}><X size={16} /></button>
     </div>}
-    {recognitionOpen && <SongRecognition onClose={closeRecognition} onSearch={(recognized, provider) => {
+    {recognitionOpen && <Suspense fallback={null}><SongRecognition onClose={closeRecognition} onSearch={(recognized, provider) => {
       setRecognitionOpen(false); setQuery(recognized); setSearchProvider(provider);
       setLyricsTarget(null); setSettingsOpen(false); setInspiration(false);
       if (provider === 'netease') {
@@ -1609,7 +1592,7 @@ export function App({ initialNotice = '', initialFontScale = 1, initialFontFamil
         if (appMode === 'listen') setListenPage('video');
         void openSource(recognized, appMode === 'karaoke');
       }
-    }} />}
+    }} /></Suspense>}
     {notice && <div className="toast" role="status"><span>{notice}</span><IconButton icon={X} label="关闭提示" onClick={() => setNotice('')} /></div>}
     {libraryDialog && (libraryDialog.type === 'cleanup' || libraryDialog.type === 'cloud-cleanup'
       ? <PlaylistCleanupDialog target={libraryDialog} onClose={closeLibraryDialog} onLocalRemove={library.removeTracks} onNotice={inform} />

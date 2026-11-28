@@ -3,13 +3,14 @@ import { canonicalVideoUrl, isBilibiliTrack, nextTrackIndex, resolvedVideoUrl, r
 import type { MusicLibrary, Playlist, VideoTrack } from '../shared/library.mjs';
 import { enqueueNext, expandNeteaseQueue, nextAfterUnavailable, normalizeQueue, reorderQueue, replaceQueueTracks, selectQueueTrack, syncQueueTrackEdits, upcomingTrackIndex } from '../shared/listening.mjs';
 import type { ListeningQueue } from '../shared/listening.mjs';
-import type { PlayMode, SourceState, TrackOpenResult } from './types';
+import type { PlayMode, TrackOpenResult } from './types';
+import type { PlaybackSource } from './playback-source';
 
 type Queue = ListeningQueue;
 interface Pending { token: string; expectedUrl: string; position?: number; attempts: number; inFlight: boolean; timer: ReturnType<typeof setTimeout>; }
 interface Options {
   active: boolean;
-  source: SourceState;
+  source: PlaybackSource;
   skipUnavailable: boolean;
   open(track: VideoTrack, token: string, resume: boolean): Promise<TrackOpenResult>;
   onPlaylistPlayed(id: string): void;
@@ -169,8 +170,7 @@ export function useListeningQueue(options: Options) {
   const prefetchCurrent = queue?.tracks[queue.index]?.url || '';
   const upcomingIndex = useMemo(() => queue ? upcoming(queue, true) : -1, [queue, playMode, upcoming]);
   const prefetchNext = queue?.tracks[upcomingIndex]?.url || '';
-  const hasBuffer = Boolean(options.source.cached || options.source.downloaded || queue?.tracks[queue.index]?.kind === 'local' ||
-    (options.source.buffered || 0) >= Math.min(10, Math.max(0, (options.source.duration || 10) - (options.source.time || 0))));
+  const hasBuffer = options.source.bufferReady || queue?.tracks[queue.index]?.kind === 'local';
   useEffect(() => {
     if (!bridge?.planAudioCache) return;
     if (!options.active || loading || !options.source.available || !queue || !hasBuffer ||

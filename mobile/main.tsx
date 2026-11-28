@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent } from 'react';
 import { createRoot } from 'react-dom/client';
 import { ArrowLeft, ArrowUpRight, AudioLines, Download, Library, ListMusic, Music2, Pause, Play, Plus, Search, Settings, SkipBack, SkipForward, Trash2, Upload } from 'lucide-react';
 import { appendUniqueTracks, emptyLibrary, nextTrackIndex, restoreTrash, trashTracks, type MusicLibrary, type VideoTrack } from '../shared/library.mjs';
 import { importLibrary, libraryBackup } from '../shared/library-sync.mjs';
 import { activeLyricIndex } from '../shared/lyrics.mjs';
+import { createPlaybackClock, type PlaybackClock } from '../shared/playback-clock';
 import { readLibrary, updateLibrary } from './library-store';
 import { lyricsFor, mediaUrl, searchTracks, sourceUrl, type Source } from './sources';
 import './style.css';
@@ -31,6 +32,25 @@ function Cover({ track, className = '' }: { track?: VideoTrack; className?: stri
   </span>;
 }
 
+function PlayerLyrics({ lyrics, clock, seek }: { lyrics: Lyrics; clock: PlaybackClock; seek(time: number): void }) {
+  const lyricRow = useRef<HTMLButtonElement>(null);
+  const lyricIndex = useSyncExternalStore(clock.subscribe, () => activeLyricIndex(lyrics.lines, clock.read()));
+  useEffect(() => { lyricRow.current?.scrollIntoView({ behavior: 'smooth', block: 'center' }); }, [lyricIndex]);
+  return <div className="lyrics">
+    {lyrics.lines.length ? lyrics.lines.map((line, index) => <button className={index === lyricIndex ? 'current' : ''} key={line.time}
+      ref={index === lyricIndex ? lyricRow : undefined} onClick={() => seek(line.time)}>{line.text}{line.translation && <small>{line.translation}</small>}</button>)
+      : <p>{lyrics.plain || '暂无歌词'}</p>}
+  </div>;
+}
+
+function PlayerProgress({ clock, duration, seek }: { clock: PlaybackClock; duration: number; seek(time: number): void }) {
+  const time = useSyncExternalStore(clock.subscribe, clock.read);
+  return <>
+    <input aria-label="播放进度" type="range" min={0} max={duration || 1} step={0.1} value={Math.min(time, duration)} onChange={event => seek(Number(event.target.value))} disabled={!duration} />
+    <div className="timestamps"><span>{formatTime(time)}</span><span>{formatTime(duration)}</span></div>
+  </>;
+}
+
 function App() {
   const [view, setView] = useState<View>('library');
   const [library, setLibrary] = useState(emptyLibrary);
@@ -49,15 +69,13 @@ function App() {
   const [track, setTrack] = useState<VideoTrack>();
   const [queue, setQueue] = useState<VideoTrack[]>([]);
   const [playing, setPlaying] = useState(false);
-  const [time, setTime] = useState(0);
+  const [clock] = useState(createPlaybackClock);
   const [duration, setDuration] = useState(0);
   const [playerOpen, setPlayerOpen] = useState(false);
   const [playError, setPlayError] = useState('');
   const [lyrics, setLyrics] = useState<Lyrics>(emptyLyrics);
   const audio = useRef<HTMLAudioElement>(null);
   const importInput = useRef<HTMLInputElement>(null);
-  const lyricRow = useRef<HTMLButtonElement>(null);
-  const lyricIndex = activeLyricIndex(lyrics.lines, time);
   const playlist = library.playlists.find(list => list.id === playlistId) ?? library.playlists[0];
 
   async function changeLibrary(change: (current: MusicLibrary) => MusicLibrary) {
@@ -95,10 +113,6 @@ function App() {
   }, [track]);
 
   useEffect(() => {
-    if (playerOpen) lyricRow.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-  }, [lyricIndex, playerOpen]);
-
-  useEffect(() => {
     const closePlayer = () => setPlayerOpen(false);
     window.addEventListener('popstate', closePlayer);
     return () => window.removeEventListener('popstate', closePlayer);
@@ -114,7 +128,7 @@ function App() {
     if (!element) return;
     setTrack(item);
     setQueue(items);
-    setTime(0);
+    clock.update(0);
     setDuration(0);
     setPlayError('');
     element.src = mediaUrl(item);
@@ -145,7 +159,7 @@ function App() {
   function seek(seconds: number) {
     if (!audio.current || !duration) return;
     audio.current.currentTime = Math.min(seconds, duration);
-    setTime(audio.current.currentTime);
+    clock.update(audio.current.currentTime);
   }
 
   async function search(event: FormEvent) {
@@ -299,15 +313,10 @@ function App() {
     {playerOpen && track && <section className="full-player" aria-label="播放与歌词">
       <div className="player-header"><button className="icon-button" aria-label="返回" onClick={() => window.history.back()}><ArrowLeft /></button><button className="text-button" onClick={() => openExternal(sourceUrl(track))}>打开来源 <ArrowUpRight size={16} /></button></div>
       <div className="now"><Cover key={track.cover} track={track} /><h1>{track.title}</h1><p>{track.artist}</p></div>
-      <div className="lyrics">
-        {lyrics.lines.length ? lyrics.lines.map((line, index) => <button className={index === lyricIndex ? 'current' : ''} key={line.time}
-          ref={index === lyricIndex ? lyricRow : undefined} onClick={() => seek(line.time)}>{line.text}{line.translation && <small>{line.translation}</small>}</button>)
-          : <p>{lyrics.plain || '暂无歌词'}</p>}
-      </div>
+      <PlayerLyrics lyrics={lyrics} clock={clock} seek={seek} />
       <div className="controls">
         {playError && <p role="status">{playError}</p>}
-        <input aria-label="播放进度" type="range" min={0} max={duration || 1} step={0.1} value={Math.min(time, duration)} onChange={event => seek(Number(event.target.value))} disabled={!duration} />
-        <div className="timestamps"><span>{formatTime(time)}</span><span>{formatTime(duration)}</span></div>
+        <PlayerProgress clock={clock} duration={duration} seek={seek} />
         <div className="transport">
           <button className="icon-button" onClick={() => skip(-1)} aria-label="上一首"><SkipBack fill="currentColor" /></button>
           <button className="icon-button play-circle" onClick={togglePlayback} aria-label={playing ? '暂停' : '播放'}>{playing ? <Pause fill="currentColor" /> : <Play fill="currentColor" />}</button>
@@ -321,7 +330,7 @@ function App() {
       event.currentTarget.value = '';
     }} />
     <audio ref={audio} preload="none" onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)}
-      onEnded={() => { setPlaying(false); skip(1, true); }} onTimeUpdate={event => setTime(event.currentTarget.currentTime)}
+      onEnded={() => { setPlaying(false); skip(1, true); }} onTimeUpdate={event => clock.update(event.currentTarget.currentTime)}
       onDurationChange={event => setDuration(Number.isFinite(event.currentTarget.duration) ? event.currentTarget.duration : 0)}
       onError={() => { setPlaying(false); setPlayError('音频暂不可播放，可打开来源查看。'); }} />
   </div>;

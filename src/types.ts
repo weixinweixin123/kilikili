@@ -145,6 +145,16 @@ export interface SyncedSettings {
   globalShortcuts: GlobalShortcutSettings; shortcutStatus?: GlobalShortcutStatus;
   volumeLeveling: boolean; pauseOnLeaveVideo: boolean;
 }
+export interface StartupSettings extends Pick<SyncedSettings, 'theme' | 'fontScale' | 'fontFamily' | 'pageScale' |
+  'webTheme' | 'playlistDisplay' | 'trackIndicators' | 'selectOnTrackLocate' | 'reorderAnimation'> {
+  playlistIconButtons: boolean;
+  neteaseFullPlaylist: boolean;
+  shufflePlaylistTracks: boolean;
+  trackHoverStyle: TrackHoverStyle;
+  recentPlaylistsFirst: boolean;
+  skipUnavailable: boolean;
+  wheelControls: boolean;
+}
 export interface TaskbarRequest {
   id: string;
   action: TaskbarAction | 'seek' | 'volume' | 'mute' | 'collect' | 'playMode' | 'playlist';
@@ -203,6 +213,7 @@ export interface AppUpdateStatus {
 }
 
 export interface DesktopBridge {
+  loadStartupSettings(): Promise<StartupSettings>;
   loadSyncedSettings(): Promise<SyncedSettings>;
   appUpdateStatus(): Promise<AppUpdateStatus>;
   configureAppUpdates(token: string): Promise<AppUpdateStatus>;

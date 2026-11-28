@@ -21,25 +21,25 @@
     "package:win:installer": "npm run build && electron-builder --win nsis --x64 --publish never --config.directories.output=release/installer"
   },
   "dependencies": {
-    "@soundtouchjs/audio-worklet": "2.1.1",
-    "@soundtouchjs/worklet-base": "2.1.1",
-    "@tanstack/react-virtual": "3.14.26",
     "electron-updater": "6.8.11",
     "koffi": "^3.3.4",
-    "lrc-kit": "1.2.1",
-    "lucide-react": "^0.468.0",
     "music-metadata": "^11.16.1",
     "NeteaseCloudMusicApi": "4.32.0",
-    "react": "^19.0.0",
-    "react-dom": "^19.0.0",
     "strtok3": "10.7.0"
   },
   "devDependencies": {
+    "@soundtouchjs/audio-worklet": "2.1.1",
+    "@soundtouchjs/worklet-base": "2.1.1",
+    "@tanstack/react-virtual": "3.14.26",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "@vitejs/plugin-react": "^5.0.0",
     "electron": "45.0.0",
     "electron-builder": "^26.0.0",
+    "lrc-kit": "1.2.1",
+    "lucide-react": "^0.468.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
     "typescript": "~5.9.3",
     "vite": "^7.0.0"
   },
