@@ -625,19 +625,21 @@ input[type="range"]:disabled { opacity: .45; cursor: default; }
 .track-table tr { border-bottom: 1px solid var(--surface-hover); }
 .track-table .playlist-column-headings :is(tr, th) { height: 0; padding-block: 0; border: 0; }
 .track-table tbody tr { height: 47px; user-select: none; cursor: default; transition: background .12s; }
-.track-table tbody tr:where(:not([data-track-url])):hover,
-:where(.app[data-track-hover="highlight"]) .track-table tbody tr:where([data-track-url]):hover { background: var(--surface-hover-soft); }
+@media (hover: hover) {
+  :where(.app[data-track-hover="highlight"]) .track-table tbody tr:where(:not(.virtual-spacer)):hover { background: var(--surface-hover-soft); }
+  :where(.app[data-track-hover="highlight"]) .track-title button.track-cover:hover { box-shadow: 0 0 0 2px var(--pink); }
+}
 @media (hover: hover) and (prefers-reduced-motion: no-preference) {
-  .app[data-track-hover="glide"] .track-table tr[data-track-url] .track-title-name {
+  .app[data-track-hover="glide"] .track-table .track-title-text {
     transition: transform .18s cubic-bezier(.2, .75, .25, 1);
   }
-  .app[data-track-hover="glide"] .track-table tr[data-track-url]:not(.selected-track, .located-track, .dragging-track):hover .track-title-name {
+  .app[data-track-hover="glide"] .track-table tr:not(.dragging-track):hover .track-title-text {
     transform: translateX(4px);
   }
-  .app[data-track-hover="bounce"] .track-table tr[data-track-url]:not(.selected-track, .located-track, .dragging-track):hover .track-title-name > span {
-    animation: track-hover-bounce .28s ease-out;
+  .app[data-track-hover="bounce"] .track-table tr:not(.dragging-track):hover .track-title-text {
+    animation: track-hover-bounce .32s ease-out;
   }
-  .app[data-track-hover="sweep"] .track-table tr[data-track-url]:not(.selected-track, .located-track, .dragging-track):hover {
+  .app[data-track-hover="sweep"] .track-table tr:where(:not(.virtual-spacer, .selected-track, .located-track, .dragging-track)):hover {
     background-image: linear-gradient(105deg, transparent 36%, color-mix(in srgb, var(--pink) 10%, transparent) 48%, transparent 60%);
     background-size: 210% 100%;
     background-repeat: no-repeat;
@@ -693,10 +695,9 @@ input[type="range"]:disabled { opacity: .45; cursor: default; }
 .track-number button:hover > svg { display: block; }
 .track-title { display: flex; width: 100%; min-width: 0; align-items: center; gap: 10px; padding: 0 7px 0 0; color: var(--text); text-align: left; font-size: calc(11px * var(--font-scale, 1)); }
 .track-title img { width: 34px; height: 28px; flex-shrink: 0; border-radius: 3px; object-fit: cover; background: var(--surface-inset); }
-.track-title > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .track-title .track-cover { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 28px; flex: 0 0 34px; overflow: visible; color: var(--muted); background: var(--surface-inset); border-radius: 3px; }
 .track-title button.track-cover { padding: 0; }
-.track-title button.track-cover:hover { box-shadow: 0 0 0 2px var(--pink); }
+.track-title button.track-cover:focus-visible { box-shadow: 0 0 0 2px var(--pink); }
 .track-download-status { display: inline-flex; align-items: center; flex: 0 0 18px; width: 18px; height: 18px; }
 .track-badges { display: inline-flex; align-items: center; flex: none; gap: 3px; height: 18px; overflow: visible; }
 .track-source { display: grid; place-items: center; flex: 0 0 18px; width: 18px; height: 18px; }
@@ -705,7 +706,7 @@ input[type="range"]:disabled { opacity: .45; cursor: default; }
 .track-source-local { color: var(--muted); }
 .track-downloaded { display: grid; place-items: center; flex: 0 0 18px; width: 18px; height: 18px; border-radius: 50%; color: #159b76; background: color-mix(in srgb, #159b76 12%, var(--surface)); }
 .track-title-name { display: inline-flex; align-items: center; min-width: 0; gap: 5px; }
-.track-title-name > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.track-title-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .track-title-edit { display: grid; place-items: center; flex: 0 0 20px; width: 20px; height: 26px; color: var(--muted); opacity: 0; transition: opacity .12s, color .12s; }
 .track-title:hover .track-title-edit, .track-title:focus-within .track-title-edit { opacity: 1; }
 .track-title-edit:hover, .track-title-edit:focus-visible { color: var(--pink-text); }

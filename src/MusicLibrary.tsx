@@ -517,7 +517,7 @@ export const PlaylistView = memo(function PlaylistView({ playlist, displayTracks
             {track.cover ? <img draggable={false} src={track.cover} alt="" referrerPolicy="no-referrer" loading="lazy" /> : <Music2 size={17} />}
           </span>}
           <TrackBadges track={track} indicators={indicators} downloaded={downloadedUrls.has(track.url)} />
-          <span className="track-title-name"><span>{track.title}</span>{!remote && <button className="track-title-edit" disabled={!ready} title="重命名歌曲" aria-label={`重命名歌曲：${track.title}`} onClick={() => onDialog({ type: 'rename-track', playlist, track })}><Pencil size={11} /></button>}</span>
+          <span className="track-title-name"><span className="track-title-text">{track.title}</span>{!remote && <button className="track-title-edit" disabled={!ready} title="重命名歌曲" aria-label={`重命名歌曲：${track.title}`} onClick={() => onDialog({ type: 'rename-track', playlist, track })}><Pencil size={11} /></button>}</span>
         </div></td>
         <td className="track-artist">{remote ? <span title={track.artist}>{track.artist || '-'}</span> : <button className="track-artist-edit" title={track.artist || '编辑 UP主 / 歌手'} aria-label={`编辑 UP主 / 歌手：${track.title}`} onClick={() => onDialog({ type: 'rename-artist', playlist, track })}>{track.artist || '-'}<Pencil size={11} /></button>}</td>
         <td className="track-duration">{track.duration ? formatTime(track.duration) : '--:--'}</td>
@@ -644,7 +644,7 @@ export const TrashView = memo(function TrashView({ entries, playlists, ready, lo
         <td><div className="track-title" title={entry.track.title}>
           {entry.track.cover && <img draggable={false} src={entry.track.cover} alt="" referrerPolicy="no-referrer" loading="lazy" />}
           <TrackBadges track={entry.track} indicators={indicators} downloaded={downloadedUrls.has(entry.track.url)} />
-          <span>{entry.track.title}</span>
+          <span className="track-title-text">{entry.track.title}</span>
         </div></td>
         <td className="trash-origin" title={originName(entry)}>{originName(entry)}</td>
         <td className="track-menu-cell"><button className="icon-button" disabled={!ready} title="恢复到原歌单" aria-label={`恢复歌曲：${entry.track.title}`}
