@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rmdir, rm, unlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { bindingSourceId } from '../shared/playlist-bindings.mjs';
@@ -105,4 +105,27 @@ test('periodic refresh starts after launch and imports later additions without a
 test('corrupt binding configuration is kept intact and cannot overwrite the library',async t=>{
   const {create,filePath,store}=await fixture(t);await writeFile(filePath,'{bad');const binding=create();
   await assert.rejects(binding.status(),/读取失败/);assert.equal(await readFile(filePath,'utf8'),'{bad');assert.equal((await store.load()).playlists[0].tracks.length,0);
+});
+
+test('removing a binding to a deleted playlist retries if saving the removal fails', async t => {
+  const { create, filePath, sync, store } = await fixture(t);
+  const library = emptyLibrary();
+  library.playlists.push({ id: 'deleted', name: 'Deleted', tracks: [] });
+  await sync.saveLibrary(library);
+  const bindings = create();
+  await bindings.bind({ playlistId: 'deleted', provider: 'netease', source: '99' });
+  const initial = await readFile(filePath, 'utf8');
+  await sync.saveLibrary(emptyLibrary());
+
+  await unlink(filePath);
+  await mkdir(filePath);
+  const failed = await bindings.sync();
+  assert.equal(failed.bindings.length, 1);
+  assert.ok(failed.bindings[0].error);
+  await rmdir(filePath);
+  await writeFile(filePath, initial);
+
+  assert.deepEqual((await bindings.sync()).bindings, []);
+  assert.deepEqual(JSON.parse(await readFile(filePath, 'utf8')).bindings, []);
+  assert.ok(!(await store.load()).playlists.some(list => list.id === 'deleted'));
 });

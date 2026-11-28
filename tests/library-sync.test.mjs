@@ -10,7 +10,7 @@ import { captureLibraryEdits, checkedSyncDocument, emptySyncDocument, importLibr
 
 const require = createRequire(import.meta.url);
 const { createLibraryStore } = require('../electron/library-store.cjs');
-const { createLibrarySync, FOLDER } = require('../electron/library-sync.cjs');
+const { createLibrarySync, readJson, FOLDER } = require('../electron/library-sync.cjs');
 const A = 'aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa', B = 'bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb';
 const clone = value => structuredClone(value);
 const track = id => normalizeTrack({ url: `https://www.bilibili.com/video/av${id}/`, title: `Song ${id}`, artist: 'Artist' });
@@ -23,6 +23,16 @@ function peers(value) {
   const first = captureLibraryEdits(emptySyncDocument(A), null, value, 100);
   return { a: first, b: mergeSyncDocuments(emptySyncDocument(B), [first]) };
 }
+
+test('sync file loading measures UTF-8 bytes and accepts a file exactly at its limit', async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'kilikili-sync-size-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'peer.json');
+  const data = JSON.stringify({ name: '歌单' });
+  await fs.writeFile(file, data);
+  assert.deepEqual(await readJson(file, Buffer.byteLength(data)), { name: '歌单' });
+  await assert.rejects(readJson(file, data.length), /大小上限/);
+});
 
 test('backups allowlist online playlist data and never contain local paths, trash or credentials', () => {
   const input = library(1);

@@ -1,20 +1,25 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type Ref } from 'react';
 import { createPortal } from 'react-dom';
-import { ChevronLeft, ChevronRight, Import, ListChecks, ListMusic, LoaderCircle, LogOut, Music2, Pencil, Play, Plus, QrCode, RefreshCcw, Trash2, X } from 'lucide-react';
+import { ChevronDown, ChevronLeft, ChevronRight, Import, ListChecks, ListMusic, ListX, LoaderCircle, LogOut, Music2, Pencil, Play, Plus, QrCode, RefreshCcw, Trash2, X } from 'lucide-react';
 import type { Playlist, VideoTrack } from '../shared/library.mjs';
 import type { NeteaseCollection, NeteasePlaylist, NeteaseProfile, NeteaseSongs, PlaylistDisplayMode, TrackIndicators } from './types';
-import { PlaylistView, type LibraryDialog } from './MusicLibrary';
-import { neteasePlaylistId } from '../shared/netease.mjs';
+import { PlaylistAction, PlaylistView, type LibraryDialog } from './MusicLibrary';
+import { neteasePlaylistId, NETEASE_PLAYLIST_PAGE_SIZE } from '../shared/netease.mjs';
 import { createMetadataPageCache } from '../shared/metadata-page-cache.mjs';
 import { moveNeteaseCollection, sortNeteaseCollections } from '../shared/netease-order.mjs';
+import { sortRecentlyPlayedPlaylists } from '../shared/listening.mjs';
 import { loadNeteaseDirectory, refreshNeteaseCollections } from '../shared/netease-directory.mjs';
 import { playlistTracksType, remoteTracksType, remoteTrackDrag } from '../shared/remote-track-drag.mjs';
 import { NeteasePlaylistPicker } from './NeteasePlaylistPicker';
 import { ActionMenu } from './ActionMenu';
 import { useReorderPreview } from './useReorderPreview';
+import { useEventCallback } from './useEventCallback';
+import { usePlaylistTrackOrder } from './usePlaylistTrackOrder';
 
 const bridge = window.shengban;
 const collectionOrderType = 'application/x-kilikili-netease-order';
+const collectionPageSize = 30;
+const playlistPageCount = (total: number) => Math.max(1, Math.ceil(total / NETEASE_PLAYLIST_PAGE_SIZE));
 const message = (error: unknown) => error instanceof Error
   ? error.message.replace(/^Error invoking remote method '[^']+': Error: /, '') : '网易云请求失败，请重试';
 
@@ -26,6 +31,22 @@ function CollectionCover({ cover }: { cover?: string }) {
   </span>;
 }
 
+export interface NeteasePlaylistAccess {
+  playFromTaskbar(id: string, commit: (playlist: Playlist) => boolean): Promise<boolean>;
+  read(account: string, id: string): Promise<Playlist>;
+  contains(account: string, id: string): boolean;
+  retryDirectory(): void;
+}
+
+export type NeteaseMixDirectory = {
+  account: string;
+  items: NeteaseCollection[];
+  loading: boolean;
+  error: string;
+};
+
+export type NeteasePlayablePlaylist = Playlist & { partial?: boolean };
+
 interface Props {
   active: boolean;
   enabled: boolean;
@@ -35,12 +56,21 @@ interface Props {
   activeUrl: string;
   ready: boolean;
   displayMode: PlaylistDisplayMode;
+  fullPlaylist: boolean;
+  shufflePlaylistTracks?: boolean;
   reorderAnimation: boolean;
+  recentPlaylistIds: string[];
+  shuffle: boolean;
   playing: boolean;
   indicators: TrackIndicators;
   downloadedUrls: Set<string>;
-  onPlay(playlist: Playlist, index: number): void;
-  onPlaylistChange(playlist: Playlist | null): void;
+  onPlay(playlist: NeteasePlayablePlaylist, index?: number): void;
+  onPlaylistChange(playlist: NeteasePlayablePlaylist | null): void;
+  playlistAccess: Ref<NeteasePlaylistAccess>;
+  loadTaskbarDirectory: boolean;
+  onTaskbarCollections(items: NeteaseCollection[]): void;
+  loadMixDirectory: boolean;
+  onMixDirectory(state: NeteaseMixDirectory): void;
   onNext(track: VideoTrack): void;
   onLyrics(track: VideoTrack): void;
   onComments(track: VideoTrack): void;
@@ -48,17 +78,20 @@ interface Props {
   onImport(id: string, name: string, tracks: VideoTrack[]): Promise<void>;
 }
 
-export const NeteasePage = memo(function NeteasePage({ search, active, enabled, sidebarTarget, onOpen, activeUrl, ready, displayMode, reorderAnimation, playing, indicators, downloadedUrls, onPlay, onPlaylistChange, onNext, onLyrics, onComments, onDialog, onImport }: Props) {
+export const NeteasePage = memo(function NeteasePage({ search, active, enabled, sidebarTarget, onOpen, activeUrl, ready, displayMode, fullPlaylist, shufflePlaylistTracks = false, reorderAnimation, recentPlaylistIds, shuffle, playing, indicators, downloadedUrls, onPlay, onPlaylistChange, playlistAccess, loadTaskbarDirectory, onTaskbarCollections, loadMixDirectory, onMixDirectory, onNext, onLyrics, onComments, onDialog, onImport }: Props) {
   const [profile, setProfile] = useState<NeteaseProfile | null>(null);
   const [accountReady, setAccountReady] = useState(false);
   const [accountError, setAccountError] = useState('');
   const [collectionError, setCollectionError] = useState('');
   const [collections, setCollections] = useState<NeteaseCollection[]>([]);
   const [collectionPage, setCollectionPage] = useState(1);
+  const [recentCollectionPage, setRecentCollectionPage] = useState(1);
   const [collectionsMore, setCollectionsMore] = useState(false);
   const [collectionBusy, setCollectionBusy] = useState(false);
   const [songs, setSongs] = useState<NeteaseSongs | NeteasePlaylist | null>(null);
-  const [view, setView] = useState<{ kind: 'search' | 'playlist'; input: string } | null>(null);
+  const [view, setView] = useState<{ kind: 'search' | 'playlist'; input: string; page: number; all: boolean } | null>(null);
+  const [playlistVisit, setPlaylistVisit] = useState(0);
+  const [shuffledPage, setShuffledPage] = useState(1);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [collectionOrder, setCollectionOrder] = useState<{ account: string; ids: string[] } | null>(null);
@@ -66,6 +99,8 @@ export const NeteasePage = memo(function NeteasePage({ search, active, enabled, 
   const [orderAttempt, setOrderAttempt] = useState(0);
   const [visibility, setVisibility] = useState<{ account: string; ids: string[] | null } | null>(null);
   const [directory, setDirectory] = useState<{ account: string; items: NeteaseCollection[] } | null>(null);
+  const [directoryError, setDirectoryError] = useState('');
+  const [directoryAttempt, setDirectoryAttempt] = useState(0);
   const [visibilityError, setVisibilityError] = useState('');
   const [visibilityAttempt, setVisibilityAttempt] = useState(0);
   const [managing, setManaging] = useState(false);
@@ -86,6 +121,7 @@ export const NeteasePage = memo(function NeteasePage({ search, active, enabled, 
   const closeCollectionMenu = useCallback(() => setCollectionMenu(null), []);
   const [login, setLogin] = useState(false);
   const [songCache] = useState(() => createMetadataPageCache<NeteaseSongs | NeteasePlaylist>({}));
+  const [fullPlaylistCache] = useState(() => createMetadataPageCache<NeteaseSongs | NeteasePlaylist>({ maxPages: 2 }));
   const panel = useRef<HTMLElement>(null);
   const scroll = useRef(0);
   const request = useRef(0);
@@ -112,7 +148,7 @@ export const NeteasePage = memo(function NeteasePage({ search, active, enabled, 
     visibilityRevision.current++; setVisibilityAttempt(value => value + 1); setManaging(false);
     profileRef.current = state.profile;
     setCollectionMenu(null);
-    clearSongs(); setCollections([]); setCollectionsMore(false); setCollectionPage(1);
+    clearSongs(); setCollections([]); setCollectionsMore(false); setCollectionPage(1); setRecentCollectionPage(1);
     setCollectionBusy(false); setAccountError(''); setCollectionError(''); setProfile(state.profile);
     setAccountReady(true); setLogin(false);
     if (state.profile) void loadCollections();
@@ -122,6 +158,7 @@ export const NeteasePage = memo(function NeteasePage({ search, active, enabled, 
     if (update.kind === 'invalidated') {
       const current = live.current;
       songCache.clear();
+      fullPlaylistCache.clear();
       if (update.deleted) {
         setCollectionMenu(null);
         setCollections(items => items.filter(item => item.id !== update.id));
@@ -135,7 +172,8 @@ export const NeteasePage = memo(function NeteasePage({ search, active, enabled, 
       if (update.created) {
         const created = update.created;
         setCollections(items => [created, ...items.filter(item => item.id !== created.id)]);
-        setDirectory(value => ({ account: update.account, items: [created, ...(value?.account === update.account ? value.items : []).filter(item => item.id !== created.id)] }));
+        setDirectory(value => value?.account === update.account
+          ? { ...value, items: [created, ...value.items.filter(item => item.id !== created.id)] } : value);
       }
       if (update.renamed) {
         const rename = (item: NeteaseCollection) => item.id === update.id ? { ...item, name: update.renamed! } : item;
@@ -157,7 +195,7 @@ export const NeteasePage = memo(function NeteasePage({ search, active, enabled, 
       void loadCollections(update.deleted || update.created ? 1 : current.collectionPage, true, true);
       if (!update.deleted && current.view?.kind === 'playlist' &&
           (update.ids || [update.id]).includes(neteasePlaylistId(current.view.input))) {
-        void loadSongs('playlist', current.view.input, current.songs?.page || 1, true, true);
+        void loadSongs('playlist', current.view.input, current.view.page, true, true);
       }
     } else if (update.kind === 'directory') {
       // A complete newer snapshot supersedes pending directory results and their errors.
@@ -170,9 +208,14 @@ export const NeteasePage = memo(function NeteasePage({ search, active, enabled, 
     } else {
       songCache.set(JSON.stringify(['playlist', update.result.id, update.result.page]), update.result);
       const current = live.current;
-      if (current.view?.kind === 'playlist' && neteasePlaylistId(current.view.input) === update.result.id &&
+      if (current.view?.kind === 'playlist' && !current.view.all && neteasePlaylistId(current.view.input) === update.result.id &&
+          current.view.page === update.result.page &&
           current.songs?.page === update.result.page) {
-        request.current++; setSongs(update.result); setError(''); setBusy(false);
+        if (update.result.page > playlistPageCount(update.result.total)) {
+          void loadSongs('playlist', current.view.input, playlistPageCount(update.result.total), true);
+        } else {
+          request.current++; setSongs(update.result); setError(''); setBusy(false);
+        }
       }
     }
   }), []);
@@ -183,8 +226,7 @@ export const NeteasePage = memo(function NeteasePage({ search, active, enabled, 
   }, [search, active]);
   useEffect(() => {
     if (active && !managing && accountReady && profile && !view && !collectionBusy && visibilityReady && sidebarCollections.length) {
-      const first = sourceCollections.find(item => !selectedIds || selectedIds.has(item.id));
-      if (first) void loadSongs('playlist', first.id);
+      void loadSongs('playlist', sidebarCollections[0].id);
     }
   }, [active, managing, accountReady, profile, view, collectionBusy, collections, visibility, directory]);
   useLayoutEffect(() => {
@@ -251,15 +293,88 @@ export const NeteasePage = memo(function NeteasePage({ search, active, enabled, 
   }, []);
   const orderReady = Boolean(profile && collectionOrder?.account === profile.id);
   const visibilityReady = Boolean(profile && visibility?.account === profile.id);
-  const selectedIds = visibilityReady && visibility!.ids !== null ? new Set(visibility!.ids) : null;
+  const visibleIds = visibilityReady ? visibility!.ids : null;
+  const selectedIds = useMemo(() => visibleIds !== null ? new Set(visibleIds) : null, [visibleIds]);
   const explicitSelection = visibilityReady && selectedIds !== null;
-  const sourceCollections = explicitSelection && directory && directory.account === profile?.id ? directory.items : collections;
-  const sidebarCollections = sortNeteaseCollections(
+  const sortingByRecency = recentPlaylistIds.length > 0;
+  const recentIds = useMemo(() => new Set(recentPlaylistIds), [recentPlaylistIds]);
+  const fullDirectory = directory?.account === profile?.id ? directory?.items : undefined;
+  const recentPagination = Boolean(!explicitSelection && sortingByRecency && fullDirectory);
+  const sourceCollections = (explicitSelection || recentPagination) && fullDirectory ? fullDirectory : collections;
+  const orderedCollections = useMemo(() => sortRecentlyPlayedPlaylists(sortNeteaseCollections(
     visibilityReady ? sourceCollections.filter(item => !selectedIds || selectedIds.has(item.id)) : [],
-    orderReady ? collectionOrder!.ids : []);
+    orderReady ? collectionOrder!.ids : []), recentPlaylistIds),
+  [visibilityReady, sourceCollections, selectedIds, orderReady, collectionOrder, recentPlaylistIds]);
+  const lastSidebarPage = Math.max(1, Math.ceil(orderedCollections.length / collectionPageSize));
+  const sidebarPage = recentPagination ? Math.min(recentCollectionPage, lastSidebarPage) : collectionPage;
+  const sidebarCollections = recentPagination
+    ? orderedCollections.slice((sidebarPage - 1) * collectionPageSize, sidebarPage * collectionPageSize) : orderedCollections;
+  const reorderableIds = sidebarCollections.filter(item => !recentIds.has(item.id)).map(item => item.id);
+  useEffect(() => { if (!sortingByRecency) setRecentCollectionPage(1); }, [sortingByRecency, profile?.id]);
+  const taskbarCollections = useMemo(() => {
+    if (!enabled || !visibilityReady) return [];
+    const items = directory?.account === profile?.id && directory ? directory.items : collections;
+    return sortNeteaseCollections(items.filter(item => !selectedIds || selectedIds.has(item.id)), collectionOrder?.ids || []);
+  }, [enabled, visibilityReady, directory, profile?.id, collections, selectedIds, collectionOrder]);
+  useEffect(() => onTaskbarCollections(taskbarCollections), [taskbarCollections, onTaskbarCollections]);
+  const directoryComplete = Boolean(fullDirectory || (explicitSelection && selectedIds.size === 0) ||
+    (collectionPage === 1 && !collectionsMore && !collectionBusy && !collectionError));
+  const mixError = accountError || visibilityError || (!directoryComplete && (collectionError || directoryError)) || '';
+  const mixLoading = Boolean(bridge && !mixError && (!accountReady || (profile && (!visibilityReady || !directoryComplete))));
+  useEffect(() => {
+    if (loadMixDirectory) onMixDirectory({ account: profile?.id || '', items: taskbarCollections, loading: mixLoading, error: mixError });
+  }, [loadMixDirectory, onMixDirectory, profile?.id, taskbarCollections, mixLoading, mixError]);
+  useEffect(() => {
+    const desktop = bridge;
+    const account = profile?.id;
+    if (!desktop || !account || !enabled || !(loadTaskbarDirectory || sortingByRecency || loadMixDirectory) ||
+        !visibilityReady || explicitSelection || collectionBusy || collectionError || directoryComplete) return;
+    setDirectoryError('');
+    const revision = metadataRequest.current;
+    let active = true;
+    const current = () => active && metadataRequest.current === revision && profileRef.current?.id === account;
+    void loadNeteaseDirectory(page => desktop.neteasePlaylists(page), current).then(items => {
+      if (items && current()) setDirectory({ account, items });
+    }).catch(value => { if (current()) setDirectoryError(message(value)); });
+    return () => { active = false; };
+  }, [profile?.id, enabled, loadTaskbarDirectory, sortingByRecency, loadMixDirectory, visibilityReady, explicitSelection,
+    collectionBusy, collectionError, directoryComplete, collectionPage, directoryAttempt]);
+  const retryDirectory = useEventCallback(() => {
+    if (visibilityError) {
+      setVisibilityError('');
+      setVisibilityAttempt(value => value + 1);
+    } else if (accountError || collectionError) {
+      void refreshAccount(true);
+    } else {
+      setDirectoryError('');
+      setDirectoryAttempt(value => value + 1);
+    }
+  });
+  const containsCollection = useEventCallback((account: string, id: string) => enabled && mounted.current &&
+    profileRef.current?.id === account && taskbarCollections.some(item => item.id === id && item.count > 0));
+  const readCollection = useEventCallback(async (account: string, id: string) => {
+    if (!bridge || !containsCollection(account, id)) throw new Error('网易云歌单已不可用，请重新选择');
+    const result = await bridge.neteasePlaylist(id, 1, true);
+    if (!containsCollection(account, id) || result.id !== id) throw new Error('网易云歌单已不可用，请重新选择');
+    if (result.hasMore || result.tracks.length !== result.total) throw new Error('网易云歌单未能完整读取，请重试');
+    return { id: `netease:${id}`, name: result.name, tracks: result.tracks };
+  });
+  const playTaskbarCollection = useEventCallback(async (id: string, commit: (playlist: Playlist) => boolean) => {
+    const account = profileRef.current?.id;
+    if (!bridge || !account || !containsCollection(account, id)) return false;
+    const revision = request.current;
+    const result = await bridge.neteasePlaylist(id, 1, true);
+    if (revision !== request.current || !containsCollection(account, id) || result.id !== id || !result.tracks.length ||
+        !commit({ id: `netease:${id}`, name: result.name, tracks: result.tracks })) return false;
+    showCollection(id);
+    return true;
+  });
+  useImperativeHandle(playlistAccess, () => ({
+    playFromTaskbar: playTaskbarCollection, read: readCollection, contains: containsCollection, retryDirectory,
+  }), [playTaskbarCollection, readCollection, containsCollection, retryDirectory]);
   const orderRoot = useRef<HTMLDivElement>(null);
-  useReorderPreview({ root: orderRoot, ids: sidebarCollections.map(item => item.id), dragging, enabled: reorderAnimation,
-    tile: displayMode === 'tile', context: `${profile?.id}:${displayMode}:${active}:${collectionPage}:${collectionBusy}`,
+  useReorderPreview({ root: orderRoot, ids: reorderableIds, dragging, enabled: reorderAnimation,
+    tile: displayMode === 'tile', context: `${profile?.id}:${displayMode}:${active}:${sidebarPage}:${collectionBusy}`,
     type: collectionOrderType, onReorder: reorderCollection, onFinish: clearDrag });
   async function saveVisibility(ids: string[], items: NeteaseCollection[]) {
     if (!bridge || !profile) throw new Error('请先登录网易云音乐');
@@ -280,13 +395,13 @@ export const NeteasePage = memo(function NeteasePage({ search, active, enabled, 
   function reorderCollection(from: string, target: string, after: boolean) {
     const previous = orderRef.current;
     if (!bridge || !profile || previous?.account !== profile.id || collectionBusy) return;
-    const ids = moveNeteaseCollection(previous.ids, sidebarCollections.map(item => item.id), from, target, after);
+    const ids = moveNeteaseCollection(previous.ids, reorderableIds, from, target, after);
     if (ids === previous.ids || ids.length === previous.ids.length && ids.every((id, index) => previous.ids[index] === id)) return;
     saveCollectionOrder({ account: profile.id, ids });
   }
 
   function clearSongs() {
-    songCache.clear(); request.current++;
+    songCache.clear(); fullPlaylistCache.clear(); request.current++;
     setView(null); setSongs(null); setError(''); setBusy(false);
   }
 
@@ -297,7 +412,8 @@ export const NeteasePage = memo(function NeteasePage({ search, active, enabled, 
     setCollectionBusy(true); setCollectionError('');
     try {
       const result = await refreshNeteaseCollections(number => bridge.neteasePlaylists(number, force), {
-        page, all: live.current.visibility?.account === account && Boolean(live.current.visibility?.ids?.length), isCurrent,
+        page, all: live.current.visibility?.account === account &&
+          Boolean(live.current.visibility?.ids?.length || (force && live.current.directory?.account === account)), isCurrent,
       });
       if (!result?.current || !isCurrent()) return;
       setCollections(result.current.items); setCollectionPage(result.current.page); setCollectionsMore(result.current.hasMore);
@@ -343,23 +459,34 @@ export const NeteasePage = memo(function NeteasePage({ search, active, enabled, 
       await bridge.neteaseLogout();
     } catch (value) { if (mounted.current) setAccountError(message(value)); }
   }
-  async function loadSongs(kind: 'search' | 'playlist', input: string, page = 1, force = false, afterWrite = false) {
+  const loadSongs = useEventCallback(async (kind: 'search' | 'playlist', input: string, page: number = 1, force: boolean = false, afterWrite: boolean = false) => {
     const revision = ++request.current;
+    const all = kind === 'playlist' && (fullPlaylist || shufflePlaylistTracks);
+    if (all) page = 1;
     const key = JSON.stringify([kind, kind === 'playlist' ? neteasePlaylistId(input) || input : input.trim(), page]);
-    const cached = songCache.peek(key);
-    setView({ kind, input }); setError(''); setSongs(cached?.value || (afterWrite ? live.current.songs : null));
-    if (cached?.fresh && !force) { setBusy(false); return; }
+    const cache = all ? fullPlaylistCache : songCache;
+    const cached = cache.peek(key);
+    const previous = live.current.view;
+    const knownPage = cached && (kind === 'search' || all || page <= playlistPageCount(cached.value.total)) ? cached : undefined;
+    const sameList = previous?.kind === kind && previous.input === input && previous.all === all;
+    const nextView = { kind, input, page, all };
+    live.current.view = nextView;
+    setView(nextView); setError('');
+    setSongs(knownPage?.value ?? (sameList ? live.current.songs : null));
+    if (knownPage?.fresh && !force) { setBusy(false); return; }
     setBusy(true);
     try {
       if (!bridge) throw new Error('网易云音乐需要 Windows 桌面版');
-      const result = await songCache.load(key, () =>
-        kind === 'search' ? bridge.neteaseSearch(input, page) : bridge.neteasePlaylist(input, page, false, force));
+      const desktop = bridge;
+      const result = await cache.load(key, async () => {
+        const value = kind === 'search' ? await desktop.neteaseSearch(input, page) : await desktop.neteasePlaylist(input, page, all, force);
+        if (all && (value.hasMore || value.tracks.length !== value.total)) throw new Error('网易云歌单未能完整读取，请重试');
+        return value;
+      });
       if (mounted.current && revision === request.current) {
-        if (kind === 'playlist' && result.total > 0 && !result.tracks.length && page > 1) {
-          void loadSongs(kind, input, Math.max(1, Math.ceil(result.total / 50)), true, afterWrite); return;
-        }
-        if (kind === 'playlist' && result.total === 0 && page > 1) {
-          void loadSongs(kind, input, 1, true, afterWrite); return;
+        const lastPage = playlistPageCount(result.total);
+        if (kind === 'playlist' && !all && page > lastPage) {
+          void loadSongs(kind, input, lastPage, true, afterWrite); return;
         }
         setSongs(result);
       }
@@ -367,6 +494,35 @@ export const NeteasePage = memo(function NeteasePage({ search, active, enabled, 
       if (mounted.current && revision === request.current) setError(afterWrite
         ? `修改已同步到网易云，但歌曲列表刷新失败：${message(value)}` : message(value));
     } finally { if (mounted.current && revision === request.current) setBusy(false); }
+  });
+  useEffect(() => {
+    if (active && view?.kind === 'playlist' && live.current.view === view && view.all !== (fullPlaylist || shufflePlaylistTracks)) {
+      scroll.current = 0;
+      if (panel.current) panel.current.scrollTop = 0;
+      void loadSongs('playlist', view.input);
+    }
+  }, [active, view, fullPlaylist, shufflePlaylistTracks, loadSongs]);
+  const shuffleView = active && view?.kind === 'playlist' && shufflePlaylistTracks;
+  const entryKey = JSON.stringify([profile?.id, view?.kind, view?.input, playlistVisit]);
+  useLayoutEffect(() => {
+    if (!shuffleView) return;
+    setShuffledPage(1);
+    scroll.current = 0;
+    if (panel.current) panel.current.scrollTop = 0;
+  }, [shuffleView, entryKey, fullPlaylist]);
+  function changeSongPage(page: number) {
+    if (!view || busy || !shuffleView && songs?.page === page && view.page === page) return;
+    scroll.current = 0;
+    if (panel.current) panel.current.scrollTop = 0;
+    if (shuffleView) setShuffledPage(page);
+    else void loadSongs(view.kind, view.input, page);
+  }
+  function showCollection(id: string) {
+    appliedSearch.current = search;
+    if (shufflePlaylistTracks) setPlaylistVisit(visit => visit + 1);
+    setManaging(false);
+    onOpen(); void loadSongs('playlist', id);
+    scroll.current = 0; if (panel.current) panel.current.scrollTop = 0;
   }
   async function importPlaylist() {
     if (!bridge || !view || view.kind !== 'playlist' || importing || !ready) return;
@@ -394,7 +550,7 @@ export const NeteasePage = memo(function NeteasePage({ search, active, enabled, 
     } finally { mutationPending.current = false; if (mounted.current) setMutating(false); }
   }
   const playlist = songs && 'id' in songs ? songs : null;
-  const selectedCollection = view?.kind === 'playlist' ? [...collections, ...(directory?.items || [])].find(item => item.id === neteasePlaylistId(view.input)) : null;
+  const selectedCollection = view?.kind === 'playlist' ? (fullDirectory ?? collections).find(item => item.id === neteasePlaylistId(view.input)) : null;
   const ownedPlaylist = Boolean(playlist && profile && (playlist.creatorId || selectedCollection?.creatorId) === profile.id);
   const managedPlaylist = Boolean(ownedPlaylist && (playlist?.canManage || selectedCollection?.canManage));
   useEffect(() => {
@@ -406,26 +562,52 @@ export const NeteasePage = memo(function NeteasePage({ search, active, enabled, 
     // Upgrade old read-only metadata in the background without locking cached rows.
     const timer = setTimeout(() => {
       capabilityChecks.current.add(key);
-      void bridge?.neteasePlaylist(playlist.id, playlist.page, false, true).then(result => {
+      const all = view?.all === true;
+      void bridge?.neteasePlaylist(playlist.id, playlist.page, all, true).then(result => {
         if (!mounted.current || request.current !== revision || metadataRequest.current !== metadata ||
             profileRef.current?.id !== profile.id) {
           capabilityChecks.current.delete(key);
           return;
         }
-        songCache.set(JSON.stringify(['playlist', result.id, result.page]), result);
+        if (all && (result.hasMore || result.tracks.length !== result.total)) {
+          capabilityChecks.current.delete(key);
+          return;
+        }
+        const cache = all ? fullPlaylistCache : songCache;
+        cache.set(JSON.stringify(['playlist', result.id, result.page]), result);
         setSongs(result);
       }).catch(() => { capabilityChecks.current.delete(key); });
     }, 1500);
     return () => clearTimeout(timer);
-  }, [active, profile?.id, playlist, selectedCollection?.creatorId, busy]);
+  }, [active, profile?.id, playlist, selectedCollection?.creatorId, busy, view?.all]);
   function manageCloud(type: 'cloud-rename' | 'cloud-delete' | 'cloud-add', item: { id: string; name: string }) {
     if (profileRef.current) onDialog({ type, account: profileRef.current.id, id: item.id, name: item.name });
   }
+  function cleanCloud(item: { id: string; name: string }) {
+    if (profileRef.current) onDialog({ type: 'cloud-cleanup', account: profileRef.current.id, id: item.id, name: item.name });
+  }
   const title = view?.kind === 'search' ? `搜索：${view.input}` : playlist?.name || selectedCollection?.name || '网易云歌单';
-  const playable = useMemo<Playlist>(() => ({
-    id: playlist ? `netease-playlist-${playlist.id}` : 'netease-search',
-    name: title, tracks: songs?.tracks || [],
-  }), [playlist?.id, title, songs?.tracks]);
+  const displayOrder = usePlaylistTrackOrder(songs?.tracks, shuffleView, entryKey);
+  const totalPages = playlistPageCount(songs?.total || 0);
+  const visiblePage = shuffleView ? Math.min(shuffledPage, totalPages) : songs?.page || 1;
+  const showFullPlaylist = Boolean(playlist && fullPlaylist);
+  const rowOffset = (visiblePage - 1) * (view?.kind === 'search' ? 30 : NETEASE_PLAYLIST_PAGE_SIZE);
+  const displayTracks = useMemo(() => {
+    if (!shuffleView || !displayOrder) return undefined;
+    return showFullPlaylist ? displayOrder : displayOrder.slice(rowOffset, rowOffset + NETEASE_PLAYLIST_PAGE_SIZE);
+  }, [shuffleView, displayOrder, rowOffset, showFullPlaylist]);
+  const playable = useMemo<NeteasePlayablePlaylist>(() => {
+    let tracks = songs?.tracks || [];
+    if (displayTracks && !showFullPlaylist) {
+      const pageTracks = new Set(displayTracks);
+      tracks = tracks.filter(track => pageTracks.has(track));
+    }
+    return {
+      id: playlist ? `netease-playlist-${playlist.id}` : 'netease-search',
+      name: title, tracks,
+      partial: Boolean(playlist && playlist.total > tracks.length),
+    };
+  }, [playlist?.id, playlist?.total, title, songs?.tracks, displayTracks, showFullPlaylist]);
   function canDropSongs(item: NeteaseCollection) {
     return Boolean(active && !managing && ready && !busy && !mutating && playlist && ownedPlaylist &&
       item.id !== playlist.id && item.creatorId === profile?.id && remoteTrackDrag.hasSource(playable.id));
@@ -433,29 +615,35 @@ export const NeteasePage = memo(function NeteasePage({ search, active, enabled, 
   useEffect(() => {
     onPlaylistChange(enabled && view && songs ? playable : null);
   }, [enabled, Boolean(view), songs, playable, onPlaylistChange]);
+  const commands = view && <>
+    <PlaylistAction label={playlist && shuffle ? '随机播放歌单' : showFullPlaylist ? '播放全部' : '播放当前页'}
+      primary disabled={!songs?.tracks.length || !ready || busy || mutating} onClick={() => onPlay(playable)}>
+      <Play size={15} fill="currentColor" />
+    </PlaylistAction>
+    {view.kind === 'playlist' && <PlaylistAction label="导入到我的歌单" disabled={!songs || busy || importing || !ready} onClick={() => void importPlaylist()}>
+      {importing ? <LoaderCircle size={15} className="spin" /> : <Import size={15} />}
+    </PlaylistAction>}
+    {ownedPlaylist && playlist && <PlaylistAction label="添加歌曲" disabled={busy || mutating} onClick={() => manageCloud('cloud-add', playlist)}><Plus size={16} /></PlaylistAction>}
+    {ownedPlaylist && playlist && <PlaylistAction label="清除失效歌曲" disabled={busy || mutating || !ready || !playlist.total}
+      onClick={() => cleanCloud(playlist)}><ListX size={16} /></PlaylistAction>}
+    {managedPlaylist && playlist && <>
+      <PlaylistAction label="重命名歌单" disabled={busy || mutating} onClick={() => manageCloud('cloud-rename', playlist)}><Pencil size={16} /></PlaylistAction>
+      <PlaylistAction label="删除歌单" disabled={busy || mutating} onClick={() => manageCloud('cloud-delete', playlist)}><Trash2 size={16} /></PlaylistAction>
+    </>}
+    <button className="icon-button" title="刷新歌曲列表" aria-label="刷新网易云歌曲列表" disabled={busy || importing || mutating}
+      onClick={() => void loadSongs(view.kind, view.input, view.page, true)}><RefreshCcw size={16} className={busy ? 'spin' : ''} /></button>
+  </>;
   const heading = <>
-    <header className="playlist-header">
+    <header className="playlist-header playlist-summary">
       <div className="playlist-cover">{(playlist?.cover || selectedCollection?.cover)
         ? <img src={playlist?.cover || selectedCollection?.cover} alt="" referrerPolicy="no-referrer" /> : <Music2 size={40} />}</div>
       <div className="playlist-heading">
         <h1 title={title}>{title}</h1>
         <p>{songs ? `${songs.total} 首歌曲` : busy ? '正在读取' : '网易云音乐'}</p>
-        {view && <div className="playlist-commands">
-          <button className="command primary" disabled={!songs?.tracks.length || !ready} onClick={() => onPlay(playable, 0)}><Play size={15} fill="currentColor" />播放当前页</button>
-          {view.kind === 'playlist' && <button className="command" disabled={!songs || busy || importing || !ready} onClick={() => void importPlaylist()}>
-            {importing ? <LoaderCircle size={15} className="spin" /> : <Import size={15} />}导入到我的歌单</button>}
-          {ownedPlaylist && playlist && <button className="command" disabled={busy || mutating} onClick={() => manageCloud('cloud-add', playlist)}><Plus size={16} />添加歌曲</button>}
-          {managedPlaylist && playlist && <>
-            <button className="command" disabled={busy || mutating} onClick={() => manageCloud('cloud-rename', playlist)}><Pencil size={16} />重命名歌单</button>
-            <button className="command" disabled={busy || mutating} onClick={() => manageCloud('cloud-delete', playlist)}><Trash2 size={16} />删除歌单</button>
-          </>}
-          <button className="icon-button" title="刷新歌曲列表" aria-label="刷新网易云歌曲列表" disabled={busy || importing || mutating}
-            onClick={() => void loadSongs(view.kind, view.input, songs?.page || 1, true)}><RefreshCcw size={16} className={busy ? 'spin' : ''} /></button>
-        </div>}
       </div>
     </header>
     {error && view && <div className="netease-error" role="alert"><span>{error}</span>
-      <button className="icon-button" aria-label="重试网易云歌曲读取" title="重试" onClick={() => void loadSongs(view.kind, view.input, songs?.page || 1, true)}><RefreshCcw size={16} /></button></div>}
+      <button className="icon-button" aria-label="重试网易云歌曲读取" title="重试" onClick={() => void loadSongs(view.kind, view.input, view.page, true)}><RefreshCcw size={16} /></button></div>}
   </>;
   const loginDialog = login && <NeteaseLogin onClose={() => setLogin(false)} onAuthorized={() => setLogin(false)} />;
   const sidebar = enabled && sidebarTarget && createPortal(<section className="playlist-navigation netease-sidebar" aria-label="网易云歌单">
@@ -491,23 +679,18 @@ export const NeteasePage = memo(function NeteasePage({ search, active, enabled, 
           <button className={['netease-collection', active && !managing && view?.kind === 'playlist' && view.input === item.id ? 'selected' : '', dragging === item.id ? 'dragging-collection' : '',
             songDrop === item.id ? 'playlist-drop-target' : '',
             orderDrop?.id === item.id ? orderDrop.after ? 'collection-drop-after' : 'collection-drop-before' : ''].filter(Boolean).join(' ')}
-            key={item.id} data-collection-id={item.id} data-reorder-key={item.id} draggable={orderReady}
+            key={item.id} data-collection-id={item.id} data-reorder-key={item.id} draggable={orderReady && !recentIds.has(item.id)}
+            data-reorder-excluded={recentIds.has(item.id) || undefined}
             aria-current={active && !managing && view?.kind === 'playlist' && view.input === item.id ? 'page' : undefined}
             onContextMenu={event => {
               event.preventDefault();
-              if (profile && item.creatorId === profile.id && item.canManage) {
+              if (profile && item.creatorId === profile.id && (item.canManage || item.count > 0)) {
                 event.currentTarget.focus(); setCollectionMenu({ item, x: event.clientX, y: event.clientY });
               }
             }}
-            onClick={() => {
-              if (orderDrag.current) return;
-              appliedSearch.current = search;
-              setManaging(false);
-              onOpen(); void loadSongs('playlist', item.id);
-              scroll.current = 0; if (panel.current) panel.current.scrollTop = 0;
-            }}
+            onClick={() => { if (!orderDrag.current) showCollection(item.id); }}
             onDragStart={event => {
-              if (!orderReady) { event.preventDefault(); return; }
+              if (!orderReady || recentIds.has(item.id)) { event.preventDefault(); return; }
               orderDrag.current = item.id; setDragging(item.id);
               event.dataTransfer.effectAllowed = 'move';
               event.dataTransfer.setData(collectionOrderType, item.id);
@@ -521,7 +704,7 @@ export const NeteasePage = memo(function NeteasePage({ search, active, enabled, 
               }
               if (!orderReady || !orderDrag.current || !event.dataTransfer.types.includes(collectionOrderType)) return;
               event.preventDefault(); event.dataTransfer.dropEffect = 'move';
-              if (item.id === orderDrag.current) { setOrderDrop(null); return; }
+              if (item.id === orderDrag.current || recentIds.has(item.id)) { setOrderDrop(null); return; }
               const rect = event.currentTarget.getBoundingClientRect();
               setOrderDrop({ id: item.id, after: displayMode === 'tile'
                 ? event.clientX > rect.left + rect.width / 2 : event.clientY > rect.top + rect.height / 2 });
@@ -554,7 +737,7 @@ export const NeteasePage = memo(function NeteasePage({ search, active, enabled, 
             onKeyDown={event => {
               if (event.key === 'ContextMenu' || event.shiftKey && event.key === 'F10') {
                 event.preventDefault();
-                if (profile && item.creatorId === profile.id && item.canManage) {
+                if (profile && item.creatorId === profile.id && (item.canManage || item.count > 0)) {
                   const rect = event.currentTarget.getBoundingClientRect();
                   setCollectionMenu({ item, x: rect.right, y: rect.top });
                 }
@@ -572,23 +755,29 @@ export const NeteasePage = memo(function NeteasePage({ search, active, enabled, 
           </button>)}</div>}
       {!collectionBusy && !sidebarCollections.length && (!profile || visibilityReady) && <div className="playlist-empty"><Music2 size={32} />
         <p>{profile ? explicitSelection ? '未选择显示的歌单' : '暂无歌单' : '尚未登录网易云'}</p></div>}
-      {profile && !explicitSelection && <Pagination label="网易云歌单" page={collectionPage} hasMore={collectionsMore} disabled={collectionBusy} onChange={page => void loadCollections(page)} />}
+      {profile && !explicitSelection && <Pagination label="网易云歌单" page={sidebarPage}
+        hasMore={recentPagination ? sidebarPage < lastSidebarPage : collectionsMore} disabled={collectionBusy}
+        onChange={page => recentPagination ? setRecentCollectionPage(page) : void loadCollections(page)} />}
   </section>, sidebarTarget);
   return <>{sidebar}{loginDialog}{collectionMenu && <ActionMenu label="网易云歌单操作" position={collectionMenu}
     onClose={closeCollectionMenu} actions={[
-      { label: '重命名网易云歌单', icon: Pencil, run: () => manageCloud('cloud-rename', collectionMenu.item) },
-      { label: '删除网易云歌单', icon: Trash2, danger: true, run: () => manageCloud('cloud-delete', collectionMenu.item) },
+      ...(collectionMenu.item.count > 0 ? [{ label: '清除失效歌曲', icon: ListX, run: () => cleanCloud(collectionMenu.item) }] : []),
+      ...(collectionMenu.item.canManage ? [
+        { label: '重命名网易云歌单', icon: Pencil, run: () => manageCloud('cloud-rename', collectionMenu.item) },
+        { label: '删除网易云歌单', icon: Trash2, danger: true, run: () => manageCloud('cloud-delete', collectionMenu.item) },
+      ] : []),
     ]} />}{active && (managing && profile && visibilityReady
     ? <NeteasePlaylistPicker key={profile.id} profile={profile} selected={visibility!.ids}
       directory={directory?.account === profile.id ? directory.items : undefined}
       onSave={saveVisibility} onClose={() => setManaging(false)} />
-    : view && songs
-    ? <PlaylistView playlist={playable} reorderAnimation={reorderAnimation} ready={ready && !busy && !mutating} playing={playing} activeUrl={activeUrl}
-      indicators={indicators} downloadedUrls={downloadedUrls} onPlay={(index = 0) => onPlay(playable, index)}
+    : view && songs && (view.kind !== 'playlist' || view.all === (fullPlaylist || shufflePlaylistTracks))
+    ? <PlaylistView playlist={playable} displayTracks={displayTracks} reorderAnimation={reorderAnimation} ready={ready && !busy && !mutating} playing={playing} activeUrl={activeUrl}
+      indicators={indicators} downloadedUrls={downloadedUrls} onPlay={index => onPlay(playable, index)}
       onPlayNext={onNext} onDialog={onDialog} onLyrics={onLyrics} onComments={onComments}
       remote={{
-        resetKey: JSON.stringify([profile?.id, view.kind, view.input, songs.page]),
-        rowOffset: (songs.page - 1) * (view.kind === 'search' ? 30 : 50),
+        resetKey: JSON.stringify([entryKey, view.all, showFullPlaylist, shuffleView, visiblePage]),
+        rowOffset,
+        fullPlaylist: showFullPlaylist,
         onRemove: playlist && profile && ownedPlaylist ? tracks => onDialog({
           type: 'cloud-remove', account: profile.id, id: playlist.id, name: playlist.name, tracks,
         }) : undefined,
@@ -598,13 +787,17 @@ export const NeteasePage = memo(function NeteasePage({ search, active, enabled, 
         onMove: ownedPlaylist ? (index, direction) => { if (songs.tracks[index]) void reorderSong(songs.tracks[index].url, direction); } : undefined,
         onReorder: ownedPlaylist ? (url, target, after) => reorderSong(url, undefined, target, after) : undefined,
         total: songs.total,
-        header: heading, scrollRef: panel, onScroll: event => { scroll.current = event.currentTarget.scrollTop; },
-        footer: <Pagination page={songs.page} hasMore={songs.hasMore} disabled={busy || importing}
-          onChange={page => void loadSongs(view.kind, view.input, page)} />,
+        header: heading, commands, scrollRef: panel, onScroll: event => { scroll.current = event.currentTarget.scrollTop; },
+        pagination: playlist && !showFullPlaylist && totalPages > 1
+          ? <Pagination page={visiblePage} hasMore={visiblePage < totalPages} totalPages={totalPages}
+              label="网易云歌曲" disabled={busy || importing || mutating} onChange={changeSongPage} /> : null,
+        footer: view.kind === 'search' && <Pagination page={songs.page} hasMore={songs.hasMore} disabled={busy || importing}
+          onChange={changeSongPage} />,
       }} />
     : <section ref={panel} onScroll={event => { scroll.current = event.currentTarget.scrollTop; }}
       className="playlist-page netease-page" aria-label="网易云音乐">
       {heading}
+      {commands && <div className="playlist-toolbar"><div className="playlist-commands">{commands}</div></div>}
       <div className="playlist-empty" role={busy ? 'status' : undefined}>
         {busy ? <><LoaderCircle className="spin" size={24} /><p>正在读取歌曲</p></>
           : <><Music2 size={32} /><p>{profile ? '尚未选择歌单' : '暂无歌曲'}</p></>}
@@ -612,11 +805,41 @@ export const NeteasePage = memo(function NeteasePage({ search, active, enabled, 
     </section>)}</>;
 });
 
-function Pagination({ page, hasMore, disabled, onChange, label = '网易云' }: { page: number; hasMore: boolean; disabled: boolean; onChange(page: number): void; label?: string }) {
-  return <nav className="netease-pagination" aria-label={`${label}分页`}>
-    <button className="icon-button" aria-label={`${label}上一页`} title="上一页" disabled={disabled || page <= 1} onClick={() => onChange(page - 1)}><ChevronLeft size={18} /></button>
-    <span>第 {page} 页</span>
-    <button className="icon-button" aria-label={`${label}下一页`} title="下一页" disabled={disabled || !hasMore} onClick={() => onChange(page + 1)}><ChevronRight size={18} /></button>
+function Pagination({ page, hasMore, disabled, onChange, totalPages, label = '网易云' }: {
+  page: number; hasMore: boolean; disabled: boolean; onChange(page: number): void; totalPages?: number; label?: string;
+}) {
+  const navRef = useRef<HTMLElement>(null);
+  const lastWheel = useRef<{ time: number; direction: number } | null>(null);
+  const handleWheel = useEventCallback((event: WheelEvent) => {
+    if (event.ctrlKey || event.shiftKey || event.altKey || event.metaKey ||
+        Math.abs(event.deltaY) <= Math.abs(event.deltaX) || navRef.current?.querySelector('select:where(:open)')) return;
+    event.preventDefault();
+    const direction = Math.sign(event.deltaY);
+    const previous = lastWheel.current;
+    lastWheel.current = { time: event.timeStamp, direction };
+    // Treat a continuous touchpad swipe as a single page turn.
+    if (disabled || previous?.direction === direction && event.timeStamp - previous.time < 150) return;
+    if (direction > 0 ? hasMore : page > 1) onChange(page + direction);
+  });
+  const hasPagePicker = Boolean(totalPages);
+  useEffect(() => {
+    const nav = navRef.current;
+    if (!hasPagePicker || !nav) return;
+    nav.addEventListener('wheel', handleWheel, { passive: false });
+    return () => nav.removeEventListener('wheel', handleWheel);
+  }, [hasPagePicker, handleWheel]);
+  return <nav ref={navRef} className={`netease-pagination${totalPages ? ' netease-song-pagination' : ''}`} aria-label={`${label}分页`}>
+    <button className="icon-button" aria-label={`${label}上一页`} title="上一页" disabled={disabled || page <= 1} onClick={() => onChange(page - 1)}><ChevronLeft size={totalPages ? 15 : 18} /></button>
+    {totalPages ? <div className="netease-page-select">
+      <span className="netease-page-label" aria-hidden="true">
+        <strong>{page}</strong><span> / {totalPages}</span><ChevronDown size={11} />
+      </span>
+      <select aria-label="跳转到网易云歌曲页码" aria-description={`共 ${totalPages} 页`} title="跳转到指定页 · 滚轮翻页"
+        value={page} disabled={disabled} onChange={event => onChange(Number(event.target.value))}>
+        {Array.from({ length: totalPages }, (_, index) => <option key={index + 1} value={index + 1}>第 {index + 1} 页</option>)}
+      </select>
+    </div> : <span>第 {page} 页</span>}
+    <button className="icon-button" aria-label={`${label}下一页`} title="下一页" disabled={disabled || !hasMore} onClick={() => onChange(page + 1)}><ChevronRight size={totalPages ? 15 : 18} /></button>
   </nav>;
 }
 

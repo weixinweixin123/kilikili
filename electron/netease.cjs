@@ -204,7 +204,7 @@ function createNeteaseService({ auth, api: suppliedApi, timeout = 15000, directo
   }
   async function playlist(input, page = 1, all = false) {
     const revision = authRevision;
-    const { neteasePlaylistId, neteaseId, neteaseTrack, neteaseCover } = await schema;
+    const { neteasePlaylistId, neteaseId, neteaseTrack, neteaseCover, NETEASE_PLAYLIST_PAGE_SIZE } = await schema;
     const id = neteasePlaylistId(input);
     if (!id) throw new Error('请输入有效的网易云歌单链接或 ID');
     page = pageNumber(page);
@@ -215,7 +215,7 @@ function createNeteaseService({ auth, api: suppliedApi, timeout = 15000, directo
     const ids = list.trackIds.map(item => neteaseId(item.id));
     if (ids.some(value => !value) || ids.length > 10000) throw new Error('网易云歌单数据异常或超过 10000 首');
     if (Number(list.trackCount) > ids.length) throw new Error('网易云歌单未能完整读取，请登录后重试');
-    const requested = all ? ids : ids.slice((page - 1) * 50, page * 50);
+    const requested = all ? ids : ids.slice((page - 1) * NETEASE_PLAYLIST_PAGE_SIZE, page * NETEASE_PLAYLIST_PAGE_SIZE);
     const songs = new Map();
     for (let i = 0; i < requested.length; i += 200) {
       const details = await call('song_detail', { ids: requested.slice(i, i + 200).join(',') });
@@ -230,7 +230,7 @@ function createNeteaseService({ auth, api: suppliedApi, timeout = 15000, directo
     return { id, name: String(list.name || '网易云歌单').slice(0, 80), cover: neteaseCover(list.coverImgUrl),
       ...(neteaseId(list.creator?.userId) ? { creatorId: neteaseId(list.creator.userId) } : {}),
       ...management(list),
-      tracks, total: ids.length, page, hasMore: !all && page * 50 < ids.length };
+      tracks, total: ids.length, page, hasMore: !all && page * NETEASE_PLAYLIST_PAGE_SIZE < ids.length };
   }
   async function mutation(input, action) {
     if (editing) throw new Error('正在修改网易云歌单，请等待完成');
@@ -380,19 +380,71 @@ function createNeteaseService({ auth, api: suppliedApi, timeout = 15000, directo
     const { neteaseSongId, neteaseStreamUrl } = await schema;
     const id = neteaseSongId(identity);
     if (!id) throw new Error('无效的网易云歌曲');
+    const revision = authRevision;
     // This desktop app authenticates with a web QR session. Select its web protocol
     // explicitly; the dependency defaults to mobile EAPI, which can return -460
     // for a song whose web request succeeds with the same account and permissions.
-    const body = await call('song_url_v1', { id, level: 'standard', crypto: 'weapi' });
-    const song = body.data?.find(item => String(item.id) === id);
-    if (!song || song.code !== 200 || !song.url) throw new Error('这首网易云歌曲暂不可播放，请检查登录、会员或版权权限');
-    if (song.freeTrialInfo) throw new Error('这首歌曲仅可试听，请在网易云确认播放权限');
+    const body = await call('song_url_v1', { id, level: 'standard', crypto: 'weapi' }, true, revision);
+    checkAuth(revision);
+    const song = Array.isArray(body.data) ? body.data.find(item => String(item?.id) === id) : null;
+    const unavailable = '这首网易云歌曲暂不可播放，请检查登录、会员或版权权限';
+    if (song && isRateLimit(song.code)) throw new Error('网易云暂时限制了播放请求，请稍后重试');
+    if (song?.freeTrialInfo && song.code === 200) {
+      throw Object.assign(new Error('这首歌曲仅可试听，请在网易云确认播放权限'), { code: 'NETEASE_TRACK_UNAVAILABLE' });
+    }
+    if (song && [200, 404].includes(song.code) && !song.url) {
+      const [result] = await checkTracks([identity], revision);
+      if (result.status === 'invalid') throw Object.assign(new Error('网易云提示这首歌曲因版权或下架而无法播放'),
+        { code: 'NETEASE_TRACK_UNAVAILABLE' });
+    }
+    if (!song || song.code !== 200 || !song.url) throw new Error(unavailable);
     const url = neteaseStreamUrl(song.url);
     if (!url) throw new Error('网易云音频地址不可用，请重试');
     return url;
   }
+  async function checkTracks(urls, revision = authRevision) {
+    const { neteaseId, neteaseSongId, neteaseTrack } = await schema;
+    if (!Array.isArray(urls) || !urls.length || urls.length > 200) throw new Error('请选择 1–200 首网易云歌曲');
+    const ids = urls.map(neteaseSongId);
+    if (ids.some(id => !id)) throw new Error('无效的网易云歌曲');
+    const body = await call('song_detail', { ids: [...new Set(ids)].join(',') }, true, revision);
+    checkAuth(revision);
+    const songs = new Map((Array.isArray(body.songs) ? body.songs : []).map(song => [neteaseId(song?.id), neteaseTrack(song)]));
+    const privileges = new Map((Array.isArray(body.privileges) ? body.privileges : [])
+      .filter(entry => entry && typeof entry === 'object').map(entry => [neteaseId(entry.id), entry]));
+    return ids.map(id => {
+      const track = songs.get(id);
+      const privilege = privileges.get(id);
+      const invalid = privilege?.cs !== true && typeof privilege?.st === 'number' && privilege.st < 0 &&
+        !(Number(privilege.pl) > 0);
+      const available = Boolean(track && privilege?.st === 0 && (privilege.cs === true || Number(privilege.pl) > 0));
+      return { url: `kilikili-netease:${id}`, ...(track ? { track } : {}),
+        ...(invalid ? { status: 'invalid', reason: 'netease-unavailable' }
+          : available ? { status: 'valid', reason: 'available' } : { status: 'unknown', reason: 'unverified' }) };
+    });
+  }
+  async function cleanupPlaylist(input) {
+    const revision = authRevision;
+    const { neteaseId, neteasePlaylistId } = await schema;
+    const id = neteasePlaylistId(input?.id), accountId = neteaseId(input?.account);
+    if (!id || !accountId) throw new Error('请选择有效的网易云歌单');
+    const state = await account();
+    checkAuth(revision);
+    if (state.profile?.id !== accountId) throw new Error('网易云账号已变更或未登录，请重新选择歌单');
+    const body = await call('playlist_detail', { id }, true, revision);
+    checkAuth(revision);
+    const list = body.playlist;
+    if (neteaseId(list?.id) !== id || neteaseId(list.creator?.userId) !== accountId) {
+      throw new Error('只能清理当前网易云账号自己创建的歌单');
+    }
+    const ids = Array.isArray(list.trackIds) ? list.trackIds.map(track => neteaseId(track?.id)) : null;
+    if (!ids || ids.length > 10000 || Number(list.trackCount) > ids.length || ids.some(id => !id)) {
+      throw new Error('网易云歌单未能完整读取，请稍后重试');
+    }
+    return [...new Set(ids)].map(id => `kilikili-netease:${id}`);
+  }
   return { account, startLogin, checkLogin, cancelLogin, logout, playlists, search, playlist, changeTracks,
-    managePlaylist, moveTracks, reorderTracks, stream, matchAudio,
+    managePlaylist, moveTracks, reorderTracks, stream, checkTracks, cleanupPlaylist, matchAudio,
     rateLimitedUntil,
     hasCredentials: async () => { await load(); return Boolean(cookie); },
     lyrics: content.lyrics, comments: content.comments,

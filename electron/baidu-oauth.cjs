@@ -1,6 +1,11 @@
 const { randomBytes } = require('node:crypto');
 
 const CALLBACK = '/oauth/2.0/login_success';
+function isCallback(url) {
+  return ['https:', 'http:'].includes(url.protocol) && url.hostname === 'openapi.baidu.com' &&
+    !url.port && !url.username && !url.password && url.pathname === CALLBACK;
+}
+
 function authorizationRequest(clientId) {
   if (typeof clientId !== 'string' || !/^[a-zA-Z0-9_-]{8,128}$/.test(clientId)) throw new Error('请填写有效的百度应用 AppKey');
   const state = randomBytes(32).toString('hex');
@@ -13,8 +18,7 @@ function authorizationRequest(clientId) {
 function readAuthorizationCallback(input, state) {
   let url;
   try { url = new URL(input); } catch { return null; }
-  if (!['https:', 'http:'].includes(url.protocol) || url.hostname !== 'openapi.baidu.com' ||
-      url.port || url.username || url.password || url.pathname !== CALLBACK) return null;
+  if (!isCallback(url)) return null;
   const values = new URLSearchParams(url.hash.slice(1));
   if ((values.get('state') || url.searchParams.get('state')) !== state) throw new Error('百度授权校验失败，请重新登录');
   if (values.has('error') || url.searchParams.has('error')) throw new Error('百度网盘授权未完成，请重试');
@@ -46,6 +50,7 @@ function authorizeBaidu({ BrowserWindow, session, parent, clientId, timeoutMs = 
       if (error) reject(error); else resolve(value);
     };
     const navigate = (event, target) => {
+      target = event?.url || target;
       try {
         const result = readAuthorizationCallback(target, request.state);
         if (result) { event?.preventDefault?.(); finish(null, result); return; }
@@ -55,7 +60,14 @@ function authorizeBaidu({ BrowserWindow, session, parent, clientId, timeoutMs = 
       } catch (error) { event?.preventDefault?.(); finish(error); }
     };
     win.webContents.on('will-navigate', navigate);
-    win.webContents.on('will-redirect', navigate);
+    win.webContents.on('will-redirect', (event, target, _sameDocument, isMainFrame) => {
+      if ((event?.isMainFrame ?? isMainFrame) === false) {
+        const url = URL.parse(event?.url || target);
+        if (url && isCallback(url)) event.preventDefault();
+        return;
+      }
+      navigate(event, target);
+    });
     win.webContents.on('did-navigate-in-page', (event, url, isMainFrame) => { if (isMainFrame) navigate(event, url); });
     win.on('closed', () => finish(new Error('已取消百度网盘授权')));
     parent?.once('closed', parentClosed);

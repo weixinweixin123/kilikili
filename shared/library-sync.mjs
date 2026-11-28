@@ -4,6 +4,7 @@ import { checkedSettingsRecords, mergeSettingsRecords } from './settings-sync.mj
 import { checkedVisibilityRecords, mergeVisibilityRecords } from './netease-visibility-sync.mjs';
 
 const FORMAT = 'kilikili-playlist-sync';
+const MAX_SYNC_RECORDS = 400000;
 const uuid = value => typeof value === 'string' && /^[a-f0-9-]{36}$/.test(value);
 const equal = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const key = (...parts) => JSON.stringify(parts);
@@ -140,12 +141,19 @@ function checkedRecord(record) {
 
 export function checkedSyncDocument(value) {
   if (value?.format !== FORMAT || value.version !== 1 || !uuid(value.device) || !Number.isSafeInteger(value.clock) ||
-      value.clock < 0 || value.clock > 8e15 || !Array.isArray(value.records) || value.records.length > 400000) throw invalid();
+      value.clock < 0 || value.clock > 8e15 || !Array.isArray(value.records) || value.records.length > MAX_SYNC_RECORDS) throw invalid();
   const records = value.records.map(checkedRecord);
   if (new Set(records.map(record => record.key)).size !== records.length || records.some(record => record.at > value.clock)) throw invalid();
   return { format: FORMAT, version: 1, device: value.device, clock: value.clock, records,
     ...(value.settings === undefined ? {} : { settings: checkedSettingsRecords(value.settings, value.clock, uuid) }),
     ...(value.neteaseVisibility === undefined ? {} : { neteaseVisibility: checkedVisibilityRecords(value.neteaseVisibility, value.clock, uuid) }) };
+}
+
+function setRecord(records, record) {
+  if (records.size >= MAX_SYNC_RECORDS && !records.has(record.key)) {
+    throw new Error('同步历史已达容量上限，本机数据已保留');
+  }
+  records.set(record.key, record);
 }
 
 export function mergeSyncDocuments(local, documents) {
@@ -156,7 +164,7 @@ export function mergeSyncDocuments(local, documents) {
     clock = Math.max(clock, document.clock);
     for (const record of document.records) {
       const old = records.get(record.key);
-      if (!old || record.at > old.at || record.at === old.at && record.by > old.by) records.set(record.key, record);
+      if (!old || record.at > old.at || record.at === old.at && record.by > old.by) setRecord(records, record);
       else if (record.at === old.at && record.by === old.by && !equal(record.value, old.value)) throw invalid();
     }
   }
@@ -168,33 +176,40 @@ export function mergeSyncDocuments(local, documents) {
 
 /** Record only local changes. Deletions remain as tombstones so offline peers cannot resurrect them. */
 export function captureLibraryEdits(document, baseline, library, now = Date.now()) {
-  const before = new Map((baseline?.playlists || []).map(list => [list.id, list]));
+  const before = new Map((baseline?.playlists || []).map((list, index) => [list.id, { list, index }]));
   const current = portableLibrary(library);
   const records = new Map(document.records.map(record => [record.key, record]));
   let clock = document.clock;
   const put = (parts, value) => {
     clock = Math.max(now, clock + 1);
-    records.set(key(...parts), { key: key(...parts), value, at: clock, by: document.device });
+    setRecord(records, { key: key(...parts), value, at: clock, by: document.device });
   };
   const ids = new Set(current.playlists.map(list => list.id));
-  for (const list of before.values()) if (!ids.has(list.id) && list.id !== 'favorites') put([list.id, 'present'], false);
+  for (const id of before.keys()) if (!ids.has(id) && id !== 'favorites') put([id, 'present'], false);
+  const recreated = new Map();
+  if (current.playlists.some(list => !before.has(list.id))) {
+    for (const record of document.records) {
+      if (record.value !== true) continue;
+      const parts = JSON.parse(record.key), id = parts[0];
+      if (parts.length !== 3 || parts[2] !== 'present' || !ids.has(id) || before.has(id)) continue;
+      if (!recreated.has(id)) recreated.set(id, []);
+      recreated.get(id).push(parts);
+    }
+  }
   current.playlists.forEach((list, position) => {
-    const old = before.get(list.id);
-    if (!old || baseline.playlists.indexOf(old) !== position) put([list.id, 'position'], position);
+    const old = before.get(list.id)?.list;
+    if (before.get(list.id)?.index !== position) put([list.id, 'position'], position);
     if (old && equal(old, list)) return;
     if (!old || records.get(key(list.id, 'present'))?.value === false) put([list.id, 'present'], true);
     if (!old || old.name !== list.name) put([list.id, 'name'], list.name);
-    const tracks = new Map((old?.tracks || []).map(track => [track.url, track]));
+    const tracks = new Map((old?.tracks || []).map((track, index) => [track.url, { track, index }]));
     const urls = new Set(list.tracks.map(track => track.url));
-    for (const track of tracks.values()) if (!urls.has(track.url)) put([list.id, track.url, 'present'], false);
+    for (const url of tracks.keys()) if (!urls.has(url)) put([list.id, url, 'present'], false);
     // A deliberately recreated playlist must not revive memberships from its old incarnation.
-    if (!old) for (const record of [...records.values()]) {
-      const parts = JSON.parse(record.key);
-      if (parts.length === 3 && parts[0] === list.id && parts[2] === 'present' && record.value && !urls.has(parts[1]))
-        put(parts, false);
-    }
+    for (const parts of recreated.get(list.id) || []) if (!urls.has(parts[1])) put(parts, false);
     list.tracks.forEach((track, index) => {
-      const previous = tracks.get(track.url);
+      const prior = tracks.get(track.url);
+      const previous = prior?.track;
       if (!previous) put([list.id, track.url, 'present'], true);
       for (const field of ['title', 'artist']) {
         const custom = field === 'title' ? 'customTitle' : 'customArtist';
@@ -203,7 +218,7 @@ export function captureLibraryEdits(document, baseline, library, now = Date.now(
       }
       const metadata = item => ({ duration: item.duration, cover: item.cover, ...(item.aliases ? { aliases: item.aliases } : {}) });
       if (!previous || !equal(metadata(previous), metadata(track))) put([list.id, track.url, 'metadata'], metadata(track));
-      if (!previous || old.tracks.indexOf(previous) !== index) put([list.id, track.url, 'position'], index);
+      if (prior?.index !== index) put([list.id, track.url, 'position'], index);
     });
   });
   return { ...document, clock, records: [...records.values()].sort((a, b) => a.key.localeCompare(b.key, 'en')) };
@@ -252,7 +267,8 @@ export function materializeLibrary(document, current) {
     if (active || tracks.length) result.set(id, { id, name: active ? group.fields.get('name') : old.name, tracks });
     else result.delete(id);
   }
-  const position = id => groups.get(id)?.fields.get('position') ?? current.playlists.findIndex(list => list.id === id);
+  const positions = new Map(current.playlists.map((list, index) => [list.id, index]));
+  const position = id => groups.get(id)?.fields.get('position') ?? positions.get(id) ?? -1;
   const playlists = [...result.values()].sort((a, b) => position(a.id) - position(b.id) || a.id.localeCompare(b.id, 'en'));
   if (playlists.length > MAX_PLAYLISTS || playlists.some(list => list.tracks.length > MAX_PLAYLIST_TRACKS))
     throw new Error('合并后超过歌单容量上限，请先整理歌单；本机数据已保留');

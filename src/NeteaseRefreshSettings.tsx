@@ -57,7 +57,7 @@ export function NeteaseRefreshSettings() {
     </SettingsRow>
     <SettingsRow searchText="自动刷新间隔 时间 分钟 周期">
       <div className="settings-label"><strong>刷新间隔</strong></div>
-      <label className="settings-refresh-interval"><Clock3 size={15} aria-hidden="true" />
+      <label className="settings-number-control"><Clock3 size={15} aria-hidden="true" />
         <input type="number" min="1" max="1440" step="1" aria-label="网易云歌单自动刷新间隔"
           disabled={!ready || !minutes} value={draft} onChange={event => setDraft(event.target.value)}
           onBlur={commit} onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur(); }} />

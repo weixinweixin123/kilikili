@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { canonicalVideoUrl } from '../shared/library.mjs';
 const require = createRequire(import.meta.url);
 const { createAudioCache } = require('../electron/audio-cache.cjs');
+const MB = 1024 * 1024;
 const url = index => `https://www.bilibili.com/video/av${index}/`;
 async function fixture(options = {}) {
   const directory = await mkdtemp(path.join(tmpdir(), 'kilikili-cache-test-'));
@@ -20,10 +21,11 @@ async function fixture(options = {}) {
     },
     async save(audio, destination, task) {
       task.controller.signal.throwIfAborted();
-      await writeFile(destination, Buffer.alloc(20, audio.urls[0].length));
+      const bytes = await options.sizeFor?.(audio.urls[0], task) ?? options.bytes ?? 20;
+      await writeFile(destination, Buffer.alloc(bytes, audio.urls[0].length));
     },
   };
-  const make = () => createAudioCache({ directory, canonicalVideoUrl, transfer, limitBytes: 60, now: () => ++time, shouldSkip: options.shouldSkip });
+  const make = () => createAudioCache({ directory, canonicalVideoUrl, transfer, limitBytes: options.limitBytes ?? 60, now: () => ++time, shouldSkip: options.shouldSkip });
   const service = make();
   return { directory, downloads, service, make,
     async close() { await service.dispose(); await rm(directory, { recursive: true, force: true }); } };
@@ -70,6 +72,58 @@ test('LRU eviction respects recently used and currently pinned songs', async () 
     assert.ok(await f.service.acquire(url(1)));
     assert.ok(await f.service.acquire(url(4)));
   } finally { await f.close(); }
+});
+
+test('changing the cache limit trims oldest files, preserves playback and persists across clear and restart', async () => {
+  const f = await fixture({ bytes: 2 * MB, limitBytes: 8 * MB });
+  try {
+    f.service.plan([url(1), url(2)]);
+    await idle(f.service);
+    f.service.plan([url(3)]);
+    await idle(f.service);
+    await assert.rejects(f.service.setLimitMb(0), /缓存上限/);
+    await assert.rejects(f.service.setLimitMb(2.5), /缓存上限/);
+    assert.equal((await f.service.stats()).limitBytes, 8 * MB);
+    const playing = await f.service.acquire(url(2));
+    assert.equal((await f.service.setLimitMb(4)).bytes, 4 * MB);
+    assert.equal(await f.service.acquire(url(1)), null);
+    const reduced = await f.service.setLimitMb(1);
+    assert.deepEqual(reduced, { bytes: 2 * MB, count: 1, limitBytes: MB, active: '' });
+    assert.equal((await stat(playing)).size, 2 * MB);
+    await f.service.release();
+    assert.equal((await f.service.clear()).limitBytes, MB);
+    await assert.rejects(stat(playing), { code: 'ENOENT' });
+    await f.service.dispose();
+    const restored = f.make();
+    try { assert.deepEqual(await restored.stats(), { bytes: 0, count: 0, limitBytes: MB, active: '' }); }
+    finally { await restored.dispose(); }
+  } finally { await f.close(); }
+});
+
+test('lowering the limit during a transfer drops an oversized result without evicting valid cached audio', async () => {
+  let finishTransfer, signalStarted;
+  const started = new Promise(resolve => { signalStarted = resolve; });
+  const transferMayFinish = new Promise(resolve => { finishTransfer = resolve; });
+  let transferLimit;
+  const f = await fixture({ bytes: MB, limitBytes: 4 * MB, sizeFor: async (input, task) => {
+    if (input !== url(2)) return;
+    transferLimit = task.limitBytes;
+    signalStarted();
+    await transferMayFinish;
+    return 2 * MB;
+  } });
+  try {
+    f.service.plan([url(1)]);
+    await idle(f.service);
+    f.service.plan([url(2)]);
+    await started;
+    assert.equal(transferLimit, 4 * MB);
+    await f.service.setLimitMb(1);
+    finishTransfer();
+    await idle(f.service);
+    assert.ok(await f.service.acquire(url(1)));
+    assert.equal(await f.service.acquire(url(2)), null);
+  } finally { finishTransfer(); await f.close(); }
 });
 
 test('clear preserves playing file, rejects new work during clear and removes file after release', async () => {

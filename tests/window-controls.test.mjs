@@ -1,9 +1,21 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 
 const preload = readFileSync(new URL('../electron/preload.cjs', import.meta.url), 'utf8');
+
+test('the production content policy covers the theme bootstrap and disallows other inline scripts', () => {
+  const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8').replace(/\r\n?/g, '\n');
+  const policy = /http-equiv="Content-Security-Policy" content="([^"]+)"/.exec(html);
+  const bootstrap = /<script>([\s\S]+?)<\/script>/.exec(html);
+  assert.ok(policy.index < bootstrap.index);
+  const hash = createHash('sha256').update(bootstrap[1]).digest('base64');
+  assert.match(policy[1], /(?:^|; )script-src 'self' 'sha256-[^']+';/);
+  assert.ok(policy[1].includes(`'sha256-${hash}'`));
+  assert.ok(policy[1].includes("form-action 'none'"));
+});
 
 function fixture() {
   let bridge;
@@ -356,7 +368,7 @@ test('popup timing bridge exposes only named settings methods', async () => {
 test('popup relay hides IPC events, allows only named actions and acknowledges async success and failure', async () => {
   const { bridge, calls, listeners } = fixture();
   const received = [];
-  const off = bridge.onTaskbarRequest(async request => { received.push(request); return ['seek', 'collect'].includes(request.action); });
+  const off = bridge.onTaskbarRequest(async request => { received.push(request); return ['seek', 'collect', 'playMode'].includes(request.action); });
   const listener = listeners.get('taskbar:request');
   const seek = { id: 'seek-1', action: 'seek', value: 30, sourceKey: 'song:1' };
   listener({ private: true }, seek);
@@ -365,10 +377,12 @@ test('popup relay hides IPC events, allows only named actions and acknowledges a
   listener({ private: true }, { id: 'volume-1', action: 'volume', value: .4 });
   const collect = { id: 'collect-1', action: 'collect', sourceKey: 'song:1' };
   listener({ private: true }, collect);
+  const playMode = { id: 'mode-1', action: 'playMode', value: 'shuffle' };
+  listener({ private: true }, playMode);
   await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual(received, [seek, { id: 'volume-1', action: 'volume', value: .4 }, collect]);
+  assert.deepEqual(received, [seek, { id: 'volume-1', action: 'volume', value: .4 }, collect, playMode]);
   assert.deepEqual(calls, [['taskbar:acknowledge', 'seek-1', true], ['taskbar:acknowledge', 'volume-1', false],
-    ['taskbar:acknowledge', 'collect-1', true]]);
+    ['taskbar:acknowledge', 'collect-1', true], ['taskbar:acknowledge', 'mode-1', true]]);
   off();
   assert.equal(listeners.has('taskbar:request'), false);
 });

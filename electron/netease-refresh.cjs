@@ -1,6 +1,7 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
+const { readJson } = require('./library-sync.cjs');
 const { normalizeNeteaseRefreshMinutes } = require('./ui-settings-store.cjs');
 const schema = import('../shared/netease.mjs');
 
@@ -22,7 +23,7 @@ function createNeteaseRefresh({ filePath, service, loadMinutes, onAccount = () =
       avatar: neteaseCover(value.avatar) } : null;
   }
   async function cleanValue(key, value) {
-    const { neteaseId, neteaseCover, neteaseSongId } = await schema;
+    const { neteaseId, neteaseCover, neteaseSongId, NETEASE_PLAYLIST_PAGE_SIZE } = await schema;
     const parts = key.split(':'), page = Number(parts.at(-1));
     if (pageNumber(page) !== page || value?.page !== page) return null;
     // The upstream first page may include extra system playlists beyond its requested limit.
@@ -36,7 +37,7 @@ function createNeteaseRefresh({ filePath, service, loadMinutes, onAccount = () =
       return items.every(Boolean) ? { page, hasMore: value.hasMore === true, items } : null;
     }
     if (parts[0] !== 'p' || parts.length !== 3 || !neteaseId(parts[1]) || neteaseId(parts[1]) !== value?.id ||
-        !Array.isArray(value.tracks) || value.tracks.length > 50 ||
+        !Array.isArray(value.tracks) || value.tracks.length > NETEASE_PLAYLIST_PAGE_SIZE ||
         !Number.isInteger(value.total) || value.total < 0 || value.total > 10000) return null;
     const tracks = value.tracks.map(track => {
       const id = neteaseSongId(track?.url);
@@ -60,8 +61,7 @@ function createNeteaseRefresh({ filePath, service, loadMinutes, onAccount = () =
   function load() {
     loading ||= (async () => {
       try {
-        if ((await fs.stat(filePath)).size > 8 * 1024 * 1024) return;
-        const data = JSON.parse(await fs.readFile(filePath, 'utf8'));
+        const data = await readJson(filePath, 8 * 1024 * 1024);
         if (data?.version !== 1 || !Array.isArray(data.entries)) return;
         profile = await cleanProfile(data.profile);
         if (!profile) return;

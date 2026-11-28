@@ -31,13 +31,17 @@ export interface BaiduDriveStatus {
   error: string;
 }
 
+export type PlayMode = 'order' | 'loop' | 'single' | 'shuffle';
+
 export interface WorkspaceState {
   version: number;
   mode: 'karaoke' | 'listen';
   listenPage: 'playlist' | 'video' | 'netease';
   selectedPlaylistId: string;
-  playMode: 'order' | 'loop' | 'single' | 'shuffle';
+  playMode: PlayMode;
   queue: ListeningQueue | null;
+  playback: { track: VideoTrack; time: number } | null;
+  recentPlaylistIds: string[];
 }
 
 export interface SourceState {
@@ -103,6 +107,13 @@ export interface VideoAvailability {
   status: 'valid' | 'invalid' | 'unknown';
   reason: 'available' | 'not-found' | 'missing-part' | 'network' | 'restricted' | 'unverified' | 'rate-limited';
 }
+export interface NeteaseTrackAvailability {
+  url: string;
+  track?: VideoTrack;
+  status: VideoAvailability['status'];
+  reason: 'available' | 'unverified' | 'netease-unavailable';
+}
+export type TrackOpenResult = boolean | { unavailable: true; message: string };
 export interface AudioDownloadProgress {
   id: string;
   phase: 'resolving' | 'downloading' | 'saving';
@@ -112,9 +123,11 @@ export interface AudioDownloadProgress {
 export type Presentation = 'page' | 'stage' | 'screen';
 export type Theme = 'light' | 'dark';
 export type WebTheme = 'app' | Theme;
+export type TaskbarPopupTheme = 'system' | 'app' | Theme;
 export type PlaylistDisplayMode = 'list' | 'tile' | 'minimal';
 export interface PlaylistDisplay { local: PlaylistDisplayMode; netease: PlaylistDisplayMode; }
 export interface TrackIndicators { source: boolean; download: boolean; }
+export type TrackHoverStyle = 'highlight' | 'glide' | 'sweep' | 'bounce' | 'off';
 export interface PopupTiming { enabled: boolean; showDelay: number; hideDelay: number; }
 export type TaskbarAction = 'previous' | 'toggle' | 'next';
 export type GlobalShortcutAction = TaskbarAction | 'volumeUp' | 'volumeDown' | 'mute';
@@ -134,10 +147,11 @@ export interface SyncedSettings {
 }
 export interface TaskbarRequest {
   id: string;
-  action: TaskbarAction | 'seek' | 'volume' | 'mute' | 'collect';
-  value?: number | boolean;
+  action: TaskbarAction | 'seek' | 'volume' | 'mute' | 'collect' | 'playMode' | 'playlist';
+  value?: number | boolean | string;
   sourceKey?: string;
 }
+export interface TaskbarPlaylist { id: string; name: string; count: number; }
 export interface TaskbarState {
   title: string;
   cover?: string;
@@ -147,6 +161,7 @@ export interface TaskbarState {
   canNext: boolean;
   canCollect?: boolean;
   locked: boolean;
+  loading?: boolean;
   artist?: string;
   time?: number;
   duration?: number;
@@ -154,11 +169,23 @@ export interface TaskbarState {
   muted?: boolean;
   audioReady?: boolean;
   sourceKey?: string;
+  playMode?: PlayMode | null;
+  playlists?: TaskbarPlaylist[];
+  playlistId?: string;
+  lyricSongId?: string;
 }
-export interface TaskbarPopupState extends TaskbarState { theme: Theme; fontFamily?: string; }
+export type TaskbarPopupWidget = 'visualizer' | 'playlists' | 'lyrics' | 'none';
+export interface TaskbarPopupState extends TaskbarState {
+  theme: Theme; fontFamily?: string; wheelControls: boolean; detached: boolean; widget: TaskbarPopupWidget; visible: boolean;
+  spectrumSourceKey?: string;
+}
 export interface TaskbarPopupBridge {
   snapshot(): Promise<TaskbarPopupState>;
   request(input: Omit<TaskbarRequest, 'id'>): Promise<boolean>;
+  setDetached(value: boolean): Promise<boolean>;
+  setWidget(value: TaskbarPopupWidget): Promise<boolean>;
+  loadLyrics(sourceKey: string, songId: string): Promise<NeteaseLyrics>;
+  startSpectrum(sourceKey: string, id: number): Promise<boolean>;
   interacting(value: boolean): void;
   hide(): void;
   openMain(): void;
@@ -186,6 +213,7 @@ export interface DesktopBridge {
   onAppUpdateStatus(callback: (state: AppUpdateStatus) => void): () => void;
   onSyncedSettingsChanged(callback: (settings: SyncedSettings) => void): () => void;
   initialTheme: Theme;
+  doubleClickTime: number;
   loadTheme(): Promise<Theme>;
   saveTheme(theme: Theme): Promise<Theme>;
   loadFontScale(): Promise<number>;
@@ -194,11 +222,25 @@ export interface DesktopBridge {
   saveFontFamily(value: string): Promise<string>;
   loadPlaylistDisplay(): Promise<PlaylistDisplay>;
   savePlaylistDisplay(value: PlaylistDisplay, base?: PlaylistDisplay): Promise<PlaylistDisplay>;
+  loadPlaylistIconButtons(): Promise<boolean>;
+  savePlaylistIconButtons(value: boolean): Promise<boolean>;
+  loadNeteaseFullPlaylist(): Promise<boolean>;
+  loadShufflePlaylistTracks(): Promise<boolean>;
+  saveShufflePlaylistTracks(value: boolean): Promise<boolean>;
+  saveNeteaseFullPlaylist(value: boolean): Promise<boolean>;
   loadTrackIndicators(): Promise<TrackIndicators>;
   loadTrackLocateSelection(): Promise<boolean>;
   saveTrackLocateSelection(value: boolean): Promise<boolean>;
   loadReorderAnimation(): Promise<boolean>;
   saveReorderAnimation(value: boolean): Promise<boolean>;
+  loadTrackHoverStyle(): Promise<TrackHoverStyle>;
+  saveTrackHoverStyle(value: TrackHoverStyle): Promise<TrackHoverStyle>;
+  loadRecentPlaylistsFirst(): Promise<boolean>;
+  saveRecentPlaylistsFirst(value: boolean): Promise<boolean>;
+  loadSkipUnavailable(): Promise<boolean>;
+  saveSkipUnavailable(value: boolean): Promise<boolean>;
+  loadWheelControls(): Promise<boolean>;
+  saveWheelControls(value: boolean): Promise<boolean>;
   loadNeteaseRefreshMinutes(): Promise<number>;
   saveNeteaseRefreshMinutes(value: number): Promise<number>;
   saveTrackIndicators(value: TrackIndicators, base?: TrackIndicators): Promise<TrackIndicators>;
@@ -207,6 +249,10 @@ export interface DesktopBridge {
   loadWebTheme(): Promise<WebTheme>;
   saveWebTheme(value: WebTheme): Promise<WebTheme>;
   loadPopupTiming(): Promise<PopupTiming>;
+  loadTaskbarPopupTheme(): Promise<TaskbarPopupTheme>;
+  saveTaskbarPopupTheme(value: TaskbarPopupTheme): Promise<TaskbarPopupTheme>;
+  loadTaskbarHiddenPlaylists(): Promise<string[]>;
+  saveTaskbarHiddenPlaylists(ids: string[]): Promise<string[]>;
   savePopupTiming(value: PopupTiming, base?: PopupTiming): Promise<PopupTiming>;
   loadGlobalShortcuts(): Promise<GlobalShortcutStatus>;
   saveGlobalShortcuts(value: GlobalShortcutSettings): Promise<GlobalShortcutStatus>;
@@ -214,7 +260,7 @@ export interface DesktopBridge {
   onGlobalShortcutAction(callback: (action: GlobalShortcutAction) => void): () => void;
   open(query: string, accompaniment: boolean, requestId?: string): Promise<boolean>;
   openListening(track: VideoTrack, requestId: string, showVideo: boolean): Promise<boolean>;
-  openNetease(track: VideoTrack, requestId: string): Promise<boolean>;
+  openNetease(track: VideoTrack, requestId: string): Promise<TrackOpenResult>;
   bilibiliAccount(): Promise<AccountState>;
   bilibiliLogin(): Promise<AccountState>;
   bilibiliLogout(): Promise<AccountState | null>;
@@ -255,6 +301,7 @@ export interface DesktopBridge {
   ensureVideo(): Promise<boolean>;
   planAudioCache(urls: string[]): Promise<void>;
   audioCacheStats(): Promise<AudioCacheStats>;
+  setAudioCacheLimit(limitMb: number): Promise<AudioCacheStats>;
   clearAudioCache(): Promise<AudioCacheStats>;
   openLocal(path: string, title: string, identity: string, requestId?: string): Promise<boolean>;
   importAudio(): Promise<VideoTrack[]>;
@@ -262,7 +309,7 @@ export interface DesktopBridge {
   setMode(mode: 'karaoke' | 'listen'): Promise<void>;
   onBrowserState(callback: (state: BrowserState) => void): () => void;
   onVideoSelected(callback: (url: string) => void): () => void;
-  layout(bounds: { x: number; y: number; width: number; height: number }, visible: boolean): void;
+  layout(bounds: { x: number; y: number; width: number; height: number }, visible: boolean, menuOverVideo?: boolean): void;
   back(): Promise<void>;
   reload(): Promise<void>;
   control(action: 'toggle' | 'play' | 'restart' | 'pause' | 'seek' | 'volume' | 'loop', value?: number | boolean, requestId?: string): Promise<boolean>;
@@ -303,6 +350,8 @@ export interface DesktopBridge {
   saveWorkspace(state: WorkspaceState): Promise<WorkspaceState>;
   videoMetadata(url: string): Promise<VideoTrack | null>;
   checkVideo(url: string): Promise<VideoAvailability>;
+  checkNeteaseTracks(tracks: Pick<VideoTrack, 'url'>[]): Promise<NeteaseTrackAvailability[]>;
+  neteaseCleanupPlaylist(target: { account: string; id: string }): Promise<string[]>;
   videoComments(input: VideoCommentsRequest): Promise<VideoCommentsPage>;
   onPresentation(callback: (mode: Presentation) => void): () => void;
   armCapture(): Promise<boolean>;
@@ -325,6 +374,7 @@ export interface DesktopBridge {
   isWindowMaximized(): Promise<boolean>;
   onWindowState(callback: (maximized: boolean) => void): () => void;
   updateTaskbar(state: TaskbarState): void;
+  onTaskbarPlaylistWidget(callback: (open: boolean) => void): () => void;
   onTaskbarAction(callback: (action: TaskbarAction) => void): () => void;
   onTaskbarRequest(callback: (request: TaskbarRequest) => Promise<boolean>): () => void;
   onState(callback: (state: SourceState) => void): () => void;

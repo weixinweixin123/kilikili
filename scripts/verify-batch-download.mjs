@@ -137,7 +137,7 @@ try {
     }
     const bar = document.querySelector('.track-selection-bar').getBoundingClientRect();
     const filter = document.querySelector('.playlist-filter').getBoundingClientRect();
-    const heading = document.querySelector('.playlist-list-heading').getBoundingClientRect();
+    const heading = document.querySelector('.playlist-toolbar').getBoundingClientRect();
     if (bar.left < heading.left - 1 || bar.right > heading.right + 1) throw new Error('selection toolbar exceeds playlist');
     if (bar.right > filter.left && bar.top < filter.bottom && bar.bottom > filter.top) throw new Error('selection toolbar overlaps search');
     for (const child of document.querySelector('.track-selection-bar').children) {

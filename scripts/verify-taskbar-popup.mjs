@@ -118,6 +118,7 @@ try {
     assert.equal(await popup.evaluate(() => Boolean(window.kilikiliTaskbar)), true,
       'transient native failure recovers same-hover popup without restarting or toggling settings');
     await page.getByRole('button', { name: '设置', exact: true }).click();
+    await page.getByRole('navigation', { name: '设置分类' }).getByRole('button', { name: '任务栏悬浮窗' }).click();
     const popupSwitch = page.getByRole('switch', { name: '启用任务栏悬浮窗', exact: true });
     await page.waitForFunction(() => !document.querySelector('[aria-label="启用任务栏悬浮窗"]').disabled);
     await popupSwitch.click();
@@ -357,6 +358,7 @@ try {
   await popup.keyboard.press('Escape');
   assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find(win =>
     win.webContents.getURL().endsWith('#taskbar-popup')).isVisible()), false);
+  await page.getByRole('navigation', { name: '设置分类' }).getByRole('button', { name: '任务栏悬浮窗' }).click();
   const popupSwitch = page.getByRole('switch', { name: '启用任务栏悬浮窗', exact: true });
   await popupSwitch.click();
   await page.waitForFunction(async () => !(await window.shengban.loadPopupTiming()).enabled);
@@ -368,6 +370,7 @@ try {
   page.on('pageerror', error => errors.push(error.message));
   await page.waitForSelector('.mode-switch button:enabled');
   await page.getByRole('button', { name: '设置', exact: true }).click();
+  await page.getByRole('navigation', { name: '设置分类' }).getByRole('button', { name: '任务栏悬浮窗' }).click();
   const restartedSwitch = page.getByRole('switch', { name: '启用任务栏悬浮窗', exact: true });
   await page.waitForFunction(() => !document.querySelector('[aria-label="启用任务栏悬浮窗"]').disabled);
   assert.equal(await restartedSwitch.getAttribute('aria-checked'), 'false', 'popup stays disabled after full process restart');

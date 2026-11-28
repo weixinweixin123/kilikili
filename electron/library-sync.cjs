@@ -6,14 +6,32 @@ const librarySchema = import('../shared/library.mjs');
 const settingsSchema = import('../shared/settings-sync.mjs');
 const visibilitySchema = import('../shared/netease-visibility-sync.mjs');
 const MAX_BYTES = 32 * 1024 * 1024;
+const MAX_SYNC_BYTES = 4 * MAX_BYTES;
 const FOLDER = 'kilikili-playlists';
 
-async function readJson(file, limit = MAX_BYTES) {
+const invalidFile = () => new Error('同步文件不可读取或超过大小上限，已保留本机歌单');
+
+async function readSizedJson(file, limit) {
   const info = await fs.lstat(file);
-  if (!info.isFile() || info.isSymbolicLink() || info.size > limit) throw new Error('同步文件不可读取或超过 32 MB，已保留本机歌单');
-  const text = await fs.readFile(file, 'utf8');
-  if (Buffer.byteLength(text) > limit) throw new Error('同步文件超过大小上限');
-  return JSON.parse(text);
+  if (!info.isFile() || info.size > limit) throw invalidFile();
+  const { O_RDONLY, O_NOFOLLOW = 0, O_NONBLOCK = 0 } = fs.constants;
+  const handle = await fs.open(file, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+  try {
+    const opened = await handle.stat();
+    if (!opened.isFile() || opened.dev !== info.dev || opened.ino !== info.ino || opened.size > limit) throw invalidFile();
+    let size = 0;
+    const chunks = [];
+    for await (const chunk of handle.createReadStream({ autoClose: false, start: 0, end: limit })) {
+      size += chunk.length;
+      if (size > limit) throw invalidFile();
+      chunks.push(chunk);
+    }
+    return { document: JSON.parse(Buffer.concat(chunks, size).toString('utf8')), size };
+  } finally { await handle.close(); }
+}
+
+async function readJson(file, limit = MAX_BYTES) {
+  return (await readSizedJson(file, limit)).document;
 }
 
 async function writeJson(file, value) {
@@ -21,7 +39,12 @@ async function writeJson(file, value) {
   if (Buffer.byteLength(text) > MAX_BYTES) throw new Error('歌单同步数据超过 32 MB，请先整理歌单');
   await fs.mkdir(path.dirname(file), { recursive: true });
   const temporary = `${file}.${randomUUID()}.tmp`;
-  try { await fs.writeFile(temporary, text, 'utf8'); await fs.rename(temporary, file); }
+  const handle = await fs.open(temporary, 'wx');
+  try {
+    try { await handle.writeFile(text, 'utf8'); }
+    finally { await handle.close(); }
+    await fs.rename(temporary, file);
+  }
   finally { await fs.rm(temporary, { force: true }).catch(() => {}); }
 }
 
@@ -126,10 +149,9 @@ function createLibrarySync({ filePath, store, cloud, settings, visibility,
       // Read and validate every peer before changing either the library or shared files.
       for (const entry of files) {
         if (!entry.isFile() || entry.isSymbolicLink()) throw new Error('同步目录包含不支持的文件链接');
-        const file = path.join(directory, entry.name);
-        total += (await fs.lstat(file)).size;
-        if (total > 128 * 1024 * 1024) throw new Error('同步目录超过大小上限，请整理后重试');
-        entries.push({ name: entry.name, document: await readJson(file) });
+        const { document, size } = await readSizedJson(path.join(directory, entry.name), Math.min(MAX_BYTES, MAX_SYNC_BYTES - total));
+        total += size;
+        entries.push({ name: entry.name, document });
       }
     }
     if (!Array.isArray(entries) || entries.length > 32) throw new Error('同步设备文件过多或格式无效');
@@ -342,4 +364,4 @@ function createLibrarySync({ filePath, store, cloud, settings, visibility,
   };
 }
 
-module.exports = { createLibrarySync, readJson, writeJson, MAX_BYTES, FOLDER };
+module.exports = { createLibrarySync, readJson, writeJson, MAX_BYTES, MAX_SYNC_BYTES, FOLDER };

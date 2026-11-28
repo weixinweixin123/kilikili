@@ -203,7 +203,8 @@ try {
     await page.getByRole('region', { name: '灵感封面墙', exact: true }).waitFor();
     for (const style of styles) {
       await page.locator('.inspiration-reveal').hover();
-      await page.getByRole('combobox', { name: '灵感样式', exact: true }).selectOption(style);
+      await page.getByRole('combobox', { name: '灵感样式', exact: true }).click();
+      await page.getByRole('listbox', { name: '灵感样式', exact: true }).locator(`[data-value="${style}"]`).click();
       await page.waitForFunction(style => document.querySelector('.inspiration-stage')?.dataset.style === style, style);
       const rendered = await page.locator('.inspiration-tile').evaluateAll(nodes => nodes.map(node => node.dataset.inspirationUrl));
       assert.ok(rendered.length > 0 && rendered.every(url => urls.includes(url)), `${name}/${style}: only current remote page enters inspiration`);
@@ -462,13 +463,13 @@ try {
   assert.equal(await page.locator('.netease-tracks tr[aria-selected="true"]').count(), 50);
   assert.equal(await button('全选当前页歌曲').isDisabled(), true);
   await page.locator('.netease-page').evaluate(node => { node.scrollTop = 700; });
-  const sticky = await page.locator('.playlist-list-heading').boundingBox(), scroller = await page.locator('.netease-page').boundingBox();
+  const sticky = await page.locator('.playlist-toolbar').boundingBox(), scroller = await page.locator('.netease-page').boundingBox();
   assert.ok(Math.abs(sticky.y - scroller.y) < 2, 'remote bulk toolbar stays frozen during scroll');
   await capture('songs-selected-shared-toolbar');
-  await button('网易云下一页').click();
+  await button('网易云歌曲下一页').click();
   await remoteRow(51).waitFor();
   assert.equal(await page.locator('.netease-tracks tr[aria-selected="true"]').count(), 0, 'pagination resets selection');
-  await button('网易云上一页').click();
+  await button('网易云歌曲上一页').click();
   await remoteRow(1).waitFor();
   await page.getByRole('textbox', { name: '筛选当前页歌曲', exact: true }).fill('网易歌曲 50');
   assert.equal(await page.locator('.netease-tracks tbody tr').count(), 1);
@@ -482,12 +483,12 @@ try {
   assert.equal(await page.getByText('正在读取歌曲', { exact: true }).count(), 0);
   assert.equal(await calls('playlist_detail'), firstDetails, 'revisit does not read playlist again');
   assert.equal(await calls('song_detail'), firstSongs);
-  await button('网易云下一页').click();
+  await button('网易云歌曲下一页').click();
   await page.locator('.netease-tracks').getByText('网易歌曲 51', { exact: true }).waitFor();
   const secondPageDetails = await calls('playlist_detail');
-  await button('网易云上一页').click();
+  await button('网易云歌曲上一页').click();
   await page.locator('.netease-tracks').getByText('网易歌曲 1', { exact: true }).waitFor();
-  await button('网易云下一页').click();
+  await button('网易云歌曲下一页').click();
   await page.locator('.netease-tracks').getByText('网易歌曲 51', { exact: true }).waitFor();
   assert.equal(await calls('playlist_detail'), secondPageDetails, 'cached pagination avoids repeated reads');
   await verifyInspiration('netease-playlist-99', Array.from({ length: 50 }, (_, index) => `kilikili-netease:${index + 51}`), 'playlist-page-2');
@@ -514,7 +515,7 @@ try {
   });
   await button('重试网易云歌曲读取').click();
   await page.getByRole('heading', { name: '我的网易歌单', exact: true }).waitFor();
-  await button('网易云下一页').click();
+  await button('网易云歌曲下一页').click();
   await page.locator('.netease-tracks').getByText('网易歌曲 51', { exact: true }).waitFor();
   await button('导入到我的歌单').click();
   await page.getByRole('status').filter({ hasText: '已导入 501 首' }).waitFor();
@@ -710,7 +711,7 @@ try {
   await collection(99).click();
   await page.locator('.netease-tracks').getByText('网易歌曲 1', { exact: true }).waitFor();
   await app.evaluate(() => { globalThis.neteaseQA.detailDelay = 1000; });
-  await button('网易云下一页').click();
+  await button('网易云歌曲下一页').click();
   await button('退出网易云登录').click();
   await page.getByText('尚未登录网易云', { exact: true }).waitFor();
   await page.waitForTimeout(1300);

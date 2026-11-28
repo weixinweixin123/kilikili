@@ -1,7 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import os from 'node:os';
+import path from 'node:path';
+import fs from 'node:fs/promises';
 import { MAX_PLAYLIST_TRACKS } from '../shared/library.mjs';
-import { enqueueNext, normalizeQueue, normalizeWorkspace, reorderQueue, replaceQueueTracks, upcomingTrackIndex } from '../shared/listening.mjs';
+import { enqueueNext, expandNeteaseQueue, mergePlaylistsForPlayback, MULTI_PLAYLIST_QUEUE_ID, nextAfterUnavailable, normalizeQueue, normalizeWorkspace, recordPlaylistPlay, reorderQueue, replaceQueueTracks, selectQueueTrack, sortRecentlyPlayedPlaylists, upcomingTrackIndex } from '../shared/listening.mjs';
+import workspaceStore from '../electron/workspace-store.cjs';
 
 test('prefetched next selection honors scheduled, end of list, repeat and reserved shuffle choice', () => {
   const tracks = [1, 2, 3].map(track);
@@ -17,6 +21,81 @@ test('prefetched next selection honors scheduled, end of list, repeat and reserv
 
 const track = id => ({ url: `https://www.bilibili.com/video/av${id}/`, title: `Song ${id}`, artist: 'Artist', duration: 20, cover: '' });
 const queue = () => ({ playlistId: 'favorites', tracks: [1, 2, 3, 4].map(track), index: 1, past: [0, 3], nextUrl: track(3).url });
+
+test('mixed playback follows selection and song order, deduplicates across lists and restores as one queue', () => {
+  const cloudSong = { ...track(1), url: 'kilikili-netease:1', kind: 'netease' };
+  const local = { id: 'local', name: 'Local', tracks: [track(2), cloudSong, track(3)] };
+  const cloud = { id: 'netease:8', name: 'Cloud', tracks: [cloudSong, { ...cloudSong, url: 'kilikili-netease:2' }] };
+  const mixed = mergePlaylistsForPlayback([cloud, local]);
+  assert.equal(mixed.id, MULTI_PLAYLIST_QUEUE_ID);
+  const restored = normalizeQueue({ playlistId: mixed.id, tracks: mixed.tracks, index: 1 });
+  assert.deepEqual(restored.tracks.map(item => item.url),
+    ['kilikili-netease:1', 'kilikili-netease:2', track(2).url, track(3).url]);
+  assert.equal(upcomingTrackIndex(restored, 'order', { automatic: true }), 2);
+  assert.deepEqual(local.tracks, [track(2), cloudSong, track(3)]);
+});
+
+test('mixed playback counts unique songs against the queue limit and rejects an empty mix', () => {
+  const full = { id: 'full', name: 'Full', tracks: Array.from({ length: MAX_PLAYLIST_TRACKS }, (_, i) => track(i + 1)) };
+  const another = { id: 'another', name: 'Another', tracks: [track(1)] };
+  assert.equal(mergePlaylistsForPlayback([full, another]).tracks.length, MAX_PLAYLIST_TRACKS);
+  assert.throws(() => mergePlaylistsForPlayback([full, { ...another, tracks: [track(MAX_PLAYLIST_TRACKS + 1)] }]), /10000/);
+  assert.throws(() => mergePlaylistsForPlayback([{ ...another, tracks: [] }]), /没有可加入队列/);
+});
+
+test('shuffle covers every song per round even with the same random input and survives restoration', () => {
+  let current = { ...queue(), index: 0, past: [], nextUrl: undefined };
+  const next = () => upcomingTrackIndex(current, 'shuffle', { random: () => 0 });
+  const drawn = [current.index];
+  for (let count = 1; count < current.tracks.length; count++) {
+    const index = next();
+    drawn.push(index);
+    current = normalizeQueue(selectQueueTrack(current, index, true, true));
+  }
+  assert.deepEqual(drawn, [0, 1, 2, 3]);
+  const rollover = next();
+  assert.notEqual(rollover, current.index);
+  current = selectQueueTrack(current, rollover, true, true);
+  assert.deepEqual(current.shuffleSeen, [track(1).url]);
+  assert.equal(next(), 1);
+});
+
+test('manual repeats and queued-next songs respect shuffle history across queue edits', () => {
+  const original = { ...queue(), shuffleSeen: [track(1).url, track(2).url] };
+  assert.equal(upcomingTrackIndex(original, 'shuffle', { random: () => .99 }), 2);
+  const chosen = selectQueueTrack(original, 2, true);
+  const replayed = selectQueueTrack({ ...chosen, nextUrl: undefined }, 0, true);
+  const moved = reorderQueue(replayed, track(4).url, track(1).url, false);
+  assert.equal(moved.tracks[upcomingTrackIndex(moved, 'shuffle')].url, track(4).url);
+  const removed = replaceQueueTracks(moved, moved.tracks.filter(item => item.url !== track(2).url));
+  assert.deepEqual(removed.shuffleSeen, [track(1).url, track(3).url]);
+  assert.equal(removed.tracks[upcomingTrackIndex(removed, 'shuffle')].url, track(4).url);
+});
+
+test('unavailable playback skips failed tracks and stops when no candidate remains', () => {
+  const current = { ...queue(), nextUrl: track(3).url, shuffleSeen: [track(1).url] };
+  const failed = new Set([track(2).url, track(3).url]);
+  assert.equal(nextAfterUnavailable(current, 'order', failed), 3);
+  assert.equal(nextAfterUnavailable(current, 'shuffle', failed, () => 0), 3);
+  failed.add(track(4).url);
+  assert.equal(nextAfterUnavailable(current, 'order', failed), -1);
+  assert.equal(nextAfterUnavailable(current, 'loop', failed), 0);
+  assert.equal(nextAfterUnavailable(current, 'single', failed), 0);
+  failed.add(track(1).url);
+  for (const mode of ['order', 'loop', 'single', 'shuffle']) assert.equal(nextAfterUnavailable(current, mode, failed), -1);
+});
+
+test('shuffle adds other NetEase pages while retaining playback position and manually removed songs', () => {
+  const cloud = id => ({ ...track(id), url: `kilikili-netease:${id}`, kind: 'netease' });
+  const [a, b, c, d] = [1, 2, 3, 4].map(cloud);
+  const original = normalizeQueue({ playlistId: 'netease:8', tracks: [b], index: 0, past: [],
+    neteasePageUrls: [a.url, b.url], shuffleSeen: [b.url] });
+  const expanded = expandNeteaseQueue(original, [a, b, c, d, d]);
+  assert.deepEqual(expanded.tracks.map(item => item.url), [b.url, c.url, d.url]);
+  assert.equal(expanded.neteasePageUrls, undefined);
+  assert.equal(expanded.tracks[expanded.index].url, b.url);
+  assert.equal(expanded.tracks[upcomingTrackIndex(expanded, 'shuffle', { random: () => .99 })].url, d.url);
+});
 
 test('queue edits retain selected identity and remap history without changing track metadata', () => {
   const original = queue();
@@ -66,14 +145,46 @@ test('restored queue normalizes URLs, preserves current after dropping invalid e
   assert.equal(normalizeQueue(null), null);
 });
 
-test('workspace restoration contains preferences and dormant queue, never playback time or autoplay', () => {
+test('workspace restores the selected song and a bounded position without an autoplay flag', () => {
   const state = normalizeWorkspace({ mode: 'listen', listenPage: 'video', selectedPlaylistId: 'mine', playMode: 'shuffle',
-    queue: queue(), playing: true, autoplay: true, time: 88, window: { x: 99 } });
+    queue: queue(), playback: { track: { ...track(2), duration: 100 }, time: 88 },
+    playing: true, autoplay: true, time: 88, window: { x: 99 } });
   assert.equal(state.mode, 'listen');
   assert.equal(state.playMode, 'shuffle');
   assert.equal(state.queue.index, 1);
+  assert.equal(state.playback.track.url, track(2).url);
+  assert.equal(state.playback.time, 88);
   assert.equal('playing' in state, false);
+  assert.equal('autoplay' in state, false);
   assert.equal('time' in state, false);
   assert.equal('window' in state, false);
-  assert.deepEqual(normalizeWorkspace(null), { version: 1, mode: 'karaoke', listenPage: 'playlist', selectedPlaylistId: 'favorites', playMode: 'order', queue: null });
+  assert.equal(normalizeWorkspace({ playback: { track: state.playback.track, time: 200 } }).playback.time, 100);
+  assert.equal(normalizeWorkspace({ playback: { track: { url: 'https://example.com/' }, time: 88 } }).playback, null);
+  assert.deepEqual(normalizeWorkspace(null), { version: 1, mode: 'karaoke', listenPage: 'playlist', selectedPlaylistId: 'favorites', playMode: 'order', queue: null, playback: null, recentPlaylistIds: [] });
+});
+
+test('playlist playback history moves replayed lists first without changing the manual order', () => {
+  const manual = ['favorites', 'morning', 'night', 'live'].map(id => ({ id }));
+  const first = recordPlaylistPlay([], 'night');
+  assert.equal(recordPlaylistPlay(first, 'night'), first);
+  const history = recordPlaylistPlay(recordPlaylistPlay(first, 'morning'), 'night');
+  assert.deepEqual(history, ['night', 'morning']);
+  assert.deepEqual(sortRecentlyPlayedPlaylists(manual, [...history, 'netease:12', 'deleted']).map(item => item.id),
+    ['night', 'morning', 'favorites', 'live']);
+  assert.deepEqual(sortRecentlyPlayedPlaylists(manual, []).map(item => item.id), ['favorites', 'morning', 'night', 'live']);
+});
+
+test('workspace reload retains valid recent playlists in playback order', async () => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'kilikili-recent-playlists-'));
+  const file = path.join(directory, 'workspace.json');
+  try {
+    await workspaceStore.createWorkspaceStore(file, normalizeWorkspace).save({
+      recentPlaylistIds: ['netease:123', 'morning', '', false, 'morning', 'recycle-bin', 'netease:search'],
+    });
+    assert.deepEqual((await workspaceStore.createWorkspaceStore(file, normalizeWorkspace).load()).recentPlaylistIds,
+      ['netease:123', 'morning']);
+  } finally {
+    await fs.unlink(file);
+    await fs.rmdir(directory);
+  }
 });

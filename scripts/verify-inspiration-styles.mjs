@@ -76,7 +76,8 @@ try {
   };
   const select = async style => {
     await reveal();
-    await page.getByRole('combobox', { name: '灵感样式' }).selectOption(style);
+    await page.getByRole('combobox', { name: '灵感样式' }).click();
+    await page.getByRole('listbox', { name: '灵感样式' }).locator(`[data-value="${style}"]`).click();
     await page.waitForFunction(style => document.querySelector('.inspiration-stage')?.dataset.style === style, style, { polling: 25 });
     await page.mouse.move(await page.evaluate(() => innerWidth - 25), 25);
   };

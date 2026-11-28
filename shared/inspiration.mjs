@@ -6,20 +6,47 @@ export function normalizeInspirationStyle(value) {
     ? /** @type {'horizontal' | 'vertical' | 'diagonal' | 'vortex'} */ (value) : 'horizontal';
 }
 
-/** The rotated plane includes all four viewport corners, including its tile edges.
+/** Size the plane to include the inverse projection of all four viewport corners.
  * @param {number} width @param {number} height @param {string} style
  */
 export function inspirationGeometry(width, height, style) {
   const vertical = style === 'vertical';
-  const angle = style === 'diagonal' ? -24 : 0;
-  const radians = Math.abs(angle) * Math.PI / 180;
-  const planeWidth = angle ? width * Math.cos(radians) + height * Math.sin(radians) + 32 : width;
-  const planeHeight = angle ? width * Math.sin(radians) + height * Math.cos(radians) + 32 : height;
+  const diagonal = style === 'diagonal';
+  const angle = diagonal ? -18 : 0;
+  const tilt = diagonal ? 34 : 0;
+  const roll = angle * Math.PI / 180;
+  const pitch = tilt * Math.PI / 180;
+  const sinRoll = Math.sin(roll), cosRoll = Math.cos(roll);
+  const sinPitch = Math.sin(pitch), cosPitch = Math.cos(pitch);
+  let planeWidth = width, planeHeight = height, planeTop = -height / 2, perspective = 0;
+  if (diagonal) {
+    const halfHeight = (width * Math.abs(sinRoll) + height * cosRoll) / 2;
+    perspective = Math.max(100, halfHeight * Math.tan(pitch) / 0.48);
+    const corners = [-width / 2, width / 2].flatMap(x => [-height / 2, height / 2].map(y => {
+      const u = x * cosRoll + y * sinRoll;
+      const v = -x * sinRoll + y * cosRoll;
+      const scale = 1 + v * Math.tan(pitch) / perspective;
+      return { x: u / scale, y: v / (cosPitch * scale) };
+    }));
+    planeWidth = 2 * Math.max(...corners.map(point => Math.abs(point.x))) + 32;
+    planeTop = Math.min(...corners.map(point => point.y)) - 16;
+    planeHeight = Math.max(...corners.map(point => point.y)) + 16 - planeTop;
+  }
   const length = vertical ? planeHeight : planeWidth;
   const cross = vertical ? planeWidth : planeHeight;
-  const lanes = Math.max(1, Math.round(cross / (width < 720 ? 144 : 184)));
+  const spacing = diagonal ? Math.max(172, Math.hypot(planeWidth, planeHeight) / 14) : width < 720 ? 144 : 184;
+  const lanes = Math.max(1, Math.round(cross / spacing));
   const coverSize = Math.max(1, (cross - (lanes - 1) * 16) / lanes);
-  return { vertical, angle, planeWidth, planeHeight, length, lanes, coverSize };
+  const rows = Array.from({ length: lanes }, (_, row) => {
+    const offset = row * (coverSize + 16);
+    const center = planeTop + offset + coverSize / 2;
+    const projected = diagonal ? center * cosPitch / (1 - center * sinPitch / perspective) : 0;
+    const keyboard = !diagonal || (Math.abs(projected * cosRoll) < height / 2 && Math.abs(projected * sinRoll) < width / 2);
+    // Perspective makes near rows travel faster on screen even at a shared plane speed.
+    const speed = diagonal ? -44 : row % 2 ? -30 : 26;
+    return { offset, speed, keyboard };
+  });
+  return { vertical, angle, tilt, perspective, planeTop, planeWidth, planeHeight, length, coverSize, rows };
 }
 
 /** @param {number} width @param {number} height */

@@ -1,6 +1,6 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
-import type { ReactNode, RefObject, UIEvent } from 'react';
+import type { MouseEvent, ReactNode, RefObject, UIEvent } from 'react';
 import { ArrowDown, ArrowUp, Check, CheckCheck, Cloud, Download, Heart, Link2, ListMusic, ListPlus, LoaderCircle, MessageCircle, MoreHorizontal, MoveRight, Music2, Pencil, Play, Plus, RefreshCcw, RotateCcw, Search, SkipForward, Trash2, X, ListX } from 'lucide-react';
 import { ActionMenu } from './ActionMenu';
 import { formatTime } from '../shared/bilibili.mjs';
@@ -12,6 +12,7 @@ import { playlistTracksType, remoteTracksType, remoteTrackDrag } from '../shared
 import { neteaseSongId } from '../shared/netease.mjs';
 import { loadNeteaseDirectory } from '../shared/netease-directory.mjs';
 import { useReorderPreview } from './useReorderPreview';
+import { useEventCallback } from './useEventCallback';
 
 const playlistOrderType = 'application/x-kilikili-playlist-order';
 
@@ -23,6 +24,7 @@ export type LibraryDialog =
   | { type: 'rename-artist'; playlist: Playlist; track: VideoTrack }
   | { type: 'delete'; playlist: Playlist }
   | { type: 'cleanup'; playlist: Playlist }
+  | { type: 'cloud-cleanup'; account: string; id: string; name: string }
   | { type: 'empty-trash'; entries: TrashEntry[] }
   | { type: 'link'; playlist: Playlist }
   | { type: 'collect'; track: VideoTrack; selectedId: string }
@@ -34,6 +36,7 @@ export type LibraryDialog =
 
 interface SidebarProps {
   playlists: Playlist[];
+  pinnedIds: ReadonlySet<string>;
   selectedId: string;
   ready: boolean;
   trashCount: number;
@@ -46,16 +49,21 @@ interface SidebarProps {
   onTrashTracks(sourceId: string, urls: string[]): void;
   onReorder(from: string, target: string, after: boolean): void;
 }
-export const PlaylistSidebar = memo(function PlaylistSidebar({ playlists, selectedId, ready, trashCount, displayMode, reorderAnimation, active = true, onSelect, onCreate, onAddTracks, onTrashTracks, onReorder }: SidebarProps) {
+export const PlaylistSidebar = memo(function PlaylistSidebar({ playlists, pinnedIds, selectedId, ready, trashCount, displayMode, reorderAnimation, active = true, onSelect, onCreate, onAddTracks, onTrashTracks, onReorder }: SidebarProps) {
   const [dropTarget, setDropTarget] = useState('');
   const [adding, setAdding] = useState(false);
   const [dragging, setDragging] = useState('');
   const orderDrag = useRef('');
   const [orderDrop, setOrderDrop] = useState<{ id: string; after: boolean } | null>(null);
   function clearDrag() { orderDrag.current = ''; setDragging(''); setOrderDrop(null); setDropTarget(''); remoteTrackDrag.clear(); }
+  const canReorder = (id: string) => id !== TRASH_PLAYLIST_ID && !pinnedIds.has(id);
+  function reorder(from: string, target: string, after: boolean) {
+    if (canReorder(from) && canReorder(target)) onReorder(from, target, after);
+  }
   const orderRoot = useRef<HTMLDivElement>(null);
-  useReorderPreview({ root: orderRoot, ids: playlists.map(item => item.id), dragging, enabled: reorderAnimation,
-    tile: displayMode === 'tile', context: `${displayMode}:${active}`, type: playlistOrderType, onReorder, onFinish: clearDrag });
+  useReorderPreview({ root: orderRoot, ids: playlists.filter(item => canReorder(item.id)).map(item => item.id), dragging,
+    enabled: reorderAnimation, tile: displayMode === 'tile', context: `${displayMode}:${active}`, type: playlistOrderType,
+    onReorder: reorder, onFinish: clearDrag });
   useEffect(() => { clearDrag(); }, [displayMode]);
   useEffect(() => {
     const clear = () => clearDrag();
@@ -66,30 +74,30 @@ export const PlaylistSidebar = memo(function PlaylistSidebar({ playlists, select
   return <section className="playlist-navigation" aria-label="我的歌单">
     <div className="section-heading"><h2>我的歌单</h2><button className="icon-button" title="新建歌单" aria-label="新建歌单" disabled={!ready} onClick={onCreate}><Plus size={16} /></button></div>
     <div ref={orderRoot} className={`playlist-links playlist-links-${displayMode}`}>{[...playlists, { id: TRASH_PLAYLIST_ID, name: '回收站', tracks: [] }].map(playlist =>
-      <button key={playlist.id} data-reorder-key={playlist.id === TRASH_PLAYLIST_ID ? undefined : playlist.id}
-        data-reorder-excluded={playlist.id === TRASH_PLAYLIST_ID ? true : undefined} className={[active && playlist.id === selectedId ? 'selected' : '', dropTarget === playlist.id ? 'playlist-drop-target' : '',
+      <button key={playlist.id} data-reorder-key={canReorder(playlist.id) ? playlist.id : undefined}
+        data-reorder-excluded={!canReorder(playlist.id) || undefined} className={[active && playlist.id === selectedId ? 'selected' : '', dropTarget === playlist.id ? 'playlist-drop-target' : '',
         playlist.id === TRASH_PLAYLIST_ID ? 'playlist-trash-link' : '', dragging === playlist.id ? 'dragging-playlist' : '',
         orderDrop?.id === playlist.id ? orderDrop.after ? 'playlist-drop-after' : 'playlist-drop-before' : ''].filter(Boolean).join(' ')}
         aria-current={active && playlist.id === selectedId ? 'page' : undefined} onClick={() => onSelect(playlist.id)} disabled={!ready || adding} title={playlist.name}
-        draggable={ready && !adding && playlist.id !== TRASH_PLAYLIST_ID}
+        draggable={ready && !adding && canReorder(playlist.id)}
         onDragStart={event => {
-          if (playlist.id === TRASH_PLAYLIST_ID) { event.preventDefault(); return; }
+          if (!canReorder(playlist.id)) { event.preventDefault(); return; }
           orderDrag.current = playlist.id; setDragging(playlist.id);
           event.dataTransfer.effectAllowed = 'move'; event.dataTransfer.setData(playlistOrderType, playlist.id);
           event.dataTransfer.setDragImage(event.currentTarget, 20, 20);
         }} onDragEnd={clearDrag}
         onKeyDown={event => {
           const keys = displayMode === 'tile' ? ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'] : ['ArrowUp', 'ArrowDown'];
-          if (!ready || !event.altKey || playlist.id === TRASH_PLAYLIST_ID || !keys.includes(event.key)) return;
+          if (!ready || !event.altKey || !canReorder(playlist.id) || !keys.includes(event.key)) return;
           event.preventDefault();
           const forward = event.key === 'ArrowDown' || event.key === 'ArrowRight';
           const position = playlists.findIndex(item => item.id === playlist.id);
           const target = playlists[position + (forward ? 1 : -1)];
-          if (target) onReorder(playlist.id, target.id, forward);
+          if (target) reorder(playlist.id, target.id, forward);
         }}
         onDragOver={event => {
           if (ready && !adding && event.dataTransfer.types.includes(playlistOrderType)) {
-            if (!orderDrag.current || playlist.id === TRASH_PLAYLIST_ID || playlist.id === orderDrag.current) { setOrderDrop(null); return; }
+            if (!orderDrag.current || !canReorder(playlist.id) || playlist.id === orderDrag.current) { setOrderDrop(null); return; }
             event.preventDefault(); event.dataTransfer.dropEffect = 'move';
             const rect = event.currentTarget.getBoundingClientRect();
             setOrderDrop({ id: playlist.id, after: displayMode === 'tile'
@@ -105,9 +113,9 @@ export const PlaylistSidebar = memo(function PlaylistSidebar({ playlists, select
         onDrop={event => {
           if (ready && !adding && event.dataTransfer.types.includes(playlistOrderType)) {
             event.preventDefault();
-            if (orderDrag.current && event.dataTransfer.getData(playlistOrderType) === orderDrag.current && playlist.id !== TRASH_PLAYLIST_ID) {
+            if (orderDrag.current && event.dataTransfer.getData(playlistOrderType) === orderDrag.current && canReorder(playlist.id)) {
               const rect = event.currentTarget.getBoundingClientRect();
-              onReorder(orderDrag.current, playlist.id, displayMode === 'tile'
+              reorder(orderDrag.current, playlist.id, displayMode === 'tile'
                 ? event.clientX > rect.left + rect.width / 2 : event.clientY > rect.top + rect.height / 2);
             }
             clearDrag(); return;
@@ -157,7 +165,20 @@ function SidebarPlaylistCover({ playlist }: { playlist: Playlist }) {
 
 export interface TrackReveal { playlistId: string; url: string; select: boolean; }
 
+export const PlaylistIconButtons = createContext(false);
+
+export function PlaylistAction({ label, primary, disabled, onClick, children }: {
+  label: string; primary?: boolean; disabled?: boolean; onClick?(): void; children: ReactNode;
+}) {
+  const iconOnly = useContext(PlaylistIconButtons);
+  return <button type="button" className={iconOnly ? 'icon-button' : primary ? 'command primary' : 'command'}
+    title={label} aria-label={label} disabled={disabled} onClick={onClick}>
+    {children}{!iconOnly && label}
+  </button>;
+}
+
 interface ViewProps {
+  displayTracks?: VideoTrack[];
   playlist: Playlist;
   reorderAnimation: boolean;
   ready: boolean;
@@ -183,7 +204,10 @@ interface ViewProps {
   remote?: {
     resetKey: string;
     rowOffset: number;
+    fullPlaylist: boolean;
     header: ReactNode;
+    commands: ReactNode;
+    pagination: ReactNode;
     footer: ReactNode;
     scrollRef: RefObject<HTMLElement | null>;
     onScroll(event: UIEvent<HTMLElement>): void;
@@ -194,11 +218,13 @@ interface ViewProps {
     total?: number;
   };
 }
-export const PlaylistView = memo(function PlaylistView({ playlist, reorderAnimation, ready, loadError, activeUrl, playing, reveal, onRevealComplete, onPlay, onDialog, onRemove, onMove, onReorder, onPlayNext, onImport, onDownload, onComments, onLyrics, onDownloadMany, downloading, downloadedUrls, indicators, remote }: ViewProps) {
+export const PlaylistView = memo(function PlaylistView({ playlist, displayTracks, reorderAnimation, ready, loadError, activeUrl, playing, reveal, onRevealComplete, onPlay, onDialog, onRemove, onMove, onReorder, onPlayNext, onImport, onDownload, onComments, onLyrics, onDownloadMany, downloading, downloadedUrls, indicators, remote }: ViewProps) {
   const localPageRef = useRef<HTMLElement>(null);
   const pageRef = remote?.scrollRef || localPageRef;
+  const headerRef = useRef<HTMLDivElement>(null);
+  const toolbarRef = useRef<HTMLDivElement>(null);
   const tableRef = useRef<HTMLTableElement>(null);
-  const [listGeometry, setListGeometry] = useState({ top: 0, heading: 48 });
+  const [listGeometry, setListGeometry] = useState({ top: 0, toolbar: 0 });
   const [rowToFocus, setRowToFocus] = useState<{ url: string; center: boolean; reveal?: TrackReveal } | null>(null);
   const [filter, setFilter] = useState('');
   const [selection, setSelection] = useState(new Set<string>());
@@ -207,12 +233,18 @@ export const PlaylistView = memo(function PlaylistView({ playlist, reorderAnimat
   const drag = useRef<{ playlistId: string; url: string } | null>(null);
   const dragBlocked = useRef(false);
   const selectionAnchor = useRef('');
+  const pendingTrackClick = useRef<{ url: string; timer: number; select(): void } | null>(null);
   const [focusedUrl, setFocusedUrl] = useState('');
   const [located, setLocated] = useState<TrackReveal | null>(null);
   const [menu, setMenu] = useState<{ url: string; x: number; y: number } | null>(null);
   const closeMenu = useCallback(() => setMenu(null), []);
   function clearDrag() { drag.current = null; setDragging(''); setDrop(null); remoteTrackDrag.clear(); }
-  function clearSelection() { setSelection(new Set()); selectionAnchor.current = ''; }
+  const cancelTrackClick = useCallback(() => {
+    window.clearTimeout(pendingTrackClick.current?.timer);
+    pendingTrackClick.current = null;
+  }, []);
+  useLayoutEffect(() => cancelTrackClick, [cancelTrackClick, playlist.id, remote?.resetKey, filter, ready]);
+  function clearSelection() { cancelTrackClick(); setSelection(new Set()); selectionAnchor.current = ''; }
   useLayoutEffect(() => { setFilter(''); setSelection(new Set()); selectionAnchor.current = ''; setFocusedUrl(''); setLocated(null); setRowToFocus(null); clearDrag(); setMenu(null); }, [playlist.id, remote?.resetKey]);
   useEffect(() => {
     if (!located) return;
@@ -224,31 +256,40 @@ export const PlaylistView = memo(function PlaylistView({ playlist, reorderAnimat
     if (!ready || !reveal || reveal.playlistId !== playlist.id) return;
     setFilter('');
     if (reveal.select) {
+      cancelTrackClick();
       setSelection(new Set([reveal.url]));
       selectionAnchor.current = reveal.url;
     }
     setFocusedUrl(reveal.url);
     setMenu(null);
     setRowToFocus({ url: reveal.url, center: true, reveal });
-  }, [ready, reveal, playlist.id]);
+  }, [ready, reveal, playlist.id, cancelTrackClick]);
   useEffect(() => {
     const valid = new Set(playlist.tracks.map(track => track.url));
     setSelection(previous => [...previous].every(url => valid.has(url)) ? previous : new Set([...previous].filter(url => valid.has(url))));
   }, [playlist.tracks]);
   const cover = playlist.tracks.find(track => track.cover)?.cover;
-  const tracks = useMemo(() => playlist.tracks.map((track, index) => ({ track, index })).filter(({ track }) =>
-    `${track.title} ${track.artist}`.toLocaleLowerCase().includes(filter.trim().toLocaleLowerCase())), [playlist.tracks, filter]);
+  const ordered = useMemo(() => {
+    if (!displayTracks) return playlist.tracks.map((track, index) => ({ track, index, number: index + 1 }));
+    const indices = new Map(playlist.tracks.map((track, index) => [track.url, index]));
+    return displayTracks.map((track, position) => ({ track, index: indices.get(track.url)!, number: position + 1 }));
+  }, [playlist.tracks, displayTracks]);
+  const tracks = useMemo(() => {
+    const query = filter.trim().toLocaleLowerCase();
+    return ordered.filter(({ track }) => `${track.title} ${track.artist}`.toLocaleLowerCase().includes(query));
+  }, [ordered, filter]);
+  const reorder = displayTracks ? undefined : remote ? remote.onReorder : onReorder;
   const orderRoot = useRef<HTMLTableSectionElement>(null);
   const orderPending = useReorderPreview({ root: orderRoot, ids: tracks.map(item => item.track.url), dragging,
-    enabled: reorderAnimation && Boolean(remote ? remote.onReorder : onReorder),
+    enabled: reorderAnimation && Boolean(reorder),
     context: `${playlist.id}:${remote?.resetKey || ''}:${filter}`, type: 'application/x-kilikili-track',
-    onReorder: (from, target, after) => (remote?.onReorder || onReorder)?.(from, target, after), onFinish: clearDrag });
+    onReorder: (from, target, after) => reorder?.(from, target, after), onFinish: clearDrag });
   const virtualized = tracks.length > 80 && !dragging && !orderPending;
   const virtualizer = useVirtualizer<HTMLElement, HTMLTableRowElement>({
     count: virtualized ? tracks.length : 0, getScrollElement: () => pageRef.current,
     estimateSize: () => 47, overscan: 6, enabled: virtualized,
     getItemKey: useCallback((index: number) => tracks[index].track.url, [tracks]),
-    scrollMargin: listGeometry.top, scrollPaddingStart: listGeometry.heading,
+    scrollMargin: listGeometry.top, scrollPaddingStart: listGeometry.toolbar,
   });
   const virtualRows = virtualizer.getVirtualItems();
   const rows = virtualized ? virtualRows.map(row => ({ ...tracks[row.index], position: row.index })) :
@@ -259,16 +300,12 @@ export const PlaylistView = memo(function PlaylistView({ playlist, reorderAnimat
   useLayoutEffect(() => {
     const page = pageRef.current!, table = tableRef.current!;
     const update = () => {
-      const top = (table.tHead?.getBoundingClientRect().bottom || table.getBoundingClientRect().top)
-        - page.getBoundingClientRect().top + page.scrollTop;
-      const heading = page.querySelector<HTMLElement>('.playlist-list-heading')?.offsetHeight || 0;
-      setListGeometry(previous => Math.abs(previous.top - top) < 0.5 && previous.heading === heading ? previous : { top, heading });
+      const top = table.getBoundingClientRect().top - page.getBoundingClientRect().top + page.scrollTop;
+      const toolbar = toolbarRef.current!.offsetHeight;
+      setListGeometry(previous => Math.abs(previous.top - top) < 0.5 && previous.toolbar === toolbar ? previous : { top, toolbar });
     };
     const observer = new ResizeObserver(update);
-    for (const node of [page, page.querySelector('.playlist-header'), page.querySelector('.playlist-list-heading'),
-      page.querySelector('.netease-heading'), page.querySelector('.netease-results-heading')]) {
-      if (node) observer.observe(node);
-    }
+    for (const node of [page, headerRef.current!, toolbarRef.current!]) observer.observe(node);
     update();
     return () => observer.disconnect();
   }, [playlist.id, remote?.resetKey]);
@@ -284,9 +321,9 @@ export const PlaylistView = memo(function PlaylistView({ playlist, reorderAnimat
         .find(node => node.dataset.trackUrl === rowToFocus.url);
       if (!page || !row) return;
       if (rowToFocus.center) {
-        const bounds = row.getBoundingClientRect(), heading = listGeometry.heading;
-        page.scrollTop += bounds.top - page.getBoundingClientRect().top - heading
-          - (page.clientHeight - heading - bounds.height) / 2;
+        const bounds = row.getBoundingClientRect(), toolbar = listGeometry.toolbar;
+        page.scrollTop += bounds.top - page.getBoundingClientRect().top - toolbar
+          - (page.clientHeight - toolbar - bounds.height) / 2;
       } else if (!virtualized) row.scrollIntoView({ block: 'nearest' });
       // Scrolling may replace virtual rows; focus the settled row, not its old DOM node.
       focusFrame = requestAnimationFrame(() => {
@@ -305,92 +342,121 @@ export const PlaylistView = memo(function PlaylistView({ playlist, reorderAnimat
     return () => { cancelAnimationFrame(frame); cancelAnimationFrame(focusFrame); };
   }, [rowToFocus, tracks, virtualRows, virtualized, virtualizer, listGeometry, onRevealComplete]);
   const total = playlist.tracks.reduce((sum, track) => sum + track.duration, 0);
-  const selected = playlist.tracks.filter(track => selection.has(track.url));
+  const selected = (displayTracks || playlist.tracks).filter(track => selection.has(track.url));
   const tabStop = rows.some(({ track }) => track.url === focusedUrl) ? focusedUrl : rows[0]?.track.url;
-  function selectTrack(url: string, modifiers: { shiftKey?: boolean; ctrlKey?: boolean; metaKey?: boolean } = {}) {
+  const selectTrack = useEventCallback((url: string, modifiers: { shiftKey?: boolean; ctrlKey?: boolean; metaKey?: boolean } = {}, toggleSelected = false) => {
     if (!ready) return;
     const additive = modifiers.ctrlKey || modifiers.metaKey;
     const anchor = tracks.findIndex(({ track }) => track.url === selectionAnchor.current);
     const target = tracks.findIndex(({ track }) => track.url === url);
-    if (modifiers.shiftKey && anchor >= 0 && target >= 0) {
+    if (target < 0) return;
+    if (modifiers.shiftKey && anchor >= 0) {
       const range = tracks.slice(Math.min(anchor, target), Math.max(anchor, target) + 1).map(({ track }) => track.url);
       setSelection(previous => new Set(additive ? [...previous, ...range] : range));
     } else {
       selectionAnchor.current = url;
       setSelection(previous => {
-        if (!additive) return new Set([url]);
+        const deselect = (additive || (toggleSelected && !modifiers.shiftKey)) && previous.has(url);
+        if (!additive && !deselect) return new Set([url]);
         const next = new Set(previous);
-        if (next.has(url)) next.delete(url); else next.add(url);
+        if (deselect) next.delete(url); else next.add(url);
         return next;
       });
     }
+  });
+  function commitTrackClick() {
+    const pending = pendingTrackClick.current;
+    cancelTrackClick();
+    pending?.select();
+  }
+  function clickTrack(event: MouseEvent<HTMLTableRowElement>, url: string) {
+    if (!ready || (event.target as HTMLElement).closest('button, input')) return;
+    event.currentTarget.focus({ preventScroll: true });
+    if (event.detail > 1) return;
+    commitTrackClick();
+    const { shiftKey, ctrlKey, metaKey } = event;
+    const select = () => selectTrack(url, { shiftKey, ctrlKey, metaKey }, true);
+    if (event.detail === 0) { select(); return; }
+    // A double-click emits an ordinary click before the browser knows it is a pair.
+    const timer = window.setTimeout(commitTrackClick, (window.shengban?.doubleClickTime ?? 500) + 30);
+    pendingTrackClick.current = { url, timer, select };
   }
   function selectVisible() {
+    cancelTrackClick();
     if (ready) setSelection(previous => new Set([...previous, ...tracks.map(({ track }) => track.url)]));
   }
   const menuIndex = playlist.tracks.findIndex(track => track.url === menu?.url);
   const menuTrack = playlist.tracks[menuIndex];
   const menuHasSelection = selected.length > 1 && selection.has(menuTrack?.url);
-  return <section className={`playlist-page ${remote ? 'netease-page' : ''}`} ref={pageRef} style={{ scrollPaddingTop: listGeometry.heading }}
+  return <section className={`playlist-page ${remote ? 'netease-page' : ''}`} ref={pageRef} style={{ scrollPaddingTop: listGeometry.toolbar }}
     aria-label={remote ? '网易云音乐' : '歌单内容'} onScroll={remote?.onScroll} onClick={event => {
     if (event.target === event.currentTarget) clearSelection();
   }}>
-    {remote ? remote.header : <header className="playlist-header">
+    <div ref={headerRef}>{remote ? remote.header : <header className="playlist-header playlist-summary">
       <div className={`playlist-cover ${playlist.id === 'favorites' ? 'favorites-cover' : ''}`}>
         {cover ? <img src={cover} alt="" referrerPolicy="no-referrer" /> : playlist.id === 'favorites' ? <Heart size={44} strokeWidth={1.3} /> : <ListMusic size={44} strokeWidth={1.3} />}
       </div>
       <div className="playlist-heading">
         <h1 title={playlist.name}>{playlist.name}</h1>
         <p>{playlist.tracks.length} 首歌曲{total > 0 ? ` · ${formatTime(total)}` : ''}</p>
-        <div className="playlist-commands">
-          <button className="command primary" disabled={!ready || !playlist.tracks.length} onClick={() => onPlay(0)}><Play size={15} fill="currentColor" />播放全部</button>
-          <button className="command" disabled={!ready} onClick={() => onDialog({ type: 'link', playlist })}><Plus size={16} />添加视频</button>
-          <button className="command" disabled={!ready} onClick={onImport}><Music2 size={16} />导入本地歌曲</button>
-          <button className="command" disabled={!ready || !window.shengban} onClick={() => onDialog({ type: 'bindings', playlist })}><Link2 size={16} />绑定歌单</button>
-          <button className="command" title="清除失效视频歌曲" aria-label="清除失效视频歌曲"
-            disabled={!ready || !playlist.tracks.some(isBilibiliTrack)} onClick={() => onDialog({ type: 'cleanup', playlist })}><ListX size={16} />清除失效歌曲</button>
-          {playlist.id !== 'favorites' && <>
-            <button className="command" title="重命名歌单" aria-label="重命名歌单" onClick={() => onDialog({ type: 'rename', playlist })}><Pencil size={16} />重命名歌单</button>
-            <button className="command" title="删除歌单" aria-label="删除歌单" onClick={() => onDialog({ type: 'delete', playlist })}><Trash2 size={16} />删除歌单</button>
+      </div>
+    </header>}</div>
+    <div className="playlist-toolbar" ref={toolbarRef}>
+      <div className="playlist-toolbar-actions">
+        <div className="playlist-commands" hidden={selected.length > 0}>
+          {remote ? remote.commands : <>
+            <PlaylistAction label="播放全部" primary disabled={!ready || !playlist.tracks.length} onClick={() => onPlay()}><Play size={15} fill="currentColor" /></PlaylistAction>
+            <PlaylistAction label="添加视频" disabled={!ready} onClick={() => onDialog({ type: 'link', playlist })}><Plus size={16} /></PlaylistAction>
+            <PlaylistAction label="导入本地歌曲" disabled={!ready} onClick={onImport}><Music2 size={16} /></PlaylistAction>
+            <PlaylistAction label="绑定歌单" disabled={!ready || !window.shengban} onClick={() => onDialog({ type: 'bindings', playlist })}><Link2 size={16} /></PlaylistAction>
+            <PlaylistAction label="清除失效歌曲" disabled={!ready || !window.shengban || !playlist.tracks.some(track => isBilibiliTrack(track) || track.kind === 'netease')}
+              onClick={() => onDialog({ type: 'cleanup', playlist })}><ListX size={16} /></PlaylistAction>
+            {playlist.id !== 'favorites' && <>
+              <PlaylistAction label="重命名歌单" onClick={() => onDialog({ type: 'rename', playlist })}><Pencil size={16} /></PlaylistAction>
+              <PlaylistAction label="删除歌单" onClick={() => onDialog({ type: 'delete', playlist })}><Trash2 size={16} /></PlaylistAction>
+            </>}
           </>}
         </div>
+        {selected.length > 0 && <div className="track-selection-bar" role="region" aria-label="批量操作">
+          <span>已选 {selected.length} 首</span>
+          <button className="icon-button" disabled={!ready || selected.length === playlist.tracks.length}
+            aria-label={remote && !remote.fullPlaylist ? '全选当前页歌曲' : '全选所有歌曲'} title={remote && !remote.fullPlaylist ? '全选当前页歌曲' : '全选所有歌曲'}
+            onClick={() => { cancelTrackClick(); setSelection(new Set(playlist.tracks.map(track => track.url))); }}><CheckCheck size={16} /></button>
+          {!remote && <button className="icon-button" disabled={!ready || downloading || !selected.some(track => isBilibiliTrack(track) && !downloadedUrls.has(track.url))}
+            aria-label="下载所选歌曲" title="下载所选歌曲" onClick={() => onDownloadMany?.(selected)}><Download size={16} /></button>}
+          <button className="icon-button" disabled={!ready} aria-label="将所选歌曲加入歌单" title="加入歌单" onClick={() => onDialog({ type: 'collect-many', tracks: selected, selectedId: playlist.id })}><ListPlus size={16} /></button>
+          {!remote && <button className="icon-button" disabled={!ready} aria-label="将所选歌曲移入回收站" title="移入回收站" onClick={() => onRemove?.(selected.map(track => track.url))}><Trash2 size={16} /></button>}
+          {remote?.onRemove && <button className="icon-button" disabled={!ready} aria-label="从网易云歌单移除所选歌曲" title="从网易云歌单移除" onClick={() => remote.onRemove?.(selected)}><Trash2 size={16} /></button>}
+          {remote?.onMoveTracks && <button className="icon-button" disabled={!ready} aria-label="将所选歌曲移动到网易云歌单" title="移动到其他歌单" onClick={() => remote.onMoveTracks?.(selected)}><MoveRight size={16} /></button>}
+          <button className="icon-button" aria-label="取消选择" title="取消选择" onClick={clearSelection}><X size={16} /></button>
+        </div>}
       </div>
-    </header>}
-    <div className="playlist-list-heading">
-      {selected.length > 0 ? <div className="track-selection-bar" role="region" aria-label="批量操作">
-        <span>已选 {selected.length} 首</span>
-        <button className="icon-button" disabled={!ready || selected.length === playlist.tracks.length}
-          aria-label={remote ? '全选当前页歌曲' : '全选所有歌曲'} title={remote ? '全选当前页歌曲' : '全选所有歌曲'}
-          onClick={() => setSelection(new Set(playlist.tracks.map(track => track.url)))}><CheckCheck size={16} /></button>
-        {!remote && <button className="icon-button" disabled={!ready || downloading || !selected.some(track => isBilibiliTrack(track) && !downloadedUrls.has(track.url))}
-          aria-label="下载所选歌曲" title="下载所选歌曲" onClick={() => onDownloadMany?.(selected)}><Download size={16} /></button>}
-        <button className="icon-button" disabled={!ready} aria-label="将所选歌曲加入歌单" title="加入歌单" onClick={() => onDialog({ type: 'collect-many', tracks: selected, selectedId: playlist.id })}><ListPlus size={16} /></button>
-        {!remote && <button className="icon-button" disabled={!ready} aria-label="将所选歌曲移入回收站" title="移入回收站" onClick={() => onRemove?.(selected.map(track => track.url))}><Trash2 size={16} /></button>}
-        {remote?.onRemove && <button className="icon-button" disabled={!ready} aria-label="从网易云歌单移除所选歌曲" title="从网易云歌单移除" onClick={() => remote.onRemove?.(selected)}><Trash2 size={16} /></button>}
-        {remote?.onMoveTracks && <button className="icon-button" disabled={!ready} aria-label="将所选歌曲移动到网易云歌单" title="移动到其他歌单" onClick={() => remote.onMoveTracks?.(selected)}><MoveRight size={16} /></button>}
-        <button className="icon-button" aria-label="取消选择" title="取消选择" onClick={clearSelection}><X size={16} /></button>
-      </div> : <h2>歌曲列表 <span>{playlist.tracks.length}</span></h2>}
-      <label className="playlist-filter"><Search size={14} /><input aria-label={remote ? '筛选当前页歌曲' : '搜索歌单'} value={filter} onChange={event => setFilter(event.target.value)} placeholder={remote ? '筛选当前页' : '搜索歌单'} maxLength={200} /></label>
+      <div className="playlist-toolbar-controls">
+        <label className="playlist-filter"><Search size={14} /><input aria-label={remote && !remote.fullPlaylist ? '筛选当前页歌曲' : '搜索歌单'} value={filter} onChange={event => setFilter(event.target.value)} placeholder={remote && !remote.fullPlaylist ? '筛选当前页' : '搜索歌单'} maxLength={200} /></label>
+        {remote?.pagination}
+      </div>
     </div>
     <table ref={tableRef} className={`track-table ${remote ? 'netease-tracks' : ''}`} role="grid" aria-label={remote ? '网易云歌曲列表' : '歌曲列表'} aria-multiselectable="true" aria-rowcount={tracks.length + 1} onKeyDown={event => {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'a') { event.preventDefault(); selectVisible(); }
       if (event.key === 'Escape' && !event.defaultPrevented) { event.preventDefault(); clearSelection(); }
-    }}><thead><tr>
-      <th className="track-number">#</th><th>标题</th><th className="track-artist">{remote ? '歌手' : 'UP主 / 歌手'}</th><th className="track-duration">时长</th><th className="track-menu-cell"><span className="visually-hidden">操作</span></th></tr></thead>
+    }}><thead className="playlist-column-headings"><tr>
+      <th className="track-number" scope="col"><span className="visually-hidden">序号</span></th>
+      <th scope="col"><span className="visually-hidden">标题</span></th>
+      <th className="track-artist" scope="col"><span className="visually-hidden">{remote ? '歌手' : 'UP主 / 歌手'}</span></th>
+      <th className="track-duration" scope="col"><span className="visually-hidden">时长</span></th>
+      <th className="track-menu-cell" scope="col"><span className="visually-hidden">操作</span></th>
+    </tr></thead>
       <tbody ref={orderRoot}>
       {paddingTop > 0 && <tr className="virtual-spacer" aria-hidden="true" style={{ height: paddingTop }}><td colSpan={5} /></tr>}
-      {rows.map(({ track, index, position }) => <tr key={track.url} data-track-url={track.url} data-reorder-key={track.url}
+      {rows.map(({ track, index, number, position }) => <tr key={track.url} data-track-url={track.url} data-reorder-key={track.url}
         ref={virtualized ? virtualizer.measureElement : undefined} data-index={position} aria-rowindex={position + 2}
         tabIndex={track.url === tabStop ? 0 : -1} aria-selected={selection.has(track.url)} aria-label={track.title} draggable={ready}
         className={[track.url === activeUrl ? 'current' : '', selection.has(track.url) ? 'selected-track' : '', located?.url === track.url ? 'located-track' : '', dragging === track.url ? 'dragging-track' : '', drop?.url === track.url ? (drop.after ? 'drop-after' : 'drop-before') : ''].filter(Boolean).join(' ')}
         onFocus={() => setFocusedUrl(track.url)}
         onPointerDown={event => { dragBlocked.current = Boolean((event.target as HTMLElement).closest('button, input')); }}
-        onClick={event => {
-          if ((event.target as HTMLElement).closest('button, input')) return;
-          event.currentTarget.focus({ preventScroll: true });
-          if (event.detail < 2) selectTrack(track.url, event);
-        }} onDragStart={event => {
+        onClick={event => clickTrack(event, track.url)} onDragStart={event => {
           if (dragBlocked.current) { event.preventDefault(); return; }
+          cancelTrackClick();
           drag.current = { playlistId: playlist.id, url: track.url }; setDragging(track.url);
           const urls = selection.has(track.url) ? selected.map(item => item.url) : [track.url];
           const payload = remote ? remoteTrackDrag.start(playlist, urls) : { playlistId: playlist.id, urls };
@@ -402,19 +468,20 @@ export const PlaylistView = memo(function PlaylistView({ playlist, reorderAnimat
           event.dataTransfer.setDragImage(event.currentTarget, 20, 20);
         }} onDragEnd={clearDrag}
         onDragOver={event => {
-          if (remote && !remote.onReorder || !ready || !drag.current || drag.current.playlistId !== playlist.id || drag.current.url === track.url) return;
+          if (!reorder || !ready || !drag.current || drag.current.playlistId !== playlist.id || drag.current.url === track.url) return;
           event.preventDefault(); event.dataTransfer.dropEffect = 'move';
           const rect = event.currentTarget.getBoundingClientRect();
           setDrop({ url: track.url, after: event.clientY > rect.top + rect.height / 2 });
         }} onDragLeave={event => {
           if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDrop(null);
         }} onDrop={event => {
-          if (remote && !remote.onReorder || !ready || !drag.current || drag.current.playlistId !== playlist.id) return;
+          if (!reorder || !ready || !drag.current || drag.current.playlistId !== playlist.id) return;
           event.preventDefault();
           const rect = event.currentTarget.getBoundingClientRect();
-          (remote?.onReorder || onReorder)?.(drag.current.url, track.url, event.clientY > rect.top + rect.height / 2); clearDrag();
+          reorder(drag.current.url, track.url, event.clientY > rect.top + rect.height / 2); clearDrag();
         }} onContextMenu={event => {
           if (!ready) return;
+          cancelTrackClick();
           if (!selection.has(track.url)) selectTrack(track.url);
           event.currentTarget.focus({ preventScroll: true });
           event.preventDefault(); setMenu({ url: track.url, x: event.clientX, y: event.clientY });
@@ -424,10 +491,11 @@ export const PlaylistView = memo(function PlaylistView({ playlist, reorderAnimat
             setMenu({ url: track.url, x: rect.right - 190, y: rect.top });
           }
           if (event.target !== event.currentTarget) return;
-          if (event.key === 'Enter') { event.preventDefault(); if (ready) onPlay(index); }
-          if (event.key === ' ') { event.preventDefault(); selectTrack(track.url, event); }
+          if (event.key === 'Enter') { event.preventDefault(); cancelTrackClick(); if (ready) onPlay(index); }
+          if (event.key === ' ') { event.preventDefault(); commitTrackClick(); selectTrack(track.url, event, true); }
           if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
             event.preventDefault();
+            commitTrackClick();
             const position = tracks.findIndex(item => item.track.url === track.url);
             const next = event.key === 'Home' ? 0 : event.key === 'End' ? tracks.length - 1
               : Math.max(0, Math.min(tracks.length - 1, position + (event.key === 'ArrowDown' ? 1 : -1)));
@@ -436,9 +504,11 @@ export const PlaylistView = memo(function PlaylistView({ playlist, reorderAnimat
             if ((!event.ctrlKey && !event.metaKey) || event.shiftKey) selectTrack(tracks[next].track.url, event);
           }
         }} onDoubleClick={event => {
-          if (ready && !(event.target as HTMLElement).closest('button, input')) onPlay(index);
+          if (!ready || (event.target as HTMLElement).closest('button, input')) return;
+          if (pendingTrackClick.current?.url === track.url) cancelTrackClick();
+          onPlay(index);
         }}>
-        <td className="track-number"><button aria-label={`播放第 ${(remote?.rowOffset || 0) + index + 1} 首歌曲`} title="播放" disabled={!ready} onClick={event => { if (event.detail < 2) onPlay(index); }}><span>{track.url === activeUrl && playing ? <span className="playing-bars"><i /><i /><i /></span> : String((remote?.rowOffset || 0) + index + 1).padStart(2, '0')}</span><Play size={13} /></button></td>
+        <td className="track-number"><button aria-label={`播放第 ${(remote?.rowOffset || 0) + number} 首歌曲`} title="播放" disabled={!ready} onClick={event => { if (event.detail < 2) onPlay(index); }}><span>{track.url === activeUrl && playing ? <span className="playing-bars"><i /><i /><i /></span> : String((remote?.rowOffset || 0) + number).padStart(2, '0')}</span><Play size={13} /></button></td>
         <td><div className="track-title" title={track.title}>
           {track.kind === 'netease' && onLyrics ? <button className="track-cover" title="查看歌词" aria-label={`查看歌词：${track.title}`}
             onClick={() => onLyrics(track)}>
@@ -479,7 +549,8 @@ export const PlaylistView = memo(function PlaylistView({ playlist, reorderAnimat
         run: () => onDialog(menuHasSelection ? { type: 'collect-many', tracks: selected, selectedId: playlist.id }
           : { type: 'collect', track: menuTrack, selectedId: playlist.id }) },
       ...(!remote ? [{ label: '重命名歌曲', icon: Pencil, run: () => onDialog({ type: 'rename-track', playlist, track: menuTrack }) },
-      { label: '编辑 UP主 / 歌手', icon: Pencil, run: () => onDialog({ type: 'rename-artist', playlist, track: menuTrack }) },
+      { label: '编辑 UP主 / 歌手', icon: Pencil, run: () => onDialog({ type: 'rename-artist', playlist, track: menuTrack }) }] : []),
+      ...(!remote && !displayTracks ? [
       { label: '上移', icon: ArrowUp, disabled: menuIndex === 0, run: () => onMove?.(menuIndex, -1) },
       { label: '下移', icon: ArrowDown, disabled: menuIndex === playlist.tracks.length - 1, run: () => onMove?.(menuIndex, 1) }] : []),
       { label: remote ? '全选当前页歌曲' : '全选当前列表', icon: CheckCheck, run: selectVisible },
@@ -490,7 +561,7 @@ export const PlaylistView = memo(function PlaylistView({ playlist, reorderAnimat
         run: () => remote.onRemove?.(menuHasSelection ? selected : [menuTrack]) }] : []),
       ...(remote?.onMoveTracks ? [{ label: menuHasSelection ? '将所选歌曲移动到网易云歌单' : '移动到网易云歌单', icon: MoveRight,
         run: () => remote.onMoveTracks?.(menuHasSelection ? selected : [menuTrack]) }] : []),
-      ...(remote?.onMove ? [
+      ...(remote?.onMove && !displayTracks ? [
         { label: '上移', icon: ArrowUp, disabled: !ready || (remote.rowOffset + menuIndex === 0), run: () => remote.onMove?.(menuIndex, -1) },
         { label: '下移', icon: ArrowDown, disabled: !ready || (remote.rowOffset + menuIndex >= (remote.total || 0) - 1), run: () => remote.onMove?.(menuIndex, 1) },
       ] : []),
@@ -516,7 +587,7 @@ export const TrashView = memo(function TrashView({ entries, playlists, ready, lo
   const originName = (entry: TrashEntry) => playlists.find(item => item.id === entry.playlistId)?.name || entry.playlistName;
   const visible = [...entries].reverse().filter(entry =>
     `${entry.track.title} ${entry.track.artist} ${originName(entry)}`.toLocaleLowerCase().includes(filter.trim().toLocaleLowerCase()));
-  function select(id: string, modifiers: { shiftKey?: boolean; ctrlKey?: boolean; metaKey?: boolean }) {
+  function select(id: string, modifiers: { shiftKey?: boolean; ctrlKey?: boolean; metaKey?: boolean }, toggleSelected = false) {
     if (!ready) return;
     const additive = modifiers.ctrlKey || modifiers.metaKey;
     const start = visible.findIndex(entry => entry.id === anchor.current), end = visible.findIndex(entry => entry.id === id);
@@ -526,8 +597,10 @@ export const TrashView = memo(function TrashView({ entries, playlists, ready, lo
     } else {
       anchor.current = id;
       setSelection(previous => {
-        const next = new Set(additive ? previous : []);
-        if (additive && next.has(id)) next.delete(id); else next.add(id);
+        const deselect = (additive || (toggleSelected && !modifiers.shiftKey)) && previous.has(id);
+        if (!additive && !deselect) return new Set([id]);
+        const next = new Set(previous);
+        if (deselect) next.delete(id); else next.add(id);
         return next;
       });
     }
@@ -559,8 +632,8 @@ export const TrashView = memo(function TrashView({ entries, playlists, ready, lo
       <tbody>{visible.map((entry, index) => <tr key={entry.id} data-trash-id={entry.id} tabIndex={0}
         aria-label={`${entry.track.title}，原歌单：${originName(entry)}`} aria-selected={selection.has(entry.id)}
         className={selection.has(entry.id) ? 'selected-track' : ''}
-        onClick={event => { if (!(event.target as HTMLElement).closest('button')) select(entry.id, event); }}
-        onKeyDown={event => { if (event.target === event.currentTarget && event.key === ' ') { event.preventDefault(); select(entry.id, event); } }}
+        onClick={event => { if (!(event.target as HTMLElement).closest('button')) select(entry.id, event, true); }}
+        onKeyDown={event => { if (event.target === event.currentTarget && event.key === ' ') { event.preventDefault(); select(entry.id, event, true); } }}
         onContextMenu={event => {
           if (!ready) return;
           event.preventDefault();
@@ -587,7 +660,7 @@ export const TrashView = memo(function TrashView({ entries, playlists, ready, lo
 });
 
 interface DialogProps {
-  dialog: Exclude<LibraryDialog, { type: 'cleanup' | 'bindings' }>;
+  dialog: Exclude<LibraryDialog, { type: 'cleanup' | 'cloud-cleanup' | 'bindings' }>;
   playlists: Playlist[];
   onClose(): void;
   onCreate(name: string): void;

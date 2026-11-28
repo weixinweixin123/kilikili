@@ -129,6 +129,11 @@ test('authorization stays in an isolated sandboxed window; token callback is int
     `http://openapi.baidu.com/oauth/2.0/login_success#access_token=${accountToken(1)}&expires_in=3600&scope=netdisk&state=${request.searchParams.get('state')}`);
   assert.equal((await pending).token, accountToken(1)); assert.ok(blocked && win.destroyed);
   const canceled = authorizeBaidu({ BrowserWindow: Window, session, clientId: config.clientId });
+  const callback = `https://openapi.baidu.com/oauth/2.0/login_success#access_token=${accountToken(1)}&expires_in=3600&scope=netdisk&state=${request.searchParams.get('state')}`;
+  let childBlocked = false;
+  win.webContents.emit('will-redirect', { url: callback, isMainFrame: false, preventDefault: () => { childBlocked = true; } });
+  assert.equal(childBlocked, true);
+  assert.equal(win.isDestroyed(), false);
   win.destroy(); await assert.rejects(canceled, /取消/);
 });
 
@@ -286,4 +291,24 @@ test('a peer outside the app directory or excessive device files cannot cause li
   remote.fail(() => json({ errno: 0, list: Array.from({ length: 33 }, () => makeEntry('invalid')) }));
   await assert.rejects(a.sync.sync());
   assert.equal(remote.uploads.size, 0); assert.equal((await a.store.load()).playlists[0].tracks.length, 1);
+});
+
+test('a peer download is bounded by its listed size even without a Content-Length header', async t => {
+  const { remote, device } = await fixture(t), a = await device('a');
+  await a.sync.saveLibrary(library(1)); await a.sync.configureCloud(); await a.sync.sync();
+  const [peer, file] = remote.files.entries().next().value;
+  const uploadCount = remote.uploads.size;
+  remote.fail(url => {
+    if (url.searchParams.get('method') === 'list') return json({ errno: 0, list: [
+      { path: peer, isdir: 0, fs_id: file.id, size: Buffer.byteLength(file.content) - 1 },
+    ] });
+    if (url.searchParams.get('method') === 'filemetas') return json({ errno: 0, list: [
+      { path: peer, dlink: 'https://download.baidupcs.com/fixture' },
+    ] });
+    if (url.hostname === 'download.baidupcs.com') return new Response(file.content);
+    assert.fail('A failed download must not start an upload');
+  });
+  await assert.rejects(a.sync.sync(), /不完整/);
+  assert.equal(remote.uploads.size, uploadCount);
+  assert.equal((await a.store.load()).playlists[0].tracks.length, 1);
 });

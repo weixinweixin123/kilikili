@@ -1,11 +1,16 @@
 const fs = require('node:fs/promises');
-const { writeJson } = require('./library-sync.cjs');
+const { readJson, writeJson } = require('./library-sync.cjs');
 
 // An explicit token selects the private provider without reading credentials from process.env.
 const feed = { provider: 'github', owner: 'weixinweixin123', repo: 'kilikili' };
 const validToken = value => typeof value === 'string' && /^github_pat_[A-Za-z0-9_]{20,255}$/.test(value);
-const hasInstallerChecksum = info => Array.isArray(info?.files) && info.files.some(file =>
-  file && typeof file.url === 'string' && file.url.endsWith('.exe') && /^[A-Za-z0-9+/]{86}==$/.test(file.sha512));
+function hasInstallerChecksum(info) {
+  // Private GitHub assets resolve to numeric API paths, so the updater can fall back to the first file.
+  if (!Array.isArray(info?.files) || info.files.length !== 1) return false;
+  const installer = info.files[0];
+  return typeof installer?.url === 'string' && /^[^/\\]+\.exe$/i.test(installer.url) &&
+    typeof installer.sha512 === 'string' && /^[A-Za-z0-9+/]{86}==$/.test(installer.sha512);
+}
 
 function createAppUpdates({ filePath, encryption, supported, version, createUpdater, onStatus = () => {} }) {
   let state = { version, phase: supported ? 'unconfigured' : 'unsupported', configured: false,
@@ -25,6 +30,7 @@ function createAppUpdates({ filePath, encryption, supported, version, createUpda
     updater.allowPrerelease = false;
     updater.allowDowngrade = false;
     updater.disableDifferentialDownload = true;
+    updater.disableWebInstaller = true;
     updater.logger = null;
     updater.on('error', () => {});
     updater.on('download-progress', ({ percent }) => {
@@ -39,8 +45,7 @@ function createAppUpdates({ filePath, encryption, supported, version, createUpda
     return loading ||= (async () => {
       if (!supported) return;
       try {
-        const raw = await fs.readFile(filePath, 'utf8');
-        const saved = JSON.parse(raw);
+        const saved = await readJson(filePath, 64 * 1024);
         if (saved?.version !== 1 || typeof saved.token !== 'string' || !encryption.isEncryptionAvailable()) throw new Error();
         const token = encryption.decryptString(Buffer.from(saved.token, 'base64'));
         if (!validToken(token)) throw new Error();
@@ -68,7 +73,7 @@ function createAppUpdates({ filePath, encryption, supported, version, createUpda
         const result = await updater.checkForUpdates();
         if (!result?.isUpdateAvailable) return publish({ phase: 'current' });
         if (!hasInstallerChecksum(result.updateInfo)) {
-          return publish({ phase: 'idle', error: '云端版本缺少安装包校验信息，请等待重新发布。' });
+          return publish({ phase: 'idle', error: '云端安装包或校验信息无效，请等待重新发布。' });
         }
         return publish({ phase: 'available', latestVersion: result.updateInfo.version });
       } catch (error) {

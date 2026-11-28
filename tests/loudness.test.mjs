@@ -23,11 +23,13 @@ function render(amplitude, { rate = 48000, seconds = 10, leveler = new LoudnessL
   return { rms: Math.sqrt(sum / count), peak, leveler };
 }
 
-test('leveling reduces a 20dB song difference to under 1dB at both sample rates', () => {
+test('leveling raises quiet songs, preserves normal levels and narrows a 20 dB gap to under 2 dB', () => {
   for (const rate of [44100, 48000]) {
-    const quiet = render(0.05, { rate }), loud = render(0.5, { rate });
-    assert.ok(Math.abs(20 * Math.log10(loud.rms / quiet.rms)) < 1);
-    assert.ok(Math.abs(quiet.rms - 0.1) < 0.005);
+    const quiet = render(0.05, { rate }), typical = render(0.347, { rate }), loud = render(0.5, { rate });
+    assert.ok(Math.abs(20 * Math.log10(loud.rms / quiet.rms)) < 2);
+    assert.ok(quiet.rms > 0.2);
+    assert.ok(Math.abs(typical.rms - 0.347 / Math.sqrt(2)) < 0.001);
+    assert.ok(loud.rms >= 0.71 * 0.5 / Math.sqrt(2) - 0.001);
     assert.ok(loud.peak <= 0.981);
   }
 });
@@ -50,7 +52,7 @@ test('unexpected loud peaks are limited immediately with stereo balance intact',
   render(0.04, { seconds: 8, leveler });
   const burst = render(0.99, { seconds: 0.2, leveler });
   assert.ok(burst.peak <= 0.981);
-  assert.ok(leveler.gain >= 0.2 && leveler.gain <= 4);
+  assert.ok(leveler.gain >= 0.71 && leveler.gain <= 6);
   const outputs = [new Float32Array(128), new Float32Array(128)];
   leveler.process([], outputs, true);
   assert.ok(outputs.every(channel => channel.every(sample => sample === 0)));
@@ -68,7 +70,7 @@ test('settled bypass copies stereo and mono exactly, handles silence, and can re
   leveler.process([], output, false);
   assert.ok(output.every(channel => channel.every(sample => sample === 0)));
   const enabled = render(0.05, { seconds: 8, leveler });
-  assert.ok(Math.abs(enabled.rms - 0.1) < 0.005);
+  assert.ok(enabled.rms > 0.2);
   render(0.2, { seconds: 3, leveler, enabled: false });
   leveler.process([left, right], output, false);
   assert.deepEqual(output, [left, right]);

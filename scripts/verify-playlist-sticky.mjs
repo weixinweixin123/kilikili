@@ -57,7 +57,7 @@ try {
   };
   const checkPinned = async () => {
     const layout = await list.evaluate(node => {
-      const heading = node.querySelector('.playlist-list-heading'), bounds = heading.getBoundingClientRect();
+      const heading = node.querySelector('.playlist-toolbar'), bounds = heading.getBoundingClientRect();
       const viewport = node.getBoundingClientRect(), filter = heading.querySelector('.playlist-filter').getBoundingClientRect();
       const actions = [...heading.querySelectorAll('.track-selection-bar button')].map(button => {
         const rect = button.getBoundingClientRect();

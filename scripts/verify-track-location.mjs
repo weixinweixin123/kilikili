@@ -113,7 +113,7 @@ try {
       const row = rows.find(row => row.dataset.trackUrl === url);
       const page = row.closest('.playlist-page');
       const rect = row.getBoundingClientRect(), viewport = page.getBoundingClientRect();
-      const sticky = page.querySelector('.playlist-list-heading').getBoundingClientRect();
+      const sticky = page.querySelector('.playlist-toolbar').getBoundingClientRect();
       return { visible: rect.top >= Math.max(viewport.top, sticky.bottom) - 1 && rect.bottom <= viewport.bottom + 1,
         rowTop: rect.top, rowBottom: rect.bottom, viewportTop: viewport.top, viewportBottom: viewport.bottom, stickyBottom: sticky.bottom,
         selected: page.querySelectorAll('tr[aria-selected="true"]').length, shellScroll: document.documentElement.scrollTop,
@@ -276,7 +276,7 @@ try {
     size: [innerWidth, innerHeight], scale: getComputedStyle(document.documentElement).getPropertyValue('--page-scale'),
     font: getComputedStyle(document.documentElement).getPropertyValue('--font-scale'),
     app: document.querySelector('.app')?.getBoundingClientRect().toJSON(),
-    heading: document.querySelector('.playlist-list-heading')?.getBoundingClientRect().toJSON(),
+    heading: document.querySelector('.playlist-toolbar')?.getBoundingClientRect().toJSON(),
     filter: document.querySelector('.playlist-filter')?.getBoundingClientRect().toJSON(),
   })).catch(() => null));
   if (app) console.error('Native diagnostics:', await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()

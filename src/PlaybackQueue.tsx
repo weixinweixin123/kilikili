@@ -1,6 +1,6 @@
 import { memo, useEffect, useRef, useState } from 'react';
 import { ListMusic, Play, SkipForward, X } from 'lucide-react';
-import type { ListeningQueue } from '../shared/listening.mjs';
+import { MULTI_PLAYLIST_QUEUE_ID, type ListeningQueue } from '../shared/listening.mjs';
 import { formatTime } from '../shared/bilibili.mjs';
 import { TrackBadges } from './TrackBadges';
 import type { TrackIndicators } from './types';
@@ -30,7 +30,7 @@ export const PlaybackQueue = memo(function PlaybackQueue({ queue, playing, onPla
     return () => { window.removeEventListener('keydown', escape); if (previous?.isConnected) previous.focus(); };
   }, [onClose]);
   return <aside className="queue-panel" aria-label="当前播放队列" ref={panel}>
-    <header className="queue-heading"><div><h2>播放队列 <span>{queue?.tracks.length || 0}</span></h2></div>
+    <header className="queue-heading"><div><h2>{queue?.playlistId === MULTI_PLAYLIST_QUEUE_ID ? '多歌单播放' : '播放队列'} <span>{queue?.tracks.length || 0}</span></h2></div>
       <button className="icon-button" title="关闭播放队列" aria-label="关闭播放队列" onClick={onClose}><X size={18} /></button></header>
     <div ref={orderRoot} className="queue-list" inert={disabled ? true : undefined}>{queue?.tracks.map((track, index) => <div key={track.url} data-queue-url={track.url} data-reorder-key={track.url} draggable
       className={['queue-track', queue.index === index ? 'current' : '', dragging === track.url ? 'dragging-track' : '',

@@ -5,6 +5,14 @@ import { readFileSync } from 'node:fs';
 export default defineConfig({
   base: './',
   plugins: [react(), {
+    name: 'development-csp',
+    apply: 'serve',
+    transformIndexHtml(html) {
+      // Vite injects an inline React Refresh bootstrap and uses a local websocket.
+      return html.replace(/script-src 'self' 'sha256-[^']+'/, "script-src 'self' 'unsafe-inline'")
+        .replace("connect-src 'self';", "connect-src 'self' ws://127.0.0.1:*;");
+    },
+  }, {
     name: 'local-audio-test-fixture',
     apply: 'serve',
     configureServer(server) {

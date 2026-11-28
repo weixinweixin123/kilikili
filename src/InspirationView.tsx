@@ -5,6 +5,14 @@ import { createInspirationDeck, inspirationGeometry, inspirationOrbits, normaliz
 import type { VideoTrack } from '../shared/library.mjs';
 import { InspirationGlow, InspirationGlowCache } from './InspirationGlow';
 import { useInspirationMotion } from './inspirationMotion';
+import { OptionSelect } from './OptionSelect';
+
+const styles = [
+  { value: 'horizontal', label: '横向流动', icon: MoveHorizontal },
+  { value: 'vertical', label: '竖向流动', icon: MoveVertical },
+  { value: 'diagonal', label: '斜向流动', icon: MoveUpRight },
+  { value: 'vortex', label: '漩涡旋转', icon: Orbit },
+] as const;
 
 interface Entry { track: VideoTrack; index: number }
 interface Props {
@@ -27,8 +35,9 @@ const TileCover = memo(function TileCover({ track }: { track: VideoTrack }) {
   </>;
 });
 
-const ConveyorLane = memo(function ConveyorLane({ tracks, activeUrl, playing, disabled, onPlay, row, coverSize, width, stopped, glowTarget, vertical, keyboard }: Omit<Props, 'onExit'> & {
-  row: number; coverSize: number; width: number; stopped: boolean; glowTarget: HTMLElement | null; vertical: boolean; keyboard: boolean;
+const ConveyorLane = memo(function ConveyorLane({ tracks, activeUrl, playing, disabled, onPlay, row, coverSize, offset, speed, width, stopped, glowTarget, vertical, keyboard }: Omit<Props, 'onExit'> & {
+  row: number; coverSize: number; offset: number; speed: number;
+  width: number; stopped: boolean; glowTarget: HTMLElement | null; vertical: boolean; keyboard: boolean;
 }) {
   const belt = useRef<HTMLDivElement>(null);
   const glow = useRef<HTMLDivElement>(null);
@@ -54,7 +63,7 @@ const ConveyorLane = memo(function ConveyorLane({ tracks, activeUrl, playing, di
 
   useInspirationMotion(!stopped && !disabled && !hovered && !focused, elapsed => {
       if (!pending.current) {
-        position.current += elapsed * (row % 2 ? -30 : 26);
+        position.current += elapsed * speed;
         if (position.current >= batchWidth * 2 || position.current <= 0) {
           // Recycle only the buffer outside the viewport; the visible batch stays in place.
           const next = position.current >= batchWidth * 2
@@ -70,7 +79,7 @@ const ConveyorLane = memo(function ConveyorLane({ tracks, activeUrl, playing, di
 
   return <>
     {glowTarget && createPortal(<div className="inspiration-glow-lane" style={vertical
-      ? { left: row * pitch, width: coverSize, height: '100%' } : { top: row * pitch, height: coverSize }}>
+      ? { left: offset, width: coverSize, height: '100%' } : { top: offset, height: coverSize }}>
       <div className="inspiration-glow-belt" ref={glow}>
         {batches.map(batch => <div className="inspiration-group" key={batch.id}>
           {batch.urls.map((url, index) => <span className="inspiration-glow-tile" key={index}>
@@ -215,9 +224,12 @@ export function InspirationView({ tracks, activeUrl, playing, disabled, onPlay, 
   const coverSize = style === 'vortex' ? orbits.coverSize : geometry.coverSize;
   const planeStyle = style === 'vortex' ? undefined : {
     width: geometry.planeWidth, height: geometry.planeHeight,
-    transform: `translate(-50%, -50%) rotate(${geometry.angle}deg)`,
+    ...(style === 'diagonal' ? {
+      top: `calc(50% + ${geometry.planeTop}px)`,
+      transformOrigin: `50% ${-geometry.planeTop}px`,
+      transform: `translateX(-50%) rotate(${geometry.angle}deg) perspective(${geometry.perspective}px) rotateX(${geometry.tilt}deg)`,
+    } : {}),
   };
-  const StyleIcon = ({ horizontal: MoveHorizontal, vertical: MoveVertical, diagonal: MoveUpRight, vortex: Orbit })[style];
   useEffect(() => {
     try { localStorage.setItem('kilikili:inspiration-style', style); } catch { /* Optional visual preference. */ }
   }, [style]);
@@ -238,15 +250,8 @@ export function InspirationView({ tracks, activeUrl, playing, disabled, onPlay, 
       <div className="inspiration-plane" style={planeStyle} ref={setGlowTarget} />
     </div>
     <div className="inspiration-reveal" role="toolbar" aria-label="灵感模式控制">
-      <label className="inspiration-style" title="灵感样式"><StyleIcon size={16} strokeWidth={1.7} />
-        <select aria-label="灵感样式" value={style} disabled={disabled}
-          onChange={event => setStyle(normalizeInspirationStyle(event.target.value))}>
-          <option value="horizontal">横向流动</option>
-          <option value="vertical">竖向流动</option>
-          <option value="diagonal">斜向流动</option>
-          <option value="vortex">漩涡旋转</option>
-        </select>
-      </label>
+      <OptionSelect<typeof style> className="inspiration-style" label="灵感样式" value={style}
+        options={styles} disabled={disabled} showIcon onChange={setStyle} />
       <button className="icon-button" aria-label={stopped ? '继续流动' : '暂停流动'} title={stopped ? '继续流动' : '暂停流动'}
         aria-pressed={stopped} disabled={disabled || reduced} onClick={() => setStopped(value => !value)}>
         {stopped ? <Play size={16} /> : <Pause size={16} />}
@@ -262,10 +267,10 @@ export function InspirationView({ tracks, activeUrl, playing, disabled, onPlay, 
           row={row} radius={radius} count={count} stopped={stopped || reduced} glowTarget={glowTarget}
           keyboard={radius + coverSize < Math.min(size.width, size.height) / 2 || row === 0} />)
         : <div className="inspiration-lanes">
-          {Array.from({ length: geometry.lanes }, (_, row) => <ConveyorLane key={`${sequence}-${epoch}-${row}-${style}-${size.width}-${coverSize}`}
+          {geometry.rows.map((lane, row) => <ConveyorLane key={`${sequence}-${epoch}-${row}-${style}-${size.width}-${size.height}`}
             tracks={tracks} activeUrl={activeUrl} playing={playing} disabled={disabled} onPlay={playTrack}
-            row={row} coverSize={coverSize} width={geometry.length} vertical={geometry.vertical}
-            keyboard={style !== 'diagonal' || Math.abs((row + .5) * (coverSize + 16) - geometry.planeHeight / 2) < size.height / 2 - coverSize}
+            row={row} coverSize={coverSize} offset={lane.offset} speed={lane.speed}
+            width={geometry.length} vertical={geometry.vertical} keyboard={lane.keyboard}
             stopped={stopped || reduced} glowTarget={glowTarget} />)}
         </div>}
     </div>

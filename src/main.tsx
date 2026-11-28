@@ -2,7 +2,7 @@ import React from 'react';
 import ReactDOM from 'react-dom/client';
 import { applyTheme } from './theme';
 import { fontStack, normalizeFontFamily } from '../shared/fonts.mjs';
-import type { PlaylistDisplay, TrackIndicators, WebTheme } from './types';
+import type { PlaylistDisplay, TrackHoverStyle, TrackIndicators, WebTheme } from './types';
 import './styles.css';
 
 async function mount() {
@@ -18,9 +18,16 @@ async function mount() {
   let initialPageScale = 1;
   let initialWebTheme: WebTheme = 'app';
   let initialPlaylistDisplay: PlaylistDisplay = { local: 'list', netease: 'tile' };
+  let initialPlaylistIconButtons = false;
+  let initialNeteaseFullPlaylist = false;
+  let initialShufflePlaylistTracks = false;
   let initialTrackIndicators: TrackIndicators = { source: true, download: true };
   let initialSelectOnTrackLocate = false;
   let initialReorderAnimation = true;
+  let initialTrackHoverStyle: TrackHoverStyle = 'highlight';
+  let initialWheelControls = true;
+  let initialRecentPlaylistsFirst = false;
+  let initialSkipUnavailable = false;
   if (window.shengban) {
     try { applyTheme(await window.shengban.loadTheme()); }
     catch { initialNotice = '外观设置加载失败，请重试切换主题'; }
@@ -34,12 +41,26 @@ async function mount() {
     catch { initialNotice ||= 'B站网页外观加载失败，将跟随应用'; }
     try { initialPlaylistDisplay = await window.shengban.loadPlaylistDisplay(); }
     catch { initialNotice ||= '歌单展示设置加载失败，将使用默认视图'; }
+    try { initialPlaylistIconButtons = await window.shengban.loadPlaylistIconButtons(); }
+    catch { initialNotice ||= '歌单操作按钮设置加载失败'; }
+    try { initialNeteaseFullPlaylist = await window.shengban.loadNeteaseFullPlaylist(); }
+    catch { initialNotice ||= '网易云歌曲列表设置加载失败'; }
+    try { initialShufflePlaylistTracks = await window.shengban.loadShufflePlaylistTracks(); }
+    catch { initialNotice ||= '歌单歌曲顺序设置加载失败'; }
     try { initialTrackIndicators = await window.shengban.loadTrackIndicators(); }
     catch { initialNotice ||= '歌曲标志设置加载失败，将使用默认设置'; }
     try { initialSelectOnTrackLocate = await window.shengban.loadTrackLocateSelection(); }
     catch { initialNotice ||= '歌曲定位设置加载失败，定位时将不选中歌曲'; }
     try { initialReorderAnimation = await window.shengban.loadReorderAnimation(); }
     catch { initialNotice ||= '拖动排序动效设置加载失败，将使用默认设置'; }
+    try { initialTrackHoverStyle = await window.shengban.loadTrackHoverStyle(); }
+    catch { initialNotice ||= '歌曲悬停样式加载失败，将使用高亮'; }
+    try { initialRecentPlaylistsFirst = await window.shengban.loadRecentPlaylistsFirst(); }
+    catch { initialNotice ||= '最近播放歌单的排序设置加载失败'; }
+    try { initialSkipUnavailable = await window.shengban.loadSkipUnavailable(); }
+    catch { initialNotice ||= '自动跳过失效歌曲设置加载失败'; }
+    try { initialWheelControls = await window.shengban.loadWheelControls(); }
+    catch { initialNotice ||= '滚轮控制设置加载失败，将使用默认设置'; }
   } else {
     applyTheme(document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light');
     try {
@@ -53,11 +74,19 @@ async function mount() {
       const display = JSON.parse(localStorage.getItem('kilikili:playlist-display') || 'null');
       initialPlaylistDisplay = { local: display?.local === 'minimal' ? 'minimal' : display?.local === 'tile' ? 'tile' : 'list',
         netease: display?.netease === 'minimal' ? 'minimal' : display?.netease === 'list' ? 'list' : 'tile' };
+      initialPlaylistIconButtons = localStorage.getItem('kilikili:playlist-icon-buttons') === 'true';
+      initialNeteaseFullPlaylist = localStorage.getItem('kilikili:netease-full-playlist') === 'true';
+      initialShufflePlaylistTracks = localStorage.getItem('kilikili:shuffle-playlist-tracks') === 'true';
       const indicators = JSON.parse(localStorage.getItem('kilikili:track-indicators') || 'null');
       initialTrackIndicators = { source: typeof indicators?.source === 'boolean' ? indicators.source : true,
         download: typeof indicators?.download === 'boolean' ? indicators.download : true };
       initialSelectOnTrackLocate = localStorage.getItem('kilikili:select-on-track-locate') === 'true';
       initialReorderAnimation = localStorage.getItem('kilikili:reorder-animation') !== 'false';
+      const hover = localStorage.getItem('kilikili:track-hover-style');
+      if (hover === 'glide' || hover === 'sweep' || hover === 'bounce' || hover === 'off') initialTrackHoverStyle = hover;
+      initialWheelControls = localStorage.getItem('kilikili:wheel-controls') !== 'false';
+      initialRecentPlaylistsFirst = localStorage.getItem('kilikili:recent-playlists-first') === 'true';
+      initialSkipUnavailable = localStorage.getItem('kilikili:skip-unavailable') === 'true';
     } catch { /* Browser preview settings are optional. */ }
   }
   document.documentElement.style.setProperty('--font-scale', String(initialFontScale));
@@ -70,7 +99,12 @@ async function mount() {
   ReactDOM.createRoot(document.getElementById('root')!).render(
     <React.StrictMode><App initialNotice={initialNotice} initialFontScale={initialFontScale} initialFontFamily={initialFontFamily} initialPageScale={initialPageScale}
       initialWebTheme={initialWebTheme} initialPlaylistDisplay={initialPlaylistDisplay} initialTrackIndicators={initialTrackIndicators}
-      initialSelectOnTrackLocate={initialSelectOnTrackLocate} initialReorderAnimation={initialReorderAnimation} /></React.StrictMode>,
+      initialPlaylistIconButtons={initialPlaylistIconButtons} initialNeteaseFullPlaylist={initialNeteaseFullPlaylist}
+      initialShufflePlaylistTracks={initialShufflePlaylistTracks}
+      initialSelectOnTrackLocate={initialSelectOnTrackLocate} initialReorderAnimation={initialReorderAnimation}
+      initialTrackHoverStyle={initialTrackHoverStyle}
+      initialWheelControls={initialWheelControls} initialRecentPlaylistsFirst={initialRecentPlaylistsFirst}
+      initialSkipUnavailable={initialSkipUnavailable} /></React.StrictMode>,
   );
 }
 

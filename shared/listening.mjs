@@ -1,4 +1,38 @@
-import { editTrackFields, libraryTrackEdits, MAX_PLAYLIST_TRACKS, nextTrackIndex, normalizeTrack, reorderTracks, trackIdentity } from './library.mjs';
+import { canonicalVideoUrl, editTrackFields, libraryTrackEdits, MAX_PLAYLIST_TRACKS, nextTrackIndex, normalizeTrack, reorderTracks, trackIdentity, TRASH_PLAYLIST_ID } from './library.mjs';
+
+const MAX_RECENT_PLAYLISTS = 200;
+export const MULTI_PLAYLIST_QUEUE_ID = 'mix:playlists';
+
+/** Preserve the chosen playlist order and keep the first copy of each song.
+ * @param {readonly import('./library.mjs').Playlist[]} playlists
+ * @returns {import('./library.mjs').Playlist} */
+export function mergePlaylistsForPlayback(playlists) {
+  const tracks = [];
+  const seen = new Set();
+  for (const playlist of playlists) {
+    for (const track of playlist.tracks) {
+      const id = trackIdentity(track);
+      if (!id || seen.has(id)) continue;
+      if (tracks.length === MAX_PLAYLIST_TRACKS) throw new Error(`播放队列最多容纳 ${MAX_PLAYLIST_TRACKS} 首歌曲，请减少所选歌单`);
+      seen.add(id);
+      tracks.push(track);
+    }
+  }
+  if (!tracks.length) throw new Error('所选歌单没有可加入队列的歌曲');
+  return { id: MULTI_PLAYLIST_QUEUE_ID, name: '多歌单播放', tracks };
+}
+
+/** @param {string[]} previous @param {string} id */
+export function recordPlaylistPlay(previous, id) {
+  return previous[0] === id ? previous : [id, ...previous.filter(item => item !== id)].slice(0, MAX_RECENT_PLAYLISTS);
+}
+
+/** @template {{id: string}} T @param {T[]} items @param {readonly string[]} recent @returns {T[]} */
+export function sortRecentlyPlayedPlaylists(items, recent) {
+  if (!recent.length) return items;
+  const rank = new Map(recent.map((id, index) => [id, index]));
+  return [...items].sort((a, b) => (rank.get(a.id) ?? recent.length) - (rank.get(b.id) ?? recent.length));
+}
 
 /** Reserve the same random song for prefetch and actual advancement.
  * @param {ListeningQueue} queue @param {'order'|'loop'|'single'|'shuffle'} mode
@@ -6,10 +40,67 @@ import { editTrackFields, libraryTrackEdits, MAX_PLAYLIST_TRACKS, nextTrackIndex
 export function upcomingTrackIndex(queue, mode, { automatic = false, random = Math.random } = {}) {
   const scheduled = queue.tracks.findIndex(track => track.url === queue.nextUrl);
   if (scheduled >= 0 && !(automatic && mode === 'single')) return scheduled;
+  if (mode === 'shuffle' && queue.tracks.length > 1) {
+    const seen = new Set(queue.shuffleSeen);
+    const candidates = [];
+    for (let index = 0; index < queue.tracks.length; index++) {
+      if (index !== queue.index && !seen.has(queue.tracks[index].url)) candidates.push(index);
+    }
+    if (candidates.length) return candidates[Math.floor(random() * candidates.length)];
+  }
   return nextTrackIndex(queue.tracks, queue.index, mode, { automatic, random });
 }
 
-/** @typedef {{playlistId: string, tracks: import('./library.mjs').VideoTrack[], index: number, past: number[], nextUrl?: string}} ListeningQueue */
+/** @typedef {{playlistId: string, tracks: import('./library.mjs').VideoTrack[], index: number, past: number[], nextUrl?: string, shuffleSeen?: string[], neteasePageUrls?: string[]}} ListeningQueue */
+
+/** @param {ListeningQueue} queue @param {number} index @param {boolean} shuffle @param {boolean} [draw] */
+export function selectQueueTrack(queue, index, shuffle, draw = false) {
+  if (!shuffle) return { ...queue, index };
+  const current = queue.tracks[queue.index].url;
+  const selected = queue.tracks[index].url;
+  const seen = new Set(queue.shuffleSeen);
+  seen.add(current);
+  // A random draw from an exhausted round starts the next round.
+  if (draw && seen.size >= queue.tracks.length) seen.clear();
+  seen.add(selected);
+  return { ...queue, index, shuffleSeen: [...seen] };
+}
+
+/** @param {ListeningQueue} queue @param {'order'|'loop'|'single'|'shuffle'} mode
+ * @param {ReadonlySet<string>} failed @param {() => number} [random] */
+export function nextAfterUnavailable(queue, mode, failed, random = Math.random) {
+  if (mode === 'shuffle') {
+    const remaining = [], unheard = [], seen = new Set(queue.shuffleSeen);
+    for (let index = 0; index < queue.tracks.length; index++) {
+      const { url } = queue.tracks[index];
+      if (failed.has(url)) continue;
+      if (url === queue.nextUrl) return index;
+      remaining.push(index);
+      if (!seen.has(url)) unheard.push(index);
+    }
+    const candidates = unheard.length ? unheard : remaining;
+    return candidates[Math.floor(random() * candidates.length)] ?? -1;
+  }
+  const scheduled = queue.tracks.findIndex(track => track.url === queue.nextUrl && !failed.has(track.url));
+  if (scheduled >= 0) return scheduled;
+  const end = mode === 'order' ? queue.tracks.length : queue.index + queue.tracks.length;
+  for (let offset = queue.index + 1; offset < end; offset++) {
+    const index = offset % queue.tracks.length;
+    if (!failed.has(queue.tracks[index].url)) return index;
+  }
+  return -1;
+}
+
+/** @param {ListeningQueue} queue @param {import('./library.mjs').VideoTrack[]} tracks */
+export function expandNeteaseQueue(queue, tracks) {
+  const known = new Set([...queue.tracks.map(track => track.url), ...(queue.neteasePageUrls ?? [])]);
+  const additional = tracks.filter(track => {
+    if (known.has(track.url)) return false;
+    known.add(track.url);
+    return true;
+  });
+  return { ...queue, tracks: [...queue.tracks, ...additional].slice(0, MAX_PLAYLIST_TRACKS), neteasePageUrls: undefined };
+}
 
 /** @param {any} value @returns {ListeningQueue | null} */
 export function normalizeQueue(value) {
@@ -24,8 +115,13 @@ export function normalizeQueue(value) {
   }
   if (!tracks.length) return null;
   const index = Math.max(0, tracks.findIndex(track => track.url === selected?.url));
+  const playlistId = typeof value.playlistId === 'string' ? value.playlistId.slice(0, 80) : 'queue';
+  const shuffleSeen = Array.isArray(value.shuffleSeen) ? [...new Set(/** @type {unknown[]} */ (value.shuffleSeen)
+    .slice(0, MAX_PLAYLIST_TRACKS).map(trackIdentity).filter(url => seen.has(url)))] : [];
+  const neteasePageUrls = /^netease:[0-9]+$/.test(playlistId) && Array.isArray(value.neteasePageUrls)
+    ? [...new Set(/** @type {unknown[]} */ (value.neteasePageUrls).slice(0, 50).map(trackIdentity).filter(url => url.startsWith('kilikili-netease:')))] : [];
   return {
-    playlistId: typeof value.playlistId === 'string' ? value.playlistId.slice(0, 80) : 'queue',
+    playlistId,
     tracks, index,
     past: Array.isArray(value.past) ? value.past.slice(-500).flatMap(oldIndex => {
       const url = normalizeTrack(value.tracks[oldIndex])?.url;
@@ -33,6 +129,8 @@ export function normalizeQueue(value) {
       return nextIndex < 0 ? [] : [nextIndex];
     }) : [],
     ...(seen.has(trackIdentity(value.nextUrl)) ? { nextUrl: trackIdentity(value.nextUrl) } : {}),
+    ...(shuffleSeen.length ? { shuffleSeen } : {}),
+    ...(neteasePageUrls.length ? { neteasePageUrls } : {}),
   };
 }
 
@@ -42,14 +140,16 @@ export function normalizeQueue(value) {
 export function replaceQueueTracks(queue, tracks) {
   if (!tracks.length) return null;
   const selected = queue.tracks[queue.index]?.url;
-  const found = tracks.findIndex(track => trackIdentity(track) === selected);
+  const positions = new Map(tracks.map((track, index) => [track.url, index]));
+  const found = positions.get(selected);
   return {
-    ...queue, tracks, index: found < 0 ? Math.min(queue.index, tracks.length - 1) : found,
+    ...queue, tracks, index: found ?? Math.min(queue.index, tracks.length - 1),
     past: queue.past.flatMap(index => {
-      const next = tracks.findIndex(track => trackIdentity(track) === queue.tracks[index]?.url);
-      return next < 0 ? [] : [next];
+      const next = positions.get(queue.tracks[index]?.url);
+      return next === undefined ? [] : [next];
     }),
-    nextUrl: tracks.some(track => trackIdentity(track) === queue.nextUrl) ? queue.nextUrl : undefined,
+    nextUrl: positions.has(queue.nextUrl) ? queue.nextUrl : undefined,
+    ...(queue.shuffleSeen ? { shuffleSeen: queue.shuffleSeen.filter(url => positions.has(url)) } : {}),
   };
 }
 
@@ -86,6 +186,8 @@ export function enqueueNext(queue, track) {
 
 /** @param {any} value */
 export function normalizeWorkspace(value) {
+  const track = normalizeTrack(value?.playback?.track);
+  const time = value?.playback?.time;
   return {
     version: 1,
     mode: value?.mode === 'listen' ? 'listen' : 'karaoke',
@@ -93,5 +195,10 @@ export function normalizeWorkspace(value) {
     selectedPlaylistId: typeof value?.selectedPlaylistId === 'string' ? value.selectedPlaylistId.slice(0, 80) : 'favorites',
     playMode: ['order', 'loop', 'single', 'shuffle'].includes(value?.playMode) ? value.playMode : 'order',
     queue: normalizeQueue(value?.queue),
+    playback: track && (value?.mode === 'listen' || canonicalVideoUrl(track.url))
+      ? { track, time: Number.isFinite(time) ? Math.max(0, Math.min(track.duration || 86400, time)) : 0 } : null,
+    recentPlaylistIds: Array.isArray(value?.recentPlaylistIds) ? [...new Set(/** @type {unknown[]} */ (value.recentPlaylistIds)
+      .slice(0, MAX_RECENT_PLAYLISTS).filter(id => typeof id === 'string' && id !== TRASH_PLAYLIST_ID &&
+        /^(?:[a-zA-Z0-9_-]{1,80}|netease:[0-9]{1,30})$/.test(id)))] : [],
   };
 }

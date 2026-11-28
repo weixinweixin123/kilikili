@@ -1,5 +1,7 @@
 const emptyState = { title: '', artist: '', cover: '', playing: false, available: false, canPrevious: false, canNext: false, canCollect: false, locked: false,
-  time: 0, duration: 0, volume: 0.75, muted: false, audioReady: false, sourceKey: '' };
+  time: 0, duration: 0, volume: 0.75, muted: false, audioReady: false, sourceKey: '', playMode: null, playlists: [], playlistId: '', lyricSongId: '' };
+const isPlayMode = value => ['order', 'loop', 'single', 'shuffle'].includes(value);
+const isTaskbarPlaylistId = value => typeof value === 'string' && /^(?:[a-zA-Z0-9_-]{1,80}|netease:[0-9]{1,30})$/.test(value);
 
 function safeCover(input) {
   if (typeof input !== 'string' || input.length > 2000) return '';
@@ -15,6 +17,9 @@ function normalizeTaskbarState(input) {
   const state = input && typeof input === 'object' ? input : {};
   const finite = (value, fallback = 0) => typeof value === 'number' && Number.isFinite(value) ? value : fallback;
   const duration = Math.max(0, finite(state.duration));
+  const playlists = Array.isArray(state.playlists) ? state.playlists.slice(0, 10000)
+    .filter(list => list && isTaskbarPlaylistId(list.id) && typeof list.name === 'string')
+    .map(({ id, name, count }) => ({ id, name: name.slice(0, 80), count: Math.max(0, Math.min(10000, Math.floor(finite(count)))) })) : [];
   return {
     title: typeof state.title === 'string' ? state.title.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 300) : '',
     cover: safeCover(state.cover),
@@ -24,6 +29,7 @@ function normalizeTaskbarState(input) {
     canNext: state.canNext === true,
     canCollect: state.canCollect === true,
     locked: state.locked === true,
+    ...(state.loading === true ? { loading: true } : {}),
     artist: typeof state.artist === 'string' ? state.artist.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 300) : '',
     time: Math.max(0, Math.min(duration, finite(state.time))),
     duration,
@@ -31,6 +37,11 @@ function normalizeTaskbarState(input) {
     muted: state.muted === true,
     audioReady: state.audioReady === true,
     sourceKey: typeof state.sourceKey === 'string' ? state.sourceKey.slice(0, 2400) : '',
+    playMode: isPlayMode(state.playMode) ? state.playMode : null,
+    playlists,
+    playlistId: playlists.some(list => list.id === state.playlistId) ? state.playlistId : '',
+    lyricSongId: state.available === true && typeof state.lyricSongId === 'string' && /^[1-9]\d{0,16}$/.test(state.lyricSongId) &&
+      Number.isSafeInteger(Number(state.lyricSongId)) ? state.lyricSongId : '',
   };
 }
 
@@ -94,4 +105,4 @@ function createTaskbarController(window, { icons, dispatch, preview, platform = 
   };
 }
 
-module.exports = { createTaskbarController, normalizeTaskbarState, safeCover };
+module.exports = { createTaskbarController, normalizeTaskbarState, safeCover, isPlayMode, isTaskbarPlaylistId };

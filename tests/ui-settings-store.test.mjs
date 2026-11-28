@@ -7,6 +7,33 @@ import { createRequire } from 'node:module';
 
 const { createUiSettingsStore, normalizeFontScale, normalizePageScale, normalizePopupTiming, normalizePlaylistDisplay, normalizeTrackIndicators } = createRequire(import.meta.url)('../electron/ui-settings-store.cjs');
 
+test('popup theme defaults to the system and persists per device', () => fixture(async file => {
+  const store = createUiSettingsStore(file);
+  await fs.writeFile(file, JSON.stringify({ fontScale: 1.2 }));
+  assert.equal(await store.loadTaskbarPopupTheme(), 'system');
+  await Promise.all([store.saveTaskbarPopupTheme('dark'), store.saveSynced({ fontScale: 1.1, taskbarPopupTheme: 'light' })]);
+  const reopened = createUiSettingsStore(file);
+  assert.equal(await reopened.loadTaskbarPopupTheme(), 'dark');
+  await assert.rejects(store.saveTaskbarPopupTheme('auto'), /无效/);
+  assert.equal(await reopened.loadTaskbarPopupTheme(), 'dark');
+  await store.saveTaskbarPopupTheme('app');
+  assert.equal(await reopened.loadTaskbarPopupTheme(), 'app');
+}));
+
+test('taskbar playlist visibility defaults to all and persists independently of synced settings', () => fixture(async file => {
+  const store = createUiSettingsStore(file);
+  await fs.writeFile(file, JSON.stringify({ fontScale: 1.2 }));
+  assert.deepEqual(await store.loadTaskbarHiddenPlaylists(), []);
+  await store.saveTaskbarHiddenPlaylists(['favorites', 'netease:123', 'favorites']);
+  await store.saveSynced({ fontScale: 1.1 });
+  const reopened = createUiSettingsStore(file);
+  assert.deepEqual(await reopened.loadTaskbarHiddenPlaylists(), ['favorites', 'netease:123']);
+  await assert.rejects(store.saveTaskbarHiddenPlaylists(['bad:id']));
+  assert.deepEqual(await reopened.loadTaskbarHiddenPlaylists(), ['favorites', 'netease:123']);
+  await store.saveTaskbarHiddenPlaylists([]);
+  assert.deepEqual(await reopened.loadTaskbarHiddenPlaylists(), []);
+}));
+
 test('reorder animation defaults on, migrates old preferences and persists off independently', () => fixture(async file => {
   const store = createUiSettingsStore(file);
   assert.equal(await store.loadReorderAnimation(), true);
@@ -30,6 +57,26 @@ test('reorder animation defaults on, migrates old preferences and persists off i
   assert.equal(await restored.loadReorderAnimation(), false);
   await store.saveReorderAnimation(true);
   assert.equal(await restored.loadReorderAnimation(), true);
+}));
+
+test('recent playlist ordering defaults off and persists separately from synced settings', () => fixture(async file => {
+  const store = createUiSettingsStore(file);
+  assert.equal(await store.loadRecentPlaylistsFirst(), false);
+  await Promise.all([store.saveRecentPlaylistsFirst(true), store.saveSynced({ recentPlaylistsFirst: false, fontScale: 1.1 })]);
+  const reopened = createUiSettingsStore(file);
+  assert.equal(await reopened.loadRecentPlaylistsFirst(), true);
+  assert.equal(await reopened.loadFontScale(), 1.1);
+  await reopened.saveRecentPlaylistsFirst(false);
+  assert.equal(await store.loadRecentPlaylistsFirst(), false);
+}));
+
+test('automatic skipping defaults off and persists after saving', () => fixture(async file => {
+  const store = createUiSettingsStore(file);
+  assert.equal(await store.loadSkipUnavailable(), false);
+  await store.saveSkipUnavailable(true);
+  const reopened = createUiSettingsStore(file);
+  assert.equal(await reopened.loadSkipUnavailable(), true);
+  await assert.rejects(reopened.saveSkipUnavailable('true'), /无效/);
 }));
 
 test('global shortcuts migrate defaults, persist disabled and unassigned keys, and survive unrelated concurrent saves', () => fixture(async file => {
@@ -306,6 +353,38 @@ test('track location defaults to not selecting and migrates old or malformed set
   }
   await fs.writeFile(file, '{invalid');
   assert.equal(await store.loadTrackLocateSelection(), false);
+}));
+
+test('playlist action buttons keep labels by default and persist the icon-only choice', () => fixture(async file => {
+  const store = createUiSettingsStore(file);
+  await fs.writeFile(file, JSON.stringify({ playlistDisplay: { local: 'minimal', netease: 'list' } }));
+  assert.equal(await store.loadPlaylistIconButtons(), false);
+  await store.savePlaylistIconButtons(true);
+  await assert.rejects(store.savePlaylistIconButtons('false'));
+  const reopened = createUiSettingsStore(file);
+  assert.equal(await reopened.loadPlaylistIconButtons(), true);
+  assert.deepEqual(await reopened.loadPlaylistDisplay(), { local: 'minimal', netease: 'list' });
+  await reopened.savePlaylistIconButtons(false);
+  assert.equal(await store.loadPlaylistIconButtons(), false);
+}));
+
+test('NetEase playlists default to pagination and remember the whole-playlist view independently', () => fixture(async file => {
+  const store = createUiSettingsStore(file);
+  await fs.writeFile(file, JSON.stringify({ playlistIconButtons: true }));
+  assert.equal(await store.loadNeteaseFullPlaylist(), false);
+  await store.saveNeteaseFullPlaylist(true);
+  assert.equal(await store.loadShufflePlaylistTracks(), false);
+  await store.saveShufflePlaylistTracks(true);
+  await assert.rejects(store.saveShufflePlaylistTracks('true'));
+  await assert.rejects(store.saveNeteaseFullPlaylist('false'));
+  const reopened = createUiSettingsStore(file);
+  assert.equal(await reopened.loadNeteaseFullPlaylist(), true);
+  assert.equal(await reopened.loadPlaylistIconButtons(), true);
+  await reopened.saveNeteaseFullPlaylist(false);
+  assert.equal(await store.loadNeteaseFullPlaylist(), false);
+  assert.equal(await reopened.loadShufflePlaylistTracks(), true);
+  await reopened.saveShufflePlaylistTracks(false);
+  assert.equal(await store.loadShufflePlaylistTracks(), false);
 }));
 
 test('track location selection persists independently and rejects invalid or failed writes', () => fixture(async file => {

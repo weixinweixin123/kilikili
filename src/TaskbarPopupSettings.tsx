@@ -1,10 +1,17 @@
 import { useEffect, useRef, useState } from 'react';
-import { Clock3 } from 'lucide-react';
-import type { PopupTiming } from './types';
+import { Clock3, Monitor, Moon, PanelTop, Sun } from 'lucide-react';
+import type { PopupTiming, TaskbarPlaylist, TaskbarPopupTheme } from './types';
 import { SettingsGroup, SettingsRow } from './SettingsSearch';
 
 const bridge = window.shengban;
-export function TaskbarPopupSettings() {
+const popupThemes = [
+  { value: 'system', label: '跟随系统', icon: Monitor },
+  { value: 'app', label: '跟随应用', icon: PanelTop },
+  { value: 'light', label: '浅色', icon: Sun },
+  { value: 'dark', label: '深色', icon: Moon },
+] as const;
+
+export function TaskbarPopupSettings({ playlists }: { playlists: TaskbarPlaylist[] }) {
   const [timing, setTiming] = useState<PopupTiming>({ enabled: true, showDelay: 60, hideDelay: 260 });
   const [ready, setReady] = useState(false);
   const [error, setError] = useState('');
@@ -51,6 +58,9 @@ export function TaskbarPopupSettings() {
       <button className={`toggle ${timing.enabled ? 'on' : ''}`} role="switch" aria-label="启用任务栏悬浮窗"
         aria-checked={timing.enabled} disabled={!ready} onClick={() => change('enabled', !timing.enabled)}><span /></button>
     </SettingsRow>
+    <SettingsRow className="settings-popup-theme" searchText="悬浮窗主题 外观 颜色 跟随系统 跟随应用 浅色 深色 黑色 白色 夜间模式">
+      <TaskbarThemeSetting />
+    </SettingsRow>
     {([{ key: 'showDelay', label: '出现延时', max: 2000 }, { key: 'hideDelay', label: '移开后消失延时', max: 5000 }] as const)
       .map(({ key, label, max }) => <SettingsRow searchText={label} key={key}>
         <div className="settings-label"><strong>{label}</strong></div>
@@ -62,5 +72,91 @@ export function TaskbarPopupSettings() {
         </div>
       </SettingsRow>)}
     {error && <p className="netease-error" role="alert">{error}</p>}
+    <SettingsRow id="settings-taskbar-playlists" className="settings-popup-playlists"
+      searchText="歌单组件显示范围 歌单切换 选择显示哪些歌单 隐藏 自定义 本地 网易云">
+      <TaskbarPlaylistVisibility playlists={playlists} />
+    </SettingsRow>
   </SettingsGroup>;
+}
+
+function TaskbarThemeSetting() {
+  const [theme, setTheme] = useState<TaskbarPopupTheme | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    let active = true;
+    void bridge?.loadTaskbarPopupTheme?.().then(value => {
+      if (active) setTheme(value);
+    }).catch(() => { if (active) setError('无法读取悬浮窗主题'); });
+    return () => { active = false; };
+  }, []);
+  async function save(value: TaskbarPopupTheme) {
+    if (!bridge || theme === value || saving) return;
+    setSaving(true);
+    setError('');
+    try { setTheme(await bridge.saveTaskbarPopupTheme(value)); }
+    catch { setError('悬浮窗主题保存失败'); }
+    finally { setSaving(false); }
+  }
+  return <>
+    <div className="settings-label">
+      <strong>悬浮窗主题</strong>
+      {error && <span className="netease-error" role="alert">{error}</span>}
+    </div>
+    <div className="settings-segmented" role="group" aria-label="悬浮窗主题">
+      {popupThemes.map(({ value, label, icon: Icon }) => <button type="button" key={value}
+        aria-pressed={theme === value} className={theme === value ? 'active' : ''}
+        disabled={theme === null || saving} onClick={() => void save(value)}><Icon size={15} aria-hidden="true" />{label}</button>)}
+    </div>
+  </>;
+}
+
+function TaskbarPlaylistVisibility({ playlists }: { playlists: TaskbarPlaylist[] }) {
+  const [hidden, setHidden] = useState<string[] | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  const savePending = useRef(false);
+  useEffect(() => {
+    let active = true;
+    void bridge?.loadTaskbarHiddenPlaylists().then(ids => {
+      if (active) setHidden(ids);
+    }).catch(() => { if (active) setError('无法读取歌单显示设置'); });
+    return () => { active = false; };
+  }, []);
+  async function save(ids: string[]) {
+    if (!bridge || savePending.current) return;
+    savePending.current = true;
+    setSaving(true);
+    setError('');
+    try { setHidden(await bridge.saveTaskbarHiddenPlaylists(ids)); }
+    catch { setError('歌单显示设置保存失败'); }
+    finally { savePending.current = false; setSaving(false); }
+  }
+  const hiddenIds = new Set(hidden);
+  const visibleCount = playlists.filter(list => !hiddenIds.has(list.id)).length;
+  return <>
+    <div className="settings-popup-playlists-heading">
+      <div className="settings-label">
+        <strong id="taskbar-playlist-picker-title">歌单组件显示范围</strong>
+        <span>勾选要在悬浮窗里显示的歌单</span>
+      </div>
+      <button type="button" className="command" disabled={!hidden?.length || saving}
+        onClick={() => void save([])}>恢复全部显示</button>
+    </div>
+    {playlists.length > 0 ? <div className="settings-popup-playlist-list" role="group" aria-labelledby="taskbar-playlist-picker-title">
+      {playlists.map(list => <label key={list.id} title={list.name}>
+        <input type="checkbox" checked={hidden !== null && !hiddenIds.has(list.id)} disabled={hidden === null || saving}
+          aria-label={`${list.id.startsWith('netease:') ? '网易云' : '本地'}歌单 ${list.name}`}
+          onChange={event => {
+            if (hidden) void save(event.target.checked ? hidden.filter(id => id !== list.id) : [...hidden, list.id]);
+          }} />
+        <span>{list.name}</span>
+        <small>{list.id.startsWith('netease:') ? '网易云' : '本地'} · {list.count} 首</small>
+      </label>)}
+    </div> : <p className="settings-popup-playlists-status">{bridge ? '暂无可设置的歌单' : '仅桌面版可用'}</p>}
+    {hidden !== null && playlists.length > 0 && <p className="settings-popup-playlists-status" role="status">
+      显示 {visibleCount} / {playlists.length} 个歌单
+    </p>}
+    {error && <p className="netease-error" role="alert">{error}</p>}
+  </>;
 }

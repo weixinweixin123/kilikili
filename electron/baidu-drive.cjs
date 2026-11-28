@@ -1,6 +1,6 @@
 const path = require('node:path');
 const { createHash } = require('node:crypto');
-const { readJson, writeJson, MAX_BYTES } = require('./library-sync.cjs');
+const { readJson, writeJson, MAX_BYTES, MAX_SYNC_BYTES } = require('./library-sync.cjs');
 const schema = import('../shared/library-sync.mjs');
 const FILE = 'https://pan.baidu.com/rest/2.0/xpan/file';
 const BLOCK_BYTES = 4 * 1024 * 1024;
@@ -27,7 +27,10 @@ function trustedUrl(input, type) {
 }
 
 async function boundedBody(response, limit) {
-  if (Number(response.headers.get('content-length')) > limit) throw bad();
+  if (Number(response.headers.get('content-length')) > limit) {
+    await response.body?.cancel().catch(() => {});
+    throw bad();
+  }
   const chunks = []; let size = 0;
   for await (const part of response.body || []) {
     size += part.byteLength;
@@ -95,9 +98,10 @@ function createBaiduDrive({ filePath, encryption, fetch = globalThis.fetch, now 
     throw Object.assign(new Error([110, 111, -6, 31045].includes(code) ? error
       : messages[code] || `百度网盘请求失败（错误码 ${code}），请稍后重试`), { baiduCode: code });
   }
-  async function request(url, options = {}, expectedGeneration = generation, download = false) {
+  async function request(url, options = {}, expectedGeneration = generation, downloadLimit) {
     check(expectedGeneration);
     let current = new URL(url), response;
+    const download = downloadLimit !== undefined;
     const downloadToken = download ? current.searchParams.get('access_token') : '';
     const deadline = AbortSignal.timeout(60000);
     try {
@@ -113,7 +117,7 @@ function createBaiduDrive({ filePath, encryption, fetch = globalThis.fetch, now 
         if (downloadToken) current.searchParams.set('access_token', downloadToken);
       }
       if (!response.ok) throw new Error(`百度网盘服务暂不可用（HTTP ${response.status}），请稍后重试`);
-      const body = await boundedBody(response, download ? MAX_BYTES : 2 * 1024 * 1024);
+      const body = await boundedBody(response, downloadLimit ?? 2 * 1024 * 1024);
       check(expectedGeneration);
       let value;
       try { value = JSON.parse(body); } catch { throw bad(); }
@@ -125,6 +129,8 @@ function createBaiduDrive({ filePath, encryption, fetch = globalThis.fetch, now 
       // Never expose URLs, headers, signed links or provider response text in the renderer/logs.
       if (value.baiduCode !== undefined || value.message?.startsWith('百度') || value.message?.startsWith('Windows')) throw value;
       throw new Error('百度网盘连接失败或超时，请检查网络后重试');
+    } finally {
+      if (response?.body && !response.bodyUsed) await response.body.cancel().catch(() => {});
     }
   }
   return {
@@ -194,13 +200,13 @@ function createBaiduDrive({ filePath, encryption, fetch = globalThis.fetch, now 
                 !Number.isSafeInteger(entry.size) || entry.size < 0 || entry.size > MAX_BYTES ||
                 !/^\d{1,20}$/.test(String(entry.fs_id)) || typeof entry.fs_id === 'number' && !Number.isSafeInteger(entry.fs_id)) throw bad();
             total += entry.size;
-            if (total > 128 * 1024 * 1024 || documents.some(item => item.name === name)) throw bad();
+            if (total > MAX_SYNC_BYTES || documents.some(item => item.name === name)) throw bad();
             const meta = await api('https://pan.baidu.com/rest/2.0/xpan/multimedia', 'filemetas',
               { fsids: `[${entry.fs_id}]`, dlink: '1' });
             const list = meta.list ?? meta.data?.list;
             if (!Array.isArray(list) || list.length !== 1 || list[0].path !== entry.path) throw bad();
             const link = trustedUrl(list[0].dlink, 'download'); link.searchParams.set('access_token', token);
-            const document = (await schema).checkedSyncDocument(await request(link, {}, expectedGeneration, true));
+            const document = (await schema).checkedSyncDocument(await request(link, {}, expectedGeneration, entry.size));
             if (`${document.device}.json` !== name) throw bad();
             documents.push({ name, document });
           }

@@ -2,6 +2,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { createHash, randomUUID } = require('node:crypto');
 const { audioFilename, MAX_AUDIO_BYTES } = require('./audio-download.cjs');
+const { readJson, writeJson } = require('./library-sync.cjs');
 
 function createSongDownloads({ directory, canonicalVideoUrl, transfer, onProgress = () => {}, onChange = () => {},
   saveDirectory = async () => {} }) {
@@ -10,7 +11,7 @@ function createSongDownloads({ directory, canonicalVideoUrl, transfer, onProgres
   let entries = new Map(), active, switching = false, disposed = false, tail = Promise.resolve();
   async function readIndex(folder) {
     await fs.mkdir(folder, { recursive: true });
-    const saved = await fs.readFile(path.join(folder, '.downloads.json'), 'utf8').then(JSON.parse).catch(error => {
+    const saved = await readJson(path.join(folder, '.downloads.json')).catch(error => {
       if (error.code === 'ENOENT') return null;
       throw new Error('下载记录读取失败，原文件已保留，请检查下载文件夹');
     });
@@ -36,11 +37,8 @@ function createSongDownloads({ directory, canonicalVideoUrl, transfer, onProgres
     return result;
   };
   async function persist(next) {
-    try {
-      await fs.writeFile(`${indexPath}.tmp`, JSON.stringify({ version: 1, entries: [...next.values()] }));
-      await fs.rename(`${indexPath}.tmp`, indexPath);
-      entries = next;
-    } finally { await fs.unlink(`${indexPath}.tmp`).catch(() => {}); }
+    await writeJson(indexPath, { version: 1, entries: [...next.values()] });
+    entries = next;
   }
   async function valid(item) {
     const file = path.join(directory, item.filename);

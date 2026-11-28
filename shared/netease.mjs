@@ -1,3 +1,5 @@
+export const NETEASE_PLAYLIST_PAGE_SIZE = 50;
+
 export function neteaseId(value) {
   const text = String(value ?? '').trim();
   return /^[1-9]\d{0,16}$/.test(text) && Number.isSafeInteger(Number(text)) ? text : '';

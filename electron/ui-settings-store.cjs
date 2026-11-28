@@ -2,6 +2,14 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { normalizeGlobalShortcuts } = require('./global-shortcuts.cjs');
+const { isTaskbarPlaylistId } = require('./taskbar.cjs');
+
+const taskbarPopupThemes = ['system', 'app', 'light', 'dark'];
+const trackHoverStyles = ['highlight', 'glide', 'sweep', 'bounce', 'off'];
+
+function normalizeTaskbarHiddenPlaylists(value) {
+  return Array.isArray(value) ? [...new Set(value.slice(0, 10000).filter(isTaskbarPlaylistId))] : [];
+}
 
 function normalizeFontFamily(value) {
   return typeof value === 'string' && value.trim().length <= 128 && !/[\u0000-\u001f\u007f]/.test(value)
@@ -43,8 +51,9 @@ function normalizeNeteaseRefreshMinutes(value) {
 function createUiSettingsStore(filePath) {
   let pending = Promise.resolve();
   const defaults = () => ({ fontScale: 1, fontFamily: '', pageScale: 1, webTheme: 'app', popupTiming: normalizePopupTiming(null),
-    downloadsDirectory: null, playlistDisplay: normalizePlaylistDisplay(null), trackIndicators: normalizeTrackIndicators(null),
-    selectOnTrackLocate: false, reorderAnimation: true, neteaseRefreshMinutes: 30, globalShortcuts: normalizeGlobalShortcuts(null) });
+    downloadsDirectory: null, taskbarPopupTheme: 'system', taskbarHiddenPlaylists: [], playlistDisplay: normalizePlaylistDisplay(null), trackIndicators: normalizeTrackIndicators(null),
+    playlistIconButtons: false, neteaseFullPlaylist: false, shufflePlaylistTracks: false, selectOnTrackLocate: false, reorderAnimation: true,
+    trackHoverStyle: 'highlight', recentPlaylistsFirst: false, skipUnavailable: false, wheelControls: true, neteaseRefreshMinutes: 30, globalShortcuts: normalizeGlobalShortcuts(null) });
   async function read() {
     let contents;
     try { contents = await fs.readFile(filePath, 'utf8'); }
@@ -59,10 +68,19 @@ function createUiSettingsStore(filePath) {
         pageScale: normalizePageScale(value?.pageScale),
         webTheme: ['app', 'light', 'dark'].includes(value?.webTheme) ? value.webTheme : 'app',
         popupTiming: normalizePopupTiming(value?.popupTiming),
+        taskbarPopupTheme: taskbarPopupThemes.includes(value?.taskbarPopupTheme) ? value.taskbarPopupTheme : 'system',
+        taskbarHiddenPlaylists: normalizeTaskbarHiddenPlaylists(value?.taskbarHiddenPlaylists),
         playlistDisplay: normalizePlaylistDisplay(value?.playlistDisplay),
+        playlistIconButtons: value?.playlistIconButtons === true,
+        neteaseFullPlaylist: value?.neteaseFullPlaylist === true,
+        shufflePlaylistTracks: value?.shufflePlaylistTracks === true,
         trackIndicators: normalizeTrackIndicators(value?.trackIndicators),
         selectOnTrackLocate: value?.selectOnTrackLocate === true,
         reorderAnimation: value?.reorderAnimation !== false,
+        trackHoverStyle: trackHoverStyles.includes(value?.trackHoverStyle) ? value.trackHoverStyle : 'highlight',
+        recentPlaylistsFirst: value?.recentPlaylistsFirst === true,
+        skipUnavailable: value?.skipUnavailable === true,
+        wheelControls: value?.wheelControls !== false,
         neteaseRefreshMinutes: normalizeNeteaseRefreshMinutes(value?.neteaseRefreshMinutes),
         globalShortcuts: normalizeGlobalShortcuts(value?.globalShortcuts),
         downloadsDirectory: typeof value?.downloadsDirectory === 'string' && path.isAbsolute(value.downloadsDirectory)
@@ -142,6 +160,24 @@ function createUiSettingsStore(filePath) {
     savePopupTiming(value) {
       return save({ popupTiming: normalizePopupTiming(value) }).then(settings => settings.popupTiming);
     },
+    async loadTaskbarPopupTheme() {
+      await pending;
+      return (await read()).taskbarPopupTheme;
+    },
+    saveTaskbarPopupTheme(value) {
+      if (!taskbarPopupThemes.includes(value)) return Promise.reject(new Error('无效的悬浮窗主题'));
+      return save({ taskbarPopupTheme: value }).then(settings => settings.taskbarPopupTheme);
+    },
+    async loadTaskbarHiddenPlaylists() {
+      await pending;
+      return (await read()).taskbarHiddenPlaylists;
+    },
+    saveTaskbarHiddenPlaylists(value) {
+      if (!Array.isArray(value) || value.length > 10000 || !value.every(isTaskbarPlaylistId)) {
+        return Promise.reject(new Error('无效的悬浮窗歌单设置'));
+      }
+      return save({ taskbarHiddenPlaylists: normalizeTaskbarHiddenPlaylists(value) }).then(settings => settings.taskbarHiddenPlaylists);
+    },
     async loadDownloadsDirectory() {
       await pending;
       return (await read()).downloadsDirectory;
@@ -159,6 +195,30 @@ function createUiSettingsStore(filePath) {
         return Promise.reject(new Error('无效的歌单展示方式'));
       }
       return save({ playlistDisplay: normalizePlaylistDisplay(value) }).then(settings => settings.playlistDisplay);
+    },
+    async loadPlaylistIconButtons() {
+      await pending;
+      return (await read()).playlistIconButtons;
+    },
+    savePlaylistIconButtons(value) {
+      if (typeof value !== 'boolean') return Promise.reject(new Error('无效的歌单操作按钮设置'));
+      return save({ playlistIconButtons: value }).then(settings => settings.playlistIconButtons);
+    },
+    async loadNeteaseFullPlaylist() {
+      await pending;
+      return (await read()).neteaseFullPlaylist;
+    },
+    saveNeteaseFullPlaylist(value) {
+      if (typeof value !== 'boolean') return Promise.reject(new Error('无效的网易云歌曲列表设置'));
+      return save({ neteaseFullPlaylist: value }).then(settings => settings.neteaseFullPlaylist);
+    },
+    async loadShufflePlaylistTracks() {
+      await pending;
+      return (await read()).shufflePlaylistTracks;
+    },
+    saveShufflePlaylistTracks(value) {
+      if (typeof value !== 'boolean') return Promise.reject(new Error('无效的歌单歌曲顺序设置'));
+      return save({ shufflePlaylistTracks: value }).then(settings => settings.shufflePlaylistTracks);
     },
     async loadTrackIndicators() {
       await pending;
@@ -185,6 +245,38 @@ function createUiSettingsStore(filePath) {
     saveReorderAnimation(value) {
       if (typeof value !== 'boolean') return Promise.reject(new Error('无效的拖动排序动效设置'));
       return save({ reorderAnimation: value }).then(settings => settings.reorderAnimation);
+    },
+    async loadTrackHoverStyle() {
+      await pending;
+      return (await read()).trackHoverStyle;
+    },
+    saveTrackHoverStyle(value) {
+      if (!trackHoverStyles.includes(value)) return Promise.reject(new Error('无效的歌曲悬停样式'));
+      return save({ trackHoverStyle: value }).then(settings => settings.trackHoverStyle);
+    },
+    async loadRecentPlaylistsFirst() {
+      await pending;
+      return (await read()).recentPlaylistsFirst;
+    },
+    async loadSkipUnavailable() {
+      await pending;
+      return (await read()).skipUnavailable;
+    },
+    saveSkipUnavailable(value) {
+      if (typeof value !== 'boolean') return Promise.reject(new Error('无效的自动跳过设置'));
+      return save({ skipUnavailable: value }).then(settings => settings.skipUnavailable);
+    },
+    saveRecentPlaylistsFirst(value) {
+      if (typeof value !== 'boolean') return Promise.reject(new Error('无效的歌单排序设置'));
+      return save({ recentPlaylistsFirst: value }).then(settings => settings.recentPlaylistsFirst);
+    },
+    async loadWheelControls() {
+      await pending;
+      return (await read()).wheelControls;
+    },
+    saveWheelControls(value) {
+      if (typeof value !== 'boolean') return Promise.reject(new Error('无效的滚轮控制设置'));
+      return save({ wheelControls: value }).then(settings => settings.wheelControls);
     },
     async loadNeteaseRefreshMinutes() {
       await pending;

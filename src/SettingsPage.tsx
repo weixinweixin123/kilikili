@@ -1,16 +1,28 @@
 import { useEffect, useRef, useState } from 'react';
-import { Check, HardDrive, LayoutGrid, List, ListMusic, Monitor, Moon, RefreshCw, Search, Sun, Trash2, Type, X, ZoomIn } from 'lucide-react';
-import type { AudioCacheStats, PlaylistDisplay, Theme, TrackIndicators, WebTheme } from './types';
+import { Check, Cloud, Download, HardDrive, Keyboard, LayoutGrid, List, ListMusic, Monitor, Moon, PanelBottom, Play, RefreshCw, Search, Sun, Trash2, Type, UserRound, X, ZoomIn } from 'lucide-react';
+import type { AudioCacheStats, PlaylistDisplay, TaskbarPlaylist, Theme, TrackHoverStyle, TrackIndicators, WebTheme } from './types';
 import { NeteaseLocalSettings } from './NeteaseLocalSettings';
 import { DownloadSettings } from './DownloadSettings';
 import { TaskbarPopupSettings } from './TaskbarPopupSettings';
-import { SettingsGroup, SettingsRow, SettingsSearchContext } from './SettingsSearch';
+import { SettingsCategoryContext, SettingsGroup, SettingsRow, SettingsSearchContext } from './SettingsSearch';
 import { AccountSettings } from './AccountSettings';
 import { NeteaseRefreshSettings } from './NeteaseRefreshSettings';
 import { FontSettings } from './FontSettings';
 import { GlobalShortcutSettings } from './GlobalShortcutSettings';
 import { LibrarySyncSettings } from './LibrarySyncSettings';
 import { AppUpdateSettings } from './AppUpdateSettings';
+
+const categories = [
+  { label: '外观', icon: Sun, groups: ['settings-appearance-title'] },
+  { label: '播放', icon: Play, groups: ['settings-playback-title'] },
+  { label: '歌单与歌曲', icon: ListMusic, groups: ['settings-playlist-display-title', 'settings-track-indicators-title', 'settings-netease-refresh-title'] },
+  { label: '任务栏悬浮窗', icon: PanelBottom, groups: ['settings-taskbar-popup-title'] },
+  { label: '快捷键', icon: Keyboard, groups: ['settings-global-shortcuts-title'] },
+  { label: '账号', icon: UserRound, groups: ['settings-accounts-title'] },
+  { label: '跨设备同步', icon: Cloud, groups: ['settings-library-sync-title'] },
+  { label: '下载与缓存', icon: HardDrive, groups: ['settings-download-title', 'settings-netease-local-title', 'settings-cache-title'] },
+  { label: '应用更新', icon: Download, groups: ['settings-app-update-title'] },
+] as const;
 
 interface Props {
   theme: Theme;
@@ -25,6 +37,15 @@ interface Props {
   playlistDisplay: PlaylistDisplay;
   playlistDisplaySaving: boolean;
   onPlaylistDisplayChange(value: PlaylistDisplay): void;
+  playlistIconButtons: boolean;
+  playlistIconButtonsSaving: boolean;
+  onPlaylistIconButtonsChange(value: boolean): void;
+  neteaseFullPlaylist: boolean;
+  neteaseFullPlaylistSaving: boolean;
+  shufflePlaylistTracks: boolean;
+  shufflePlaylistTracksSaving: boolean;
+  onShufflePlaylistTracksChange(value: boolean): void;
+  onNeteaseFullPlaylistChange(value: boolean): void;
   trackIndicators: TrackIndicators;
   trackIndicatorsSaving: boolean;
   onTrackIndicatorsChange(value: TrackIndicators): void;
@@ -34,12 +55,24 @@ interface Props {
   reorderAnimation: boolean;
   reorderAnimationSaving: boolean;
   onReorderAnimationChange(value: boolean): void;
+  trackHoverStyle: TrackHoverStyle;
+  trackHoverStyleSaving: boolean;
+  onTrackHoverStyleChange(value: TrackHoverStyle): void;
+  recentPlaylistsFirst: boolean;
+  recentPlaylistsFirstSaving: boolean;
+  onRecentPlaylistsFirstChange(value: boolean): void;
+  skipUnavailable: boolean;
+  skipUnavailableSaving: boolean;
+  onSkipUnavailableChange(value: boolean): void;
   volumeLeveling: boolean;
   levelingDisabled: boolean;
   onVolumeLevelingChange(enabled: boolean): void;
   pauseOnLeaveVideo: boolean;
   playbackSettingsDisabled: boolean;
   onPauseOnLeaveVideoChange(enabled: boolean): void;
+  wheelControls: boolean;
+  wheelControlsSaving: boolean;
+  onWheelControlsChange(enabled: boolean): void;
   webTheme: WebTheme;
   webThemeSaving: boolean;
   onWebThemeChange(theme: WebTheme): void;
@@ -47,18 +80,39 @@ interface Props {
   cacheBusy: boolean;
   onRefreshCache(): void;
   onClearCache(): void;
+  onSaveCacheLimit(limitMb: number): Promise<boolean>;
   onOpenDownloads(): void;
+  taskbarPlaylists: TaskbarPlaylist[];
+  onTaskbarSettingsActive(active: boolean): void;
 }
 
 export function SettingsPage({ theme, onThemeChange, fontScale, onFontScaleChange, pageScale, onPageScaleChange,
   fontFamily, fontFamilySaving, onFontFamilyChange,
   playlistDisplay, playlistDisplaySaving, onPlaylistDisplayChange, trackIndicators, trackIndicatorsSaving, onTrackIndicatorsChange,
+  playlistIconButtons, playlistIconButtonsSaving, onPlaylistIconButtonsChange,
+  neteaseFullPlaylist, neteaseFullPlaylistSaving, onNeteaseFullPlaylistChange,
+  shufflePlaylistTracks, shufflePlaylistTracksSaving, onShufflePlaylistTracksChange,
   selectOnTrackLocate, trackLocateSelectionSaving, onTrackLocateSelectionChange,
   reorderAnimation, reorderAnimationSaving, onReorderAnimationChange,
-  volumeLeveling, levelingDisabled, onVolumeLevelingChange, pauseOnLeaveVideo, playbackSettingsDisabled, onPauseOnLeaveVideoChange, webTheme, webThemeSaving, onWebThemeChange, cache, cacheBusy, onRefreshCache, onClearCache, onOpenDownloads }: Props) {
+  trackHoverStyle, trackHoverStyleSaving, onTrackHoverStyleChange,
+  recentPlaylistsFirst, recentPlaylistsFirstSaving, onRecentPlaylistsFirstChange,
+  skipUnavailable, skipUnavailableSaving, onSkipUnavailableChange,
+  wheelControls, wheelControlsSaving, onWheelControlsChange,
+  volumeLeveling, levelingDisabled, onVolumeLevelingChange, pauseOnLeaveVideo, playbackSettingsDisabled, onPauseOnLeaveVideoChange,
+  webTheme, webThemeSaving, onWebThemeChange, cache, cacheBusy, onRefreshCache, onClearCache, onSaveCacheLimit, onOpenDownloads,
+  taskbarPlaylists, onTaskbarSettingsActive }: Props) {
   const [clearing, setClearing] = useState(false);
+  const [cacheLimitDraft, setCacheLimitDraft] = useState<string | null>(null);
   const [query, setQuery] = useState('');
+  const [category, setCategory] = useState<(typeof categories)[number]>(categories[0]);
   const searchInput = useRef<HTMLInputElement>(null);
+  const content = useRef<HTMLDivElement>(null);
+  const searching = Boolean(query.trim());
+  useEffect(() => {
+    onTaskbarSettingsActive(Boolean(content.current?.querySelector('#settings-taskbar-playlists:not([hidden])')?.closest('.settings-group:not([hidden])')));
+    return () => onTaskbarSettingsActive(false);
+  }, [category, query, onTaskbarSettingsActive]);
+  useEffect(() => { if (content.current) content.current.scrollTop = 0; }, [category, query]);
   const [pageScaleDraft, setPageScaleDraft] = useState(pageScale);
   const pageScaleTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pageScaleDraftRef = useRef(pageScale);
@@ -95,24 +149,44 @@ export function SettingsPage({ theme, onThemeChange, fontScale, onFontScaleChang
     try { await onClearCache(); }
     finally { setClearing(false); }
   }
-  const cacheSize = cache ? `${(cache.bytes / 1048576).toFixed(1)} MB / ${cache.limitBytes / 1073741824} GB` : '读取中';
+  const limitMb = cache ? cache.limitBytes / 1048576 : null;
+  const cacheLimitInput = cacheLimitDraft ?? (limitMb === null ? '' : String(limitMb));
+  const nextLimitMb = Number(cacheLimitInput);
+  const maxLimitMb = 100 * 1024;
+  const canSaveCacheLimit = cache && !cacheBusy && !clearing && Number.isInteger(nextLimitMb)
+    && nextLimitMb >= 1 && nextLimitMb <= maxLimitMb && nextLimitMb !== limitMb;
+  const cacheSize = cache && limitMb !== null
+    ? `${(cache.bytes / 1048576).toFixed(1)} MB / ${limitMb % 1024 === 0 ? `${limitMb / 1024} GB` : `${limitMb} MB`}` : '读取中';
   return <main className="settings-workspace" aria-label="设置">
     <section className="settings-page">
       <header className="settings-heading">
         <h1>设置</h1>
-        <div className="settings-search">
-          <Search size={16} aria-hidden="true" />
-          <input ref={searchInput} type="search" aria-label="搜索设置" placeholder="搜索设置" value={query}
-            onChange={event => setQuery(event.target.value)}
-            onKeyDown={event => {
-              if (event.key === 'Escape' && query) { event.preventDefault(); event.stopPropagation(); setQuery(''); }
-            }} />
-          {query && <button className="icon-button" title="清空搜索" aria-label="清空设置搜索"
-            onClick={() => { setQuery(''); searchInput.current?.focus(); }}><X size={15} /></button>}
+        <div className="settings-heading-search">
+          <div className="settings-column">
+            <div className="settings-search">
+              <Search size={16} aria-hidden="true" />
+              <input ref={searchInput} type="search" aria-label="搜索设置" placeholder="搜索设置" value={query}
+                onChange={event => setQuery(event.target.value)}
+                onKeyDown={event => {
+                  if (event.key === 'Escape' && query) { event.preventDefault(); event.stopPropagation(); setQuery(''); }
+                }} />
+              {query && <button className="icon-button" title="清空搜索" aria-label="清空设置搜索"
+                onClick={() => { setQuery(''); searchInput.current?.focus(); }}><X size={15} /></button>}
+            </div>
+          </div>
         </div>
       </header>
+      <nav className="settings-categories" aria-label="设置分类">
+        {categories.map(item => <button key={item.label} type="button" aria-current={!searching && category === item ? 'true' : undefined}
+          onClick={() => { setCategory(item); setQuery(''); }}>
+          <item.icon size={16} aria-hidden="true" /><span>{item.label}</span>
+        </button>)}
+      </nav>
+      <div className="settings-content" ref={content}>
+      <SettingsCategoryContext.Provider value={category}>
       <SettingsSearchContext.Provider value={query}>
-      <div className="settings-groups">
+      <div className="settings-column settings-groups">
+      <h2 className="settings-category-title">{searching ? '搜索结果' : category.label}</h2>
       <AccountSettings />
       <SettingsGroup id="settings-appearance-title" title="外观">
         <SettingsRow searchText={`应用字体 字体选择 字体样式 字形 font family 微软雅黑 宋体 楷体 黑体 系统字体 ${fontFamily}`}>
@@ -168,6 +242,50 @@ export function SettingsPage({ theme, onThemeChange, fontScale, onFontScaleChang
       </SettingsGroup>
 
       <SettingsGroup id="settings-playlist-display-title" title="歌单展示">
+        <SettingsRow searchText="进入歌单时打乱歌曲 歌单 随机展示 歌曲顺序 洗牌">
+          <div className="settings-label"><strong>进入歌单时打乱歌曲</strong><span>适用于我的歌单和网易云歌单。关闭后恢复原顺序，可继续手动排序。</span></div>
+          <button className={`toggle ${shufflePlaylistTracks ? 'on' : ''}`} role="switch" aria-label="进入歌单时打乱歌曲"
+            aria-checked={shufflePlaylistTracks} disabled={shufflePlaylistTracksSaving}
+            onClick={() => onShufflePlaylistTracksChange(!shufflePlaylistTracks)}><span /></button>
+        </SettingsRow>
+        <SettingsRow searchText="歌单操作按钮 风格 显示 默认 极简 图标 文字 工具栏">
+          <div className="settings-label"><strong>歌单操作按钮</strong></div>
+          <div className="settings-segmented" role="group" aria-label="歌单操作按钮">
+            <button aria-pressed={!playlistIconButtons} className={!playlistIconButtons ? 'active' : ''}
+              disabled={playlistIconButtonsSaving} onClick={() => onPlaylistIconButtonsChange(false)}>默认</button>
+            <button aria-pressed={playlistIconButtons} className={playlistIconButtons ? 'active' : ''}
+              disabled={playlistIconButtonsSaving} onClick={() => onPlaylistIconButtonsChange(true)}>极简</button>
+          </div>
+        </SettingsRow>
+        <SettingsRow searchText="网易云歌曲列表 歌单 分页 页码 整张歌单 不分页 50 首 连续滚动" className="settings-playlist-display">
+          <div className="settings-label"><strong>网易云歌曲列表</strong></div>
+          <div className="settings-segmented" role="group" aria-label="网易云歌曲列表展示方式">
+            <button aria-pressed={!neteaseFullPlaylist} className={!neteaseFullPlaylist ? 'active' : ''}
+              disabled={neteaseFullPlaylistSaving} onClick={() => onNeteaseFullPlaylistChange(false)}>每页 50 首</button>
+            <button aria-pressed={neteaseFullPlaylist} className={neteaseFullPlaylist ? 'active' : ''}
+              disabled={neteaseFullPlaylistSaving} onClick={() => onNeteaseFullPlaylistChange(true)}>整张歌单</button>
+          </div>
+        </SettingsRow>
+        <SettingsRow searchText="最近播放的歌单置顶 歌单排序 按播放时间 自动排序 最近使用">
+          <div className="settings-label"><strong>最近播放的歌单置顶</strong><span>播放后将歌单移到列表顶部，关闭后恢复手动顺序。</span></div>
+          <button className={`toggle ${recentPlaylistsFirst ? 'on' : ''}`} role="switch" aria-label="最近播放的歌单置顶"
+            aria-checked={recentPlaylistsFirst} disabled={recentPlaylistsFirstSaving}
+            onClick={() => onRecentPlaylistsFirstChange(!recentPlaylistsFirst)}><span /></button>
+        </SettingsRow>
+        <SettingsRow searchText="歌曲悬停样式 歌单 鼠标 高亮 轻移 掠光 轻跳 跳跃 动效 动画 关闭" className="settings-playlist-display">
+          <div className="settings-label"><strong>歌曲悬停样式</strong></div>
+          <div className="settings-segmented settings-hover-styles" role="group" aria-label="歌曲悬停样式">
+            {([
+              { value: 'highlight', label: '高亮' },
+              { value: 'glide', label: '轻移' },
+              { value: 'sweep', label: '掠光' },
+              { value: 'bounce', label: '轻跳' },
+              { value: 'off', label: '关闭' },
+            ] as const).map(({ value, label }) => <button key={value} className={trackHoverStyle === value ? 'active' : ''}
+              type="button" aria-pressed={trackHoverStyle === value} disabled={trackHoverStyleSaving}
+              onClick={() => onTrackHoverStyleChange(value)}>{label}</button>)}
+          </div>
+        </SettingsRow>
         <SettingsRow searchText="拖动排序动效 歌单 歌曲 移动 避让 动画 排列 拖拽">
           <div className="settings-label"><strong>拖动排序动效</strong></div>
           <button className={`toggle ${reorderAnimation ? 'on' : ''}`} role="switch" aria-label="拖动排序动效"
@@ -205,6 +323,18 @@ export function SettingsPage({ theme, onThemeChange, fontScale, onFontScaleChang
       </SettingsGroup>
 
       <SettingsGroup id="settings-playback-title" title="播放">
+        <SettingsRow searchText="自动跳过失效歌曲 网易云 版权 下架 试听 无法播放">
+          <div className="settings-label"><strong>自动跳过网易云失效歌曲</strong><span>遇到明确下架、版权受限或仅可试听的歌曲时继续播放下一首。</span></div>
+          <button className={`toggle ${skipUnavailable ? 'on' : ''}`} role="switch" aria-label="自动跳过网易云失效歌曲"
+            aria-checked={skipUnavailable} disabled={skipUnavailableSaving}
+            onClick={() => onSkipUnavailableChange(!skipUnavailable)}><span /></button>
+        </SettingsRow>
+        <SettingsRow searchText="滚轮控制音量和进度 鼠标 滑条 快进 快退 任务栏">
+          <div className="settings-label"><strong>滚轮控制音量和进度</strong><span>悬停在音量条或进度条上滚动鼠标滚轮</span></div>
+          <button className={`toggle ${wheelControls ? 'on' : ''}`} role="switch" aria-label="滚轮控制音量和进度"
+            aria-checked={wheelControls} disabled={wheelControlsSaving}
+            onClick={() => onWheelControlsChange(!wheelControls)}><span /></button>
+        </SettingsRow>
         <SettingsRow searchText="离开视频页时暂停播放 退出视频 B站">
           <div className="settings-label"><strong>离开视频页时暂停播放</strong></div>
           <button className={`toggle ${pauseOnLeaveVideo ? 'on' : ''}`} role="switch" aria-label="离开视频页时暂停播放"
@@ -219,7 +349,7 @@ export function SettingsPage({ theme, onThemeChange, fontScale, onFontScaleChang
         </SettingsRow>
       </SettingsGroup>
 
-      <TaskbarPopupSettings />
+      <TaskbarPopupSettings playlists={taskbarPlaylists} />
       <GlobalShortcutSettings />
       <NeteaseRefreshSettings />
       <LibrarySyncSettings />
@@ -230,7 +360,21 @@ export function SettingsPage({ theme, onThemeChange, fontScale, onFontScaleChang
       <NeteaseLocalSettings />
 
       <SettingsGroup id="settings-cache-title" title="播放缓存">
-        <SettingsRow searchText="临时音频缓存 自动管理的缓存可清理 已下载歌曲和本地文件不会受影响 刷新缓存用量 清空缓存 清理 存储 空间">
+        <SettingsRow className="settings-cache-row" searchText="缓存容量上限 自定义大小 最大空间 限制 MB GB 播放缓存">
+          <div className="settings-label"><strong>缓存容量上限</strong><span>超出上限时，优先清理最久未使用的缓存。</span></div>
+          <form className="settings-cache-limit" onSubmit={event => {
+            event.preventDefault();
+            if (canSaveCacheLimit) void onSaveCacheLimit(nextLimitMb).then(saved => { if (saved) setCacheLimitDraft(null); });
+          }}>
+            <label className="settings-number-control">
+              <input type="number" min={1} max={maxLimitMb} step={1} aria-label="缓存容量上限（MB）"
+                value={cacheLimitInput} disabled={!cache || cacheBusy || clearing} onChange={event => setCacheLimitDraft(event.target.value)} />
+              <span>MB</span>
+            </label>
+            <button className="command" type="submit" disabled={!canSaveCacheLimit}>应用</button>
+          </form>
+        </SettingsRow>
+        <SettingsRow className="settings-cache-row" searchText="临时音频缓存 自动管理的缓存可清理 已下载歌曲和本地文件不会受影响 刷新缓存用量 清空缓存 清理 存储 空间">
           <div className="settings-label"><strong>临时音频缓存</strong><span>自动管理的缓存可清理；已下载歌曲和本地文件不会受影响</span></div>
           <div className="settings-cache-actions">
             <output aria-live="polite">{cacheSize}</output>
@@ -245,6 +389,8 @@ export function SettingsPage({ theme, onThemeChange, fontScale, onFontScaleChang
       <div className="settings-search-empty" role="status"><Search size={28} /><p>没有找到匹配的设置</p></div>
       </div>
       </SettingsSearchContext.Provider>
+      </SettingsCategoryContext.Provider>
+      </div>
     </section>
   </main>;
 }

@@ -85,7 +85,8 @@ try {
   };
   for (const style of ['horizontal', 'vertical', 'diagonal', 'vortex']) {
     await reveal();
-    await page.getByRole('combobox', { name: '灵感样式' }).selectOption(style);
+    await page.getByRole('combobox', { name: '灵感样式' }).click();
+    await page.getByRole('listbox', { name: '灵感样式' }).locator(`[data-value="${style}"]`).click();
     await page.waitForTimeout(2500);
     results.push(await sample(style));
     console.log(JSON.stringify(results.at(-1)));

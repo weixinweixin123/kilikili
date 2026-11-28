@@ -231,6 +231,33 @@ test('stream resolver enforces permissions and exact official identity without a
   await assert.rejects(service.stream('https://evil.test/a.mp3'), /无效/);
   assert.ok(calls.every(call => call.name === 'song_url_v1' && call.input.level === 'standard' && call.input.crypto === 'weapi'));
 });
+
+test('cleanup and playback distinguish unavailable songs from membership, incomplete metadata and throttling', async () => {
+  let detailCode = 200;
+  const { service } = fixture({
+    song_detail: () => ok({ code: detailCode, songs: [song(1), song(2), song(3)], privileges: [
+      { id: 1, st: -200, pl: 0 }, { id: 2, st: 0, pl: 0, fee: 1 }, { id: 3, st: 0, pl: 128000 },
+    ] }),
+    song_url_v1: ({ id }) => ok({ data: [{ id, code: 404, url: null }] }),
+  });
+  const [one, two, three, four] = [1, 2, 3, 4].map(id => track(id).url);
+  assert.deepEqual((await service.checkTracks([one, two, three, four])).map(result => result.status),
+    ['invalid', 'unknown', 'valid', 'unknown']);
+  await assert.rejects(service.stream(one), { code: 'NETEASE_TRACK_UNAVAILABLE' });
+  await assert.rejects(service.stream(two), error => error.code !== 'NETEASE_TRACK_UNAVAILABLE' && /暂不可播放/.test(error.message));
+  detailCode = 429;
+  await assert.rejects(service.stream(one), { code: 'NETEASE_RATE_LIMITED' });
+});
+
+test('cloud cleanup reads the entire owned playlist identity list without requiring complete song details', async () => {
+  const { service, calls } = fixture({
+    login_status: () => ok({ data: { profile: { userId: 42 } } }),
+    playlist_detail: () => ok({ playlist: { id: 99, creator: { userId: 42 }, trackIds: [{ id: 9 }, { id: 8 }] } }),
+  });
+  assert.deepEqual(await service.cleanupPlaylist({ account: '42', id: '99' }), [track(9).url, track(8).url]);
+  assert.deepEqual(calls.map(call => call.name), ['login_status', 'playlist_detail']);
+  await assert.rejects(service.cleanupPlaylist({ account: '43', id: '99' }), /账号已变更/);
+});
 test('errors and timeouts are sanitized; private response and cookie never escape', async () => {
   for (const endpoint of [
     () => Promise.reject({ body: { code: 301 }, cookie: 'MUSIC_U=secret' }),

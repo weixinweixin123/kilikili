@@ -90,55 +90,57 @@ async function scanNeteaseLocal({ defaults, database, directories = [], excluded
     if (visited.has(fileKey(directory))) return;
     visited.add(fileKey(directory));
     let children;
-    try { children = await fs.readdir(directory, { withFileTypes: true }); }
+    try { children = await fs.opendir(directory); }
     catch { errors++; return; }
-    for (const child of children) {
-      if (++entries > maxEntries || audioFiles >= maxFiles) { truncated = true; return; }
-      if (child.isSymbolicLink()) continue;
-      const file = path.join(directory, child.name);
-      if (child.isDirectory()) { await walk(file, root, depth + 1); continue; }
-      if (!child.isFile()) continue;
-      const extension = path.extname(file).toLowerCase();
-      if (!EXTENSIONS.has(extension) || seen.has(fileKey(file))) continue;
-      seen.add(fileKey(file)); audioFiles++;
-      try {
-        const real = await fs.realpath(file);
-        if (!inside(root, real)) continue;
-        const stat = await fs.stat(real);
-        if (!stat.isFile() || stat.size < 12 || stat.size > 2 * 1024 ** 3) continue;
-        const old = cached.get(fileKey(real));
-        if (old && old.size === stat.size && old.mtimeMs === stat.mtimeMs) { records.push({ ...old, root }); continue; }
-        if (extension === '.ncm') {
-          const metadata = await readNcmMetadata(real);
-          if (metadata.id || metadata.title && metadata.artists.length && metadata.duration > 0) {
-            records.push({ file: real, root, size: stat.size, mtimeMs: stat.mtimeMs, ...metadata });
-          } else encrypted++;
-          continue;
-        }
-        // Content detection avoids selecting the MP3 parser for FLAC files named .mp3.
-        const tokenizer = await fromFile(real, { regularFileOnly: true });
-        delete tokenizer.fileInfo.path;
-        let metadata;
-        try { metadata = await parseFromTokenizer(tokenizer, { skipCovers: true, duration: false }); }
-        finally { await tokenizer.close(); }
-        if (!metadata.format.container || !metadata.format.codec) continue;
-        const title = metadata.common.title || '';
-        const artists = metadata.common.artists || (metadata.common.artist ? metadata.common.artist.split(/\s*\/\s*|;\s*/) : []);
-        let id = embeddedId(metadata);
-        if (id === 'conflict') continue;
-        const matching = (dbFiles.get(key(path.basename(real))) || []).filter(row =>
-          Number(row.filesize) === stat.size && (!title || key(row.title) === key(title)));
-        const databaseIds = new Set(matching.map(row => String(row.tid)));
-        if (id && databaseIds.size && !databaseIds.has(id)) continue;
-        if (!id && databaseIds.size > 1) continue;
-        const row = matching[0];
-        if (!id && databaseIds.size === 1) id = [...databaseIds][0];
-        const record = { file: real, root, size: stat.size, mtimeMs: stat.mtimeMs, id,
-          title: title || row?.title || '', artists: artists.length ? artists : String(row?.artist || '').split(',').filter(Boolean),
-          duration: Number(metadata.format.duration) || Number(row?.duration) / 1000 || 0 };
-        if (id || record.title && record.artists.length && record.duration > 0) records.push(record);
-      } catch { if (extension === '.ncm') encrypted++; else errors++; }
-    }
+    try {
+      for await (const child of children) {
+        if (++entries > maxEntries || audioFiles >= maxFiles) { truncated = true; return; }
+        if (child.isSymbolicLink()) continue;
+        const file = path.join(directory, child.name);
+        if (child.isDirectory()) { await walk(file, root, depth + 1); continue; }
+        if (!child.isFile()) continue;
+        const extension = path.extname(file).toLowerCase();
+        if (!EXTENSIONS.has(extension) || seen.has(fileKey(file))) continue;
+        seen.add(fileKey(file)); audioFiles++;
+        try {
+          const real = await fs.realpath(file);
+          if (!inside(root, real)) continue;
+          const stat = await fs.stat(real);
+          if (!stat.isFile() || stat.size < 12 || stat.size > 2 * 1024 ** 3) continue;
+          const old = cached.get(fileKey(real));
+          if (old && old.size === stat.size && old.mtimeMs === stat.mtimeMs) { records.push({ ...old, root }); continue; }
+          if (extension === '.ncm') {
+            const metadata = await readNcmMetadata(real);
+            if (metadata.id || metadata.title && metadata.artists.length && metadata.duration > 0) {
+              records.push({ file: real, root, size: stat.size, mtimeMs: stat.mtimeMs, ...metadata });
+            } else encrypted++;
+            continue;
+          }
+          // Content detection avoids selecting the MP3 parser for FLAC files named .mp3.
+          const tokenizer = await fromFile(real, { regularFileOnly: true });
+          delete tokenizer.fileInfo.path;
+          let metadata;
+          try { metadata = await parseFromTokenizer(tokenizer, { skipCovers: true, duration: false }); }
+          finally { await tokenizer.close(); }
+          if (!metadata.format.container || !metadata.format.codec) continue;
+          const title = metadata.common.title || '';
+          const artists = metadata.common.artists || (metadata.common.artist ? metadata.common.artist.split(/\s*\/\s*|;\s*/) : []);
+          let id = embeddedId(metadata);
+          if (id === 'conflict') continue;
+          const matching = (dbFiles.get(key(path.basename(real))) || []).filter(row =>
+            Number(row.filesize) === stat.size && (!title || key(row.title) === key(title)));
+          const databaseIds = new Set(matching.map(row => String(row.tid)));
+          if (id && databaseIds.size && !databaseIds.has(id)) continue;
+          if (!id && databaseIds.size > 1) continue;
+          const row = matching[0];
+          if (!id && databaseIds.size === 1) id = [...databaseIds][0];
+          const record = { file: real, root, size: stat.size, mtimeMs: stat.mtimeMs, id,
+            title: title || row?.title || '', artists: artists.length ? artists : String(row?.artist || '').split(',').filter(Boolean),
+            duration: Number(metadata.format.duration) || Number(row?.duration) / 1000 || 0 };
+          if (id || record.title && record.artists.length && record.duration > 0) records.push(record);
+        } catch { if (extension === '.ncm') encrypted++; else errors++; }
+      }
+    } catch { errors++; }
   }
   for (const root of roots) {
     await walk(root, root, 0);

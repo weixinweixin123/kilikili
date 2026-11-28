@@ -1,17 +1,19 @@
 import { useEffect, useRef, useState } from 'react';
 import { formatTime } from '../shared/bilibili.mjs';
+import { seekWheelStep, useRangeWheel } from './useRangeWheel';
 
 interface Props {
   time: number;
   duration: number;
   displayDuration: number;
   disabled: boolean;
+  wheelEnabled: boolean;
   onSeek(value: number): Promise<boolean>;
 }
 
 const seekKeys = new Set(['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown']);
 
-export function SeekBar({ time, duration, displayDuration, disabled, onSeek }: Props) {
+export function SeekBar({ time, duration, displayDuration, disabled, wheelEnabled, onSeek }: Props) {
   const [preview, setPreview] = useState<number | null>(null);
   const [submitted, setSubmitted] = useState<{ id: number; value: number; started: number; acknowledged: boolean } | null>(null);
   const submissionId = useRef(0);
@@ -57,9 +59,14 @@ export function SeekBar({ time, duration, displayDuration, disabled, onSeek }: P
     return () => window.removeEventListener('blur', cancel);
   }, []);
   const displayed = Math.max(0, Math.min(preview ?? submitted?.value ?? time, duration || 1));
+  const range = useRangeWheel(wheelEnabled && !disabled && duration > 0, direction => {
+    if (interaction.current) return;
+    const value = Math.max(0, Math.min(duration, Math.round((displayed + direction * seekWheelStep) * 10) / 10));
+    if (value !== displayed) submit(value);
+  });
   return <div className="progress-row">
     <time>{formatTime(displayed)}</time>
-    <input aria-label="播放进度" type="range" min="0" max={duration || 1} step="0.1" value={displayed} disabled={disabled}
+    <input ref={range} aria-label="播放进度" type="range" min="0" max={duration || 1} step="0.1" value={displayed} disabled={disabled}
       style={{ '--progress': `${duration ? displayed / duration * 100 : 0}%` } as React.CSSProperties}
       onPointerDown={event => {
         if (event.button !== 0 || disabled) return;

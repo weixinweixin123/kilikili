@@ -15,10 +15,11 @@ function createLibraryStore(filePath) {
     if (value?.version !== 1 || !Array.isArray(value.playlists)) throw invalid();
     const { normalizeLibrary } = await schema;
     const normalized = normalizeLibrary(value);
+    const trackCounts = new Map(normalized.playlists.map(list => [list.id, list.tracks.length]));
     // Disk data must not silently lose playlists or tracks during normalization.
     if (new Set(value.playlists.map(item => item?.id)).size !== value.playlists.length ||
         !value.playlists.every(item => item && Array.isArray(item.tracks) &&
-          normalized.playlists.some(list => list.id === item.id && list.tracks.length === item.tracks.length))) throw invalid();
+          trackCounts.get(item.id) === item.tracks.length)) throw invalid();
     if ('trash' in value && (!Array.isArray(value.trash) || value.trash.length !== normalized.trash.length)) throw invalid();
     return normalized;
   }
@@ -33,8 +34,10 @@ function createLibraryStore(filePath) {
   async function writeAtomic(target, value) {
     await fs.mkdir(path.dirname(target), { recursive: true });
     const temporaryPath = `${target}.${randomUUID()}.tmp`;
+    const handle = await fs.open(temporaryPath, 'wx');
     try {
-      await fs.writeFile(temporaryPath, JSON.stringify(value), 'utf8');
+      try { await handle.writeFile(JSON.stringify(value), 'utf8'); }
+      finally { await handle.close(); }
       await fs.rename(temporaryPath, target);
     } catch (error) {
       await fs.rm(temporaryPath, { force: true }).catch(() => {});

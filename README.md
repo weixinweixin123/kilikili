@@ -1,6 +1,6 @@
 # kilikili
 
-面向 Windows 的听歌与伴奏练唱桌面应用。K歌、听歌独立页面切换；视频来自 B站，听歌另支持本地音频和网易云音乐。
+Windows 版提供听歌和伴奏练唱，安卓预览版提供在线听歌。Windows 版的 K歌、听歌支持独立页面切换，视频来自 B 站，听歌另支持本地音频和网易云音乐。
 
 ## 使用
 
@@ -16,6 +16,12 @@
 这两个打包命令成功后都会自动创建或更新桌面的“kilikili（最新版）”快捷方式，指向本次生成的应用。使用独立版本目录时，可运行 `node scripts/update-desktop-shortcut.mjs "应用路径/kilikili.exe"` 更新快捷方式。
 
 浏览器预览：`npm run dev:web`。仅用于查看界面，B站播放和音频接入依赖桌面版。
+
+## 安卓预览版
+
+适用于 Android 8.0 及以上、使用较新系统 WebView 的设备。提供网易云播放、时间轴歌词和本机歌单管理，也可以通过 BV 号或视频链接加入 B 站内容。B 站应用内播放取决于音轨服务器是否允许访问，失败时可点「打开来源」。可把 Windows 版在「歌单与设置同步」中导出的 JSON 文件传到手机，再在安卓版「设置 → 导入并合并歌单」中打开。备份交换的范围为歌单和其中的在线歌曲。
+
+在 Windows 上安装 JDK 21、Android SDK Platform 35 和 Build Tools 35.0.0，配置 `JAVA_HOME` 和 `ANDROID_HOME`，然后运行 `npm ci` 和 `npm run package:android`。APK 生成在 `release/android/`。本机构建用预览密钥签名，保留用户目录下的 `.android/kilikili-preview.keystore` 可继续构建能覆盖安装的预览版。
 
 ## 应用更新
 

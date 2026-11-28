@@ -47,6 +47,7 @@ test('updates use an encrypted per-device credential and install only after expl
   assert.equal(updater.autoInstallOnAppQuit, false);
   assert.equal(updater.allowDowngrade, false);
   assert.equal(updater.allowPrerelease, false);
+  assert.equal(updater.disableWebInstaller, true);
 
   const restarted = createAppUpdates(options);
   assert.equal((await restarted.check()).latestVersion, '0.3.0');
@@ -68,6 +69,13 @@ test('update failures allow retry, reject missing installer checksums, and redac
   assert.doesNotMatch((await updates.check()).error, /github_pat_/);
   updater.checkForUpdates = async () => ({ isUpdateAvailable: true, updateInfo: { version: '0.3.0' } });
   assert.match((await updates.check()).error, /校验/);
+  updater.checkForUpdates = async () => {
+    const result = await check();
+    result.updateInfo.files.unshift({ url: 'notes.txt', sha512: result.updateInfo.files[0].sha512 });
+    return result;
+  };
+  assert.match((await updates.check()).error, /校验/);
+  assert.equal((await updates.download()).phase, 'idle');
   updater.checkForUpdates = check;
   await updates.check();
   updater.downloadUpdate = async () => { throw new Error(token); };

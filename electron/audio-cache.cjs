@@ -1,8 +1,13 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
+const { readJson, writeJson } = require('./library-sync.cjs');
+const { MAX_AUDIO_BYTES } = require('./audio-download.cjs');
 
-const DEFAULT_LIMIT = 1024 * 1024 * 1024;
+const MB = 1024 * 1024;
+const DEFAULT_LIMIT = 1024 * MB;
+const MAX_LIMIT_MB = 100 * 1024;
+const validLimitMb = value => Number.isInteger(value) && value >= 1 && value <= MAX_LIMIT_MB;
 
 // Only complete files enter the index. All mutations run in order, including clear.
 function createAudioCache({ directory, canonicalVideoUrl, transfer, limitBytes = DEFAULT_LIMIT, now = Date.now, shouldSkip = async () => false }) {
@@ -15,11 +20,12 @@ function createAudioCache({ directory, canonicalVideoUrl, transfer, limitBytes =
   const indexPath = path.join(directory, 'index.json');
   const ready = (async () => {
     await fs.mkdir(directory, { recursive: true });
-    const saved = await fs.readFile(indexPath, 'utf8').then(JSON.parse).catch(() => null);
+    const saved = await readJson(indexPath).catch(() => null);
+    if (validLimitMb(saved?.limitMb)) limitBytes = saved.limitMb * MB;
     for (const item of Array.isArray(saved?.entries) ? saved.entries : []) {
       const url = canonicalVideoUrl(item?.url);
       if (!url || url !== item.url || !Number.isFinite(item.used) || item.discard) continue;
-      const stat = await fs.stat(file(url)).catch(() => null);
+      const stat = await fs.lstat(file(url)).catch(() => null);
       if (stat?.isFile() && stat.size > 0 && stat.size <= limitBytes && stat.size === item.bytes) {
         entries.set(url, { url, bytes: stat.size, used: item.used });
       }
@@ -40,10 +46,10 @@ function createAudioCache({ directory, canonicalVideoUrl, transfer, limitBytes =
     return result;
   };
   const bytes = () => [...entries.values()].reduce((sum, item) => sum + item.bytes, 0);
-  async function save() {
-    await fs.writeFile(`${indexPath}.tmp`, JSON.stringify({ version: 1, entries: [...entries.values()] }));
-    await fs.rename(`${indexPath}.tmp`, indexPath);
+  async function save(limitMb = limitBytes / MB) {
+    await writeJson(indexPath, { version: 1, limitMb, entries: [...entries.values()] });
   }
+  const stats = () => ({ bytes: bytes(), count: entries.size, limitBytes, active: active?.url || '' });
   async function remove(url) {
     await fs.unlink(file(url)).catch(error => { if (error.code !== 'ENOENT') throw error; });
     entries.delete(url);
@@ -51,7 +57,8 @@ function createAudioCache({ directory, canonicalVideoUrl, transfer, limitBytes =
   async function trim() {
     let changed = false, total = bytes();
     const candidates = [...entries.values()];
-    if (total > limitBytes) candidates.sort((a, b) => a.used - b.used);
+    if (total > limitBytes) candidates.sort((a, b) =>
+      Number(b.bytes > limitBytes) - Number(a.bytes > limitBytes) || a.used - b.used);
     for (const entry of candidates) {
       if (entry.url !== pinned && (total > limitBytes || entry.discard)) {
         await remove(entry.url); total -= entry.bytes; changed = true;
@@ -74,7 +81,7 @@ function createAudioCache({ directory, canonicalVideoUrl, transfer, limitBytes =
         if (!shouldDownload) return;
         const audio = await transfer.resolve(url, task);
         task.controller.signal.throwIfAborted();
-        task.limitBytes = limitBytes;
+        task.limitBytes = Math.min(limitBytes, MAX_AUDIO_BYTES);
         await transfer.save(audio, file(url), task);
         await serial(async () => {
           if (task.controller.signal.aborted || task.generation !== generation || disposed || await shouldSkip(url)) {
@@ -82,6 +89,10 @@ function createAudioCache({ directory, canonicalVideoUrl, transfer, limitBytes =
             return;
           }
           const stat = await fs.stat(file(url));
+          if (stat.size > limitBytes) {
+            await fs.unlink(file(url));
+            return;
+          }
           entries.set(url, { url, bytes: stat.size, used: now() });
           await trim();
           await save();
@@ -103,7 +114,7 @@ function createAudioCache({ directory, canonicalVideoUrl, transfer, limitBytes =
       return serial(async () => {
         if (!url || disposed) return null;
         const entry = entries.get(url);
-        const stat = entry && await fs.stat(file(url)).catch(() => null);
+        const stat = entry && await fs.lstat(file(url)).catch(() => null);
         if (!entry || entry.discard || !stat?.isFile() || stat.size !== entry.bytes) {
           if (entry && !entry.discard) { entries.delete(url); await save(); }
           return null;
@@ -141,7 +152,18 @@ function createAudioCache({ directory, canonicalVideoUrl, transfer, limitBytes =
       if (active && urls.has(active.url)) active.controller.abort();
     },
     async stats() {
-      return serial(() => ({ bytes: bytes(), count: entries.size, limitBytes, active: active?.url || '' }));
+      return serial(stats);
+    },
+    async setLimitMb(value) {
+      if (!validLimitMb(value)) throw new Error('缓存上限必须是 1 到 102400 MB 之间的整数');
+      return serial(async () => {
+        if (value * MB !== limitBytes) {
+          await save(value);
+          limitBytes = value * MB;
+        }
+        if (await trim()) await save();
+        return stats();
+      });
     },
     async clear() {
       clearing = true;

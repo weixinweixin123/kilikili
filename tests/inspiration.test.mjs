@@ -49,20 +49,43 @@ test('style preference accepts only supported styles and defaults safely', () =>
   for (const invalid of ['', null, 'spiral', {}, 4]) assert.equal(normalizeInspirationStyle(invalid), 'horizontal');
 });
 
-test('conveyor geometry fills its cross axis and rotated planes include every viewport corner', () => {
-  for (const [width, height] of [[600, 480], [760, 560], [1480, 940], [1920, 1080], [480, 900]]) {
+test('conveyor planes cover the viewport at all four corners, including with perspective', () => {
+  for (const [width, height] of [[600, 480], [760, 560], [1480, 940], [1920, 1080], [480, 900], [3440, 1440]]) {
     for (const style of ['horizontal', 'vertical', 'diagonal']) {
       const geometry = inspirationGeometry(width, height, style);
       const cross = geometry.vertical ? geometry.planeWidth : geometry.planeHeight;
-      assert.ok(Math.abs(geometry.lanes * geometry.coverSize + (geometry.lanes - 1) * 16 - cross) < .001);
+      let edge = -16;
+      for (const row of geometry.rows) {
+        assert.ok(Math.abs(row.offset - edge - 16) < .001, 'glow and cover rows share the same geometry');
+        edge = row.offset + geometry.coverSize;
+      }
+      assert.ok(Math.abs(edge - cross) < .001);
+      assert.ok(geometry.rows.some(row => row.keyboard));
       const angle = geometry.angle * Math.PI / 180;
+      const tilt = geometry.tilt * Math.PI / 180;
+      const project = (x, y) => {
+        const w = geometry.perspective ? 1 - y * Math.sin(tilt) / geometry.perspective : 1;
+        assert.ok(w > 0, 'the plane stays in front of the camera');
+        return [(x * Math.cos(angle) - y * Math.cos(tilt) * Math.sin(angle)) / w,
+          (x * Math.sin(angle) + y * Math.cos(tilt) * Math.cos(angle)) / w];
+      };
+      const { planeTop, planeHeight, planeWidth } = geometry;
+      const topLeft = project(-planeWidth / 2, planeTop), topRight = project(planeWidth / 2, planeTop);
+      const bottomRight = project(planeWidth / 2, planeTop + planeHeight), bottomLeft = project(-planeWidth / 2, planeTop + planeHeight);
+      const corners = [topLeft, topRight, bottomRight, bottomLeft];
       for (const x of [-width / 2, width / 2]) {
         for (const y of [-height / 2, height / 2]) {
-          const localX = x * Math.cos(angle) + y * Math.sin(angle);
-          const localY = -x * Math.sin(angle) + y * Math.cos(angle);
-          assert.ok(Math.abs(localX) <= geometry.planeWidth / 2);
-          assert.ok(Math.abs(localY) <= geometry.planeHeight / 2);
+          assert.ok(corners.every(([ax, ay], index) => {
+            const [bx, by] = corners[(index + 1) % corners.length];
+            return (bx - ax) * (y - ay) - (by - ay) * (x - ax) >= -0.001;
+          }), `${style} covers ${x}, ${y}`);
         }
+      }
+      if (style === 'diagonal') {
+        assert.ok(bottomRight[0] - bottomLeft[0] > (topRight[0] - topLeft[0]) * 1.5);
+        assert.ok(Math.abs(bottomLeft[1] - topLeft[1] - bottomRight[1] + topRight[1]) > 1,
+          'side edges converge in perspective');
+        assert.ok(geometry.rows.length * 3 * (Math.ceil(geometry.length / (geometry.coverSize + 16)) + 2) < 600);
       }
     }
   }

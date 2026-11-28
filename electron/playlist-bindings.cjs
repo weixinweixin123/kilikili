@@ -1,6 +1,5 @@
-const fs = require('node:fs/promises');
-const path = require('node:path');
 const { randomUUID } = require('node:crypto');
+const { readJson, writeJson } = require('./library-sync.cjs');
 const schema = import('../shared/playlist-bindings.mjs');
 const library = import('../shared/library.mjs');
 
@@ -16,8 +15,7 @@ function createPlaylistBindings({ filePath, librarySync, providers, onChange = (
   async function load() {
     return loading ||= (async () => {
       try {
-        if ((await fs.stat(filePath)).size > 32 * 1024 * 1024) throw new Error('oversize');
-        const value = JSON.parse(await fs.readFile(filePath, 'utf8'));
+        const value = await readJson(filePath);
         const { bindingSourceId, MAX_BOUND_TRACKS } = await schema;
         const { canonicalTrackUrl } = await library;
         if (value?.version !== 1 || !Array.isArray(value.bindings) || value.bindings.length > 100) throw new Error('format');
@@ -35,11 +33,9 @@ function createPlaylistBindings({ filePath, librarySync, providers, onChange = (
       } catch (error) { if (error.code !== 'ENOENT') throw new Error('歌单绑定配置读取失败，原文件已保留'); }
     })();
   }
-  async function persist(next = entries) {
-    await fs.mkdir(path.dirname(filePath), { recursive: true });
-    const temporary = `${filePath}.${randomUUID()}.tmp`;
-    try { await fs.writeFile(temporary, JSON.stringify({ version: 1, bindings: next }), 'utf8'); await fs.rename(temporary, filePath); }
-    finally { await fs.rm(temporary, { force: true }).catch(() => {}); }
+  async function persist(next) {
+    await writeJson(filePath, { version: 1, bindings: next });
+    entries = next;
   }
   function schedule(delay = intervalMs) {
     if (timer) clearTimer(timer);
@@ -70,11 +66,10 @@ function createPlaylistBindings({ filePath, librarySync, providers, onChange = (
       added = merged.added;
       return !added ? current : { ...current, playlists: current.playlists.map(list => list === playlist ? { ...list, tracks: merged.tracks } : list) };
     });
-    if (!exists) { entries = entries.filter(item => item !== entry); await persist(); return; }
+    if (!exists) { await persist(entries.filter(item => item !== entry)); return; }
     const next = { ...entry, name: String(result.name || entry.name).slice(0, 100), seen: allSeen,
       lastCheckedAt: now(), added, unavailable: Math.max(0, Number(result.unavailable) || 0), error: '' };
     await persist(entries.map(item => item === entry ? next : item));
-    entries = entries.map(item => item === entry ? next : item);
   }
   function sync(playlistId) {
     return serial(async () => {
@@ -84,10 +79,11 @@ function createPlaylistBindings({ filePath, librarySync, providers, onChange = (
         for (const entry of [...entries]) {
           if (disposed) break;
           if (playlistId && entry.playlistId !== playlistId) continue;
-          if (!(await librarySync.loadLibrary()).library?.playlists.some(list => list.id === entry.playlistId)) {
-            entries = entries.filter(item => item !== entry); await persist(); continue;
+          try {
+            const { library } = await librarySync.loadLibrary();
+            if (library?.playlists.some(list => list.id === entry.playlistId)) await refresh(entry);
+            else await persist(entries.filter(item => item !== entry));
           }
-          try { await refresh(entry); }
           catch (error) { entry.error = error.message || '绑定更新失败，请重试'; }
           notify();
         }
@@ -110,12 +106,12 @@ function createPlaylistBindings({ filePath, librarySync, providers, onChange = (
       if (entries.length >= 100) throw new Error('最多绑定 100 个来源');
       const entry = { id: randomUUID(), playlistId: input.playlistId, provider: input.provider, sourceId, name: '', seen: [], lastCheckedAt: 0, added: 0, unavailable: 0, error: '' };
       // Persist the binding first, so an initial network failure remains visible and can retry.
-      await persist([...entries, entry]); entries.push(entry); busy = true; notify();
+      await persist([...entries, entry]); busy = true; notify();
       try { await refresh(entry); } catch (error) { entry.error = error.message || '初次导入失败，请重试'; }
       finally { busy = false; notify(); schedule(); }
       return status();
     }),
-    remove: id => serial(async () => { const next = entries.filter(entry => entry.id !== id); await persist(next); entries = next; notify(); schedule(); return status(); }),
+    remove: id => serial(async () => { await persist(entries.filter(entry => entry.id !== id)); notify(); schedule(); return status(); }),
     sync,
     async start() { await load(); started = true; schedule(5000); },
     async dispose() { disposed = true; if (timer) clearTimer(timer); await tail; },

@@ -7,17 +7,22 @@ import { createRequire } from 'node:module';
 import { normalizeWorkspace } from '../shared/listening.mjs';
 const { createWorkspaceStore, normalizeWindowState, fitWindowBounds } = createRequire(import.meta.url)('../electron/workspace-store.cjs');
 
-test('workspace preferences and dormant queue survive serialized saves and store recreation', async t => {
+test('workspace preferences, queue and playback position survive serialized saves and store recreation', async t => {
   const dir = await mkdtemp(path.join(tmpdir(), 'kilikili-workspace-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const file = path.join(dir, 'workspace.json');
   const store = createWorkspaceStore(file, normalizeWorkspace);
   assert.equal((await store.load()).mode, 'karaoke');
-  await Promise.all(['karaoke', 'listen'].map(mode => store.save({ mode, queue: { tracks: [{ url: 'https://www.bilibili.com/video/av1/', title: 'Saved song', customTitle: true, artist: 'Saved artist', customArtist: true }], index: 0 } })));
+  const track = { url: 'https://www.bilibili.com/video/av1/', title: 'Saved song', customTitle: true, artist: 'Saved artist', customArtist: true, duration: 180 };
+  await Promise.all(['karaoke', 'listen'].map(mode => store.save({
+    mode, queue: { tracks: [track], index: 0 }, playback: { track, time: 37.5 },
+  })));
   await store.flush();
   const restored = await createWorkspaceStore(file, normalizeWorkspace).load();
   assert.equal(restored.mode, 'listen');
   assert.equal(restored.queue.tracks[0].customArtist, true);
+  assert.equal(restored.playback.track.url, track.url);
+  assert.equal(restored.playback.time, 37.5);
   assert.deepEqual(await readdir(dir), ['workspace.json']);
 });
 

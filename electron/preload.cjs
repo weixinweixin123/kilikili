@@ -1,7 +1,9 @@
 const { contextBridge, ipcRenderer } = require('electron');
+const doubleClickTimeArgument = '--kilikili-double-click-time=';
 
 contextBridge.exposeInMainWorld('shengban', {
   initialTheme: process.argv.includes('--kilikili-theme=dark') ? 'dark' : 'light',
+  doubleClickTime: Number(process.argv.find(arg => arg.startsWith(doubleClickTimeArgument))?.slice(doubleClickTimeArgument.length)) || 500,
   loadSyncedSettings: () => ipcRenderer.invoke('settings:load'),
   appUpdateStatus: () => ipcRenderer.invoke('app-update:status'),
   configureAppUpdates: token => ipcRenderer.invoke('app-update:configure', token),
@@ -27,11 +29,25 @@ contextBridge.exposeInMainWorld('shengban', {
   saveFontFamily: (value) => ipcRenderer.invoke('ui-settings:font-family:save', value),
   loadPlaylistDisplay: () => ipcRenderer.invoke('ui-settings:playlist-display:load'),
   savePlaylistDisplay: (value, base) => ipcRenderer.invoke('ui-settings:playlist-display:save', value, ...(base === undefined ? [] : [base])),
+  loadPlaylistIconButtons: () => ipcRenderer.invoke('ui-settings:playlist-icon-buttons:load'),
+  savePlaylistIconButtons: value => ipcRenderer.invoke('ui-settings:playlist-icon-buttons:save', value),
+  loadNeteaseFullPlaylist: () => ipcRenderer.invoke('ui-settings:netease-full-playlist:load'),
+  loadShufflePlaylistTracks: () => ipcRenderer.invoke('ui-settings:shuffle-playlist-tracks:load'),
+  saveShufflePlaylistTracks: value => ipcRenderer.invoke('ui-settings:shuffle-playlist-tracks:save', value),
+  saveNeteaseFullPlaylist: value => ipcRenderer.invoke('ui-settings:netease-full-playlist:save', value),
   loadTrackIndicators: () => ipcRenderer.invoke('ui-settings:track-indicators:load'),
   loadTrackLocateSelection: () => ipcRenderer.invoke('ui-settings:track-locate-selection:load'),
   saveTrackLocateSelection: value => ipcRenderer.invoke('ui-settings:track-locate-selection:save', value),
   loadReorderAnimation: () => ipcRenderer.invoke('ui-settings:reorder-animation:load'),
   saveReorderAnimation: value => ipcRenderer.invoke('ui-settings:reorder-animation:save', value),
+  loadTrackHoverStyle: () => ipcRenderer.invoke('ui-settings:track-hover-style:load'),
+  saveTrackHoverStyle: value => ipcRenderer.invoke('ui-settings:track-hover-style:save', value),
+  loadRecentPlaylistsFirst: () => ipcRenderer.invoke('recent-playlists-first:load'),
+  saveRecentPlaylistsFirst: value => ipcRenderer.invoke('recent-playlists-first:save', value),
+  loadSkipUnavailable: () => ipcRenderer.invoke('skip-unavailable:load'),
+  saveSkipUnavailable: value => ipcRenderer.invoke('skip-unavailable:save', value),
+  loadWheelControls: () => ipcRenderer.invoke('ui-settings:wheel-controls:load'),
+  saveWheelControls: value => ipcRenderer.invoke('ui-settings:wheel-controls:save', value),
   loadNeteaseRefreshMinutes: () => ipcRenderer.invoke('ui-settings:netease-refresh:load'),
   saveNeteaseRefreshMinutes: value => ipcRenderer.invoke('ui-settings:netease-refresh:save', value),
   saveTrackIndicators: (value, base) => ipcRenderer.invoke('ui-settings:track-indicators:save', value, ...(base === undefined ? [] : [base])),
@@ -40,6 +56,10 @@ contextBridge.exposeInMainWorld('shengban', {
   loadWebTheme: () => ipcRenderer.invoke('ui-settings:web-theme:load'),
   saveWebTheme: (value) => ipcRenderer.invoke('ui-settings:web-theme:save', value),
   loadPopupTiming: () => ipcRenderer.invoke('ui-settings:popup-timing:load'),
+  loadTaskbarPopupTheme: () => ipcRenderer.invoke('taskbar-popup-theme:load'),
+  saveTaskbarPopupTheme: value => ipcRenderer.invoke('taskbar-popup-theme:save', value),
+  loadTaskbarHiddenPlaylists: () => ipcRenderer.invoke('taskbar-playlists:load'),
+  saveTaskbarHiddenPlaylists: ids => ipcRenderer.invoke('taskbar-playlists:save', ids),
   savePopupTiming: (value, base) => ipcRenderer.invoke('ui-settings:popup-timing:save', value, ...(base === undefined ? [] : [base])),
   loadGlobalShortcuts: () => ipcRenderer.invoke('global-shortcuts:load'),
   saveGlobalShortcuts: value => ipcRenderer.invoke('global-shortcuts:save', value),
@@ -109,6 +129,7 @@ contextBridge.exposeInMainWorld('shengban', {
   ensureVideo: () => ipcRenderer.invoke('source:ensure-video'),
   planAudioCache: (urls) => ipcRenderer.invoke('audio-cache:plan', urls),
   audioCacheStats: () => ipcRenderer.invoke('audio-cache:stats'),
+  setAudioCacheLimit: (limitMb) => ipcRenderer.invoke('audio-cache:limit', limitMb),
   clearAudioCache: () => ipcRenderer.invoke('audio-cache:clear'),
   openLocal: (filePath, title, identity, requestId) => ipcRenderer.invoke('source:open-local', filePath, title, identity, requestId),
   importAudio: () => ipcRenderer.invoke('library:import-audio'),
@@ -124,7 +145,7 @@ contextBridge.exposeInMainWorld('shengban', {
     ipcRenderer.on('source:selected', listener);
     return () => ipcRenderer.removeListener('source:selected', listener);
   },
-  layout: (bounds, visible) => ipcRenderer.send('source:layout', bounds, visible),
+  layout: (bounds, visible, menuOverVideo) => ipcRenderer.send('source:layout', bounds, visible, menuOverVideo),
   back: () => ipcRenderer.invoke('source:back'),
   reload: () => ipcRenderer.invoke('source:reload'),
   control: (action, value, requestId) => ipcRenderer.invoke('source:control', action, value, requestId),
@@ -185,6 +206,8 @@ contextBridge.exposeInMainWorld('shengban', {
   saveWorkspace: (state) => ipcRenderer.invoke('workspace:save', state),
   videoMetadata: (url) => ipcRenderer.invoke('library:metadata', url),
   checkVideo: (url) => ipcRenderer.invoke('library:check-video', url),
+  checkNeteaseTracks: tracks => ipcRenderer.invoke('netease:check-tracks', tracks),
+  neteaseCleanupPlaylist: target => ipcRenderer.invoke('netease:cleanup-playlist', target),
   videoComments: (input) => ipcRenderer.invoke('video:comments', input),
   onPresentation: (callback) => {
     const listener = (_event, mode) => callback(mode);
@@ -223,6 +246,11 @@ contextBridge.exposeInMainWorld('shengban', {
     return () => ipcRenderer.removeListener('window:state', listener);
   },
   updateTaskbar: (state) => ipcRenderer.send('taskbar:state', state),
+  onTaskbarPlaylistWidget: callback => {
+    const listener = (_event, open) => callback(open === true);
+    ipcRenderer.on('taskbar:playlist-widget', listener);
+    return () => ipcRenderer.removeListener('taskbar:playlist-widget', listener);
+  },
   onTaskbarAction: (callback) => {
     const listener = (_event, action) => {
       if (['previous', 'toggle', 'next'].includes(action)) callback(action);
@@ -232,7 +260,7 @@ contextBridge.exposeInMainWorld('shengban', {
   },
   onTaskbarRequest: callback => {
     const listener = (_event, request) => {
-      if (!request || typeof request.id !== 'string' || !['previous', 'toggle', 'next', 'seek', 'volume', 'mute', 'collect'].includes(request.action)) return;
+      if (!request || typeof request.id !== 'string' || !['previous', 'toggle', 'next', 'seek', 'volume', 'mute', 'collect', 'playMode', 'playlist'].includes(request.action)) return;
       void Promise.resolve().then(() => callback(request)).then(
         success => ipcRenderer.send('taskbar:acknowledge', request.id, success === true),
         () => ipcRenderer.send('taskbar:acknowledge', request.id, false),

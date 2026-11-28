@@ -33,7 +33,7 @@ test('collect requires a ready library, available unlocked song and matching sou
 test('popup positions inside work area across bottom, top, side taskbars and negative-origin monitors', () => {
   const thumbnail = { x: 500, y: 650, width: 300, height: 200 };
   const bottom = popupBounds(thumbnail, { x: 0, y: 850, width: 1600, height: 50 }, { x: 0, y: 0, width: 1600, height: 850 });
-  assert.equal(bottom.y, 614);
+  assert.equal(bottom.y, 618);
   assert.equal(bottom.width, 360);
   const top = popupBounds(thumbnail, { x: 0, y: 0, width: 1600, height: 50 }, { x: 0, y: 50, width: 1600, height: 850 });
   assert.equal(top.y, 58);
@@ -47,7 +47,8 @@ function fixture(t, options = {}) {
   t.mock.timers.enable({ apis: ['setInterval', 'setTimeout', 'Date'], now: 10000 });
   let closeRequests = 0;
   const host = { isDestroyed: () => false, close: () => { closeRequests++; } };
-  const requests = [], windows = [], errors = [];
+  const requests = [], windows = [], errors = [], layouts = [];
+  const display = { workArea: { x: 0, y: 0, width: 1600, height: 850 } };
   let invalidations = 0, snapshots = 0;
   let blockers = [], dismissals = 0;
   let failure, factoryAttempts = 0, pauses = 0, resets = 0;
@@ -57,16 +58,21 @@ function fixture(t, options = {}) {
   class Window extends EventEmitter {
     constructor(options) {
       super(); this.options = options; this.visible = false; this.dead = false; this.messages = [];
+      this.bounds = { x: 0, y: 0, width: options.width, height: options.height };
       this.webContents = new EventEmitter();
       Object.assign(this.webContents, { mainFrame: { url: 'file:///app#taskbar-popup' },
-        setWindowOpenHandler() {}, send: (...message) => this.messages.push(message) });
+        setWindowOpenHandler() {}, send: (...message) => this.messages.push(message),
+        executeJavaScript: async () => true });
       windows.push(this);
     }
     isDestroyed() { return this.dead; }
     isVisible() { return this.visible; }
     async loadURL() {}
-    setBounds(bounds) { this.bounds = bounds; }
+    setBounds(bounds) { this.bounds = bounds; this.emit('resize'); }
+    setMinimumSize(width, height) { this.minimumSize = { width, height }; }
+    setMaximumSize(width, height) { this.maximumSize = { width, height }; }
     setAlwaysOnTop(...value) { this.level = value; }
+    setMovable(value) { this.movable = value; }
     getNativeWindowHandle() { return Buffer.alloc(8); }
     moveTop() { this.raises = (this.raises || 0) + 1; blockers = []; }
     getBounds() { return this.bounds; }
@@ -82,7 +88,9 @@ function fixture(t, options = {}) {
   };
   const controller = createTaskbarPopup({
     host, BrowserWindow: Window, url: 'file:///app#taskbar-popup', preload: '/preload',
-    timing: options.timing, platform: options.platform || 'win32',
+    timing: options.timing, layout: options.layout, hiddenPlaylists: options.hiddenPlaylists,
+    getAudioFrame: options.getAudioFrame, loadLyrics: options.loadLyrics, platform: options.platform || 'win32',
+    saveLayout: async value => { layouts.push(value); },
     ...(options.factoryFailures ? { createProbe: () => {
       if (++factoryAttempts <= options.factoryFailures) throw new Error('native initialization failed');
       return probe;
@@ -90,12 +98,12 @@ function fixture(t, options = {}) {
     preview: { invalidate: () => { invalidations++; } },
     order: { protectFromPeek: () => {}, occlusion: () => blockers, dismissPreviews: () => { dismissals++; } },
     screen: { screenToDipPoint: value => value, screenToDipRect: (_host, value) => value,
-      getDisplayNearestPoint: () => ({ workArea: { x: 0, y: 0, width: 1600, height: 850 } }) },
+      getDisplayNearestPoint: () => display, getAllDisplays: () => [display] },
     dispatch: request => requests.push(request), onError: (...error) => errors.push(error),
   });
   t.after(() => controller.dispose());
   controller.update(state);
-  return { controller, host, desktop, requests, windows, errors, closeRequests: () => closeRequests, invalidations: () => invalidations,
+  return { controller, host, desktop, requests, windows, errors, layouts, closeRequests: () => closeRequests, invalidations: () => invalidations,
     snapshots: () => snapshots, factoryAttempts: () => factoryAttempts, pauses: () => pauses, resets: () => resets,
     fail(value = true) { failure = value ? new Error('temporary desktop failure') : undefined; },
     block() { blockers = [{ className: 'TaskListThumbnailWnd' }]; }, dismissals: () => dismissals,
@@ -134,6 +142,194 @@ test('font changes reach visible popup and remain in hidden snapshots without ch
   assert.equal(f.controller.snapshot().sourceKey, state.sourceKey);
   f.controller.setFontFamily('');
   assert.equal(f.controller.snapshot().fontFamily, '');
+});
+
+test('playback mode survives source resets and updates the open popup without a song', async t => {
+  const f = fixture(t);
+  f.controller.update({ ...state, playMode: 'order' });
+  f.ready(); f.controller.thumbnailRequested(); f.advance(120);
+  const popup = f.windows[0];
+  assert.equal(popup.messages.at(-1)[1].playMode, 'order');
+  f.controller.resetSource();
+  assert.equal(popup.messages.at(-1)[1].playMode, 'order');
+  assert.equal(f.controller.snapshot().sourceKey, '');
+  for (const value of ['shuffle', 'loop', 'single', 'order']) {
+    const selection = f.controller.request({ action: 'playMode', value });
+    const { id, ...request } = f.requests.at(-1);
+    assert.deepEqual(request, { action: 'playMode', value });
+    f.controller.resetSource();
+    f.controller.update({ playMode: value });
+    f.controller.acknowledge(id, true);
+    assert.equal(await selection, true);
+    assert.equal(popup.messages.at(-1)[1].playMode, value);
+    assert.equal(popup.visible, true);
+  }
+  assert.equal(await f.controller.request({ action: 'playMode', value: 'invalid' }), false);
+  f.controller.update({ playMode: null });
+  assert.equal(await f.controller.request({ action: 'playMode', value: 'shuffle' }), false);
+  assert.equal(popup.messages.at(-1)[1].playMode, null);
+});
+
+test('detached popup stays visible, remembers resized geometry, and returns to taskbar hover', async t => {
+  const f = fixture(t, { layout: { width: 420, height: 300, widget: 'playlists', position: { x: 1800, y: 100 } } });
+  f.ready(); f.controller.thumbnailRequested(); f.advance(120);
+  const popup = f.windows[0];
+  assert.equal(popup.options.resizable, true);
+  assert.equal(popup.bounds.width, 420);
+  assert.equal(f.controller.snapshot().widget, 'playlists');
+  assert.equal(f.controller.setDetached(true), true);
+  assert.deepEqual(popup.bounds, { x: 1180, y: 100, width: 420, height: 300 });
+  assert.equal(popup.movable, true);
+  f.desktop.cursor = { x: 40, y: 50 };
+  f.advance(3000);
+  f.controller.resetSource();
+  assert.equal(popup.visible, true);
+  popup.setBounds({ x: 150, y: 200, width: 495, height: 355 });
+  popup.emit('resized');
+  popup.emit('move');
+  assert.equal(f.controller.setWidget('none'), true);
+  assert.deepEqual(popup.bounds, { x: 150, y: 200, width: 495, height: 172 });
+  assert.deepEqual(f.layouts.at(-1), { version: 1, width: 495, heights: { none: 172, visualizer: 300, playlists: 355, lyrics: 232 },
+    position: { x: 150, y: 200 }, widget: 'none' });
+  assert.equal(f.controller.setWidget('unknown'), false);
+  assert.equal(f.controller.setDetached(false), true);
+  assert.equal(popup.visible, false);
+  assert.equal(popup.movable, false);
+  f.desktop.cursor = { x: 700, y: 880 };
+  f.controller.thumbnailRequested(); f.advance(120);
+  assert.equal(popup.visible, true);
+  assert.equal(popup.bounds.width, 495);
+  assert.equal(popup.bounds.height, 172);
+  assert.equal(f.controller.snapshot().detached, false);
+});
+
+test('changing widgets keeps the bottom taskbar anchor and restores each manually resized height', t => {
+  const f = fixture(t, { layout: { height: 284, widget: 'none' } });
+  f.ready(); f.controller.thumbnailRequested(); f.advance(120);
+  const popup = f.windows[0];
+  assert.equal(popup.bounds.height, 172);
+  const bottom = popup.bounds.y + popup.bounds.height;
+  f.controller.setWidget('visualizer');
+  assert.equal(popup.bounds.height, 224);
+  assert.equal(popup.bounds.y + popup.bounds.height, bottom);
+  assert.equal(popup.minimumSize.height, 204);
+
+  popup.setBounds({ ...popup.bounds, y: bottom - 250, height: 250 });
+  popup.emit('resized');
+  f.controller.setWidget('playlists');
+  assert.equal(popup.bounds.height, 284);
+  assert.equal(popup.bounds.y + popup.bounds.height, bottom);
+  f.controller.setWidget('visualizer');
+  assert.equal(popup.bounds.height, 250);
+  f.controller.setWidget('none');
+  assert.equal(popup.bounds.height, 172);
+  assert.equal(popup.maximumSize.height, 208);
+  assert.equal(popup.bounds.y + popup.bounds.height, bottom);
+});
+
+test('lyrics widget remembers its layout and loads lyrics only for its current visible source', async t => {
+  const loaded = [];
+  const f = fixture(t, { layout: { heights: { lyrics: 260 } }, loadLyrics: songId => {
+    loaded.push(songId);
+    return { original: '[00:10.00]Test lyric' };
+  } });
+  f.ready();
+  const sender = f.windows[0].webContents;
+  const event = { sender, senderFrame: sender.mainFrame };
+  f.controller.update({ ...state, lyricSongId: '123' });
+  f.controller.thumbnailRequested(); f.advance(120);
+  await assert.rejects(f.controller.requestLyrics(event, state.sourceKey, '123'));
+  assert.equal(f.controller.setWidget('lyrics'), true);
+  assert.equal(f.windows[0].bounds.height, 260);
+  assert.equal(f.layouts.at(-1).widget, 'lyrics');
+  await assert.rejects(f.controller.requestLyrics(event, 'old-song', '123'));
+  await assert.rejects(f.controller.requestLyrics(event, state.sourceKey, '456'));
+  await assert.rejects(f.controller.requestLyrics({ ...event, senderFrame: {} }, state.sourceKey, '123'));
+  assert.equal((await f.controller.requestLyrics(event, state.sourceKey, '123')).original, '[00:10.00]Test lyric');
+  f.controller.update({ ...state, time: 32, lyricSongId: '9007199254740992' });
+  assert.equal(f.controller.snapshot().time, 32);
+  assert.equal(f.controller.snapshot().lyricSongId, '');
+  f.controller.update({ ...state, lyricSongId: '123' });
+  f.controller.hide();
+  await assert.rejects(f.controller.requestLyrics(event, state.sourceKey, '123'));
+  assert.deepEqual(loaded, ['123']);
+});
+
+test('playlist switching is restricted to playable lists and survives a source change', async t => {
+  const f = fixture(t);
+  const playlists = [{ id: 'mix', name: 'Mix', count: 3 }, { id: 'empty', name: 'Empty', count: 0 }];
+  f.controller.update({ playMode: 'order', playlists });
+  const request = f.controller.request({ action: 'playlist', value: 'mix' });
+  const { id, ...payload } = f.requests.at(-1);
+  assert.deepEqual(payload, { action: 'playlist', value: 'mix' });
+  f.controller.resetSource();
+  assert.deepEqual(f.controller.snapshot().playlists, playlists);
+  f.controller.acknowledge(id, true);
+  assert.equal(await request, true);
+  assert.equal(await f.controller.request({ action: 'playlist', value: 'empty' }), false);
+  assert.equal(await f.controller.request({ action: 'playlist', value: 'missing' }), false);
+  f.controller.update({ playMode: 'order', playlists, locked: true });
+  assert.equal(await f.controller.request({ action: 'playlist', value: 'mix' }), false);
+});
+
+test('playlist visibility filters the live widget and its actions without changing the playing playlist', async t => {
+  const lists = [{ id: 'mix', name: 'Mix', count: 3 }, { id: 'netease:123', name: 'Cloud', count: 2 }];
+  const f = fixture(t, { hiddenPlaylists: ['netease:123'], layout: { widget: 'playlists' } });
+  f.controller.update({ ...state, playMode: 'order', playlistId: 'netease:123', playlists: lists });
+  f.ready(); f.controller.thumbnailRequested(); f.advance(120);
+  const popup = f.windows[0];
+  assert.deepEqual(popup.messages.at(-1)[1].playlists, [lists[0]]);
+  assert.equal(popup.messages.at(-1)[1].playlistId, 'netease:123');
+  assert.equal(await f.controller.request({ action: 'playlist', value: 'netease:123' }), false);
+  assert.deepEqual(f.requests, []);
+  f.controller.setHiddenPlaylists(['mix', 'netease:123']);
+  assert.deepEqual(popup.messages.at(-1)[1].playlists, []);
+  f.controller.setHiddenPlaylists([]);
+  assert.deepEqual(popup.messages.at(-1)[1].playlists, lists);
+  const playable = f.controller.request({ action: 'playlist', value: 'netease:123' });
+  f.controller.acknowledge(f.requests.at(-1).id, true);
+  assert.equal(await playable, true);
+  assert.equal(popup.visible, true);
+});
+
+test('skipping updates the visible popup in place and keeps the normal pointer dismissal', async t => {
+  const f = fixture(t);
+  f.controller.update({ ...state, title: 'Song 1', artist: 'Artist' });
+  f.ready(); f.controller.thumbnailRequested(); f.advance(120);
+  const popup = f.windows[0];
+  f.desktop.cursor = { x: popup.bounds.x + 100, y: popup.bounds.y + 180 };
+  for (const [from, to] of [[1, 2], [2, 3], [3, 2]]) {
+    const sourceKey = `song:${from}`;
+    const seek = f.controller.request({ action: 'seek', sourceKey, value: 100 });
+    const skip = f.controller.request({ action: to > from ? 'next' : 'previous', sourceKey });
+    const { id } = f.requests.at(-1);
+    f.controller.resetSource(true);
+    f.controller.resetSource(true); // Opening the track and navigating the playback page both reset it.
+    assert.equal(await seek, false);
+    assert.equal(popup.visible, true);
+    assert.equal(popup.messages.at(-1)[1].sourceKey, '');
+    assert.equal(popup.messages.at(-1)[1].title, `Song ${from}`);
+    assert.equal(popup.messages.at(-1)[1].loading, true);
+    assert.equal(popup.messages.at(-1)[1].locked, true);
+    assert.equal(popup.messages.at(-1)[1].volume, state.volume);
+    assert.equal(popup.messages.at(-1)[1].audioReady, true);
+    assert.equal(await f.controller.request({ action: 'next', sourceKey }), false);
+    f.advance(600);
+    f.controller.update({ ...state, sourceKey: `song:${to}`, title: `Song ${to}` });
+    f.controller.acknowledge(id, true);
+    assert.equal(await skip, true);
+    assert.equal(popup.visible, true);
+    assert.equal(popup.messages.at(-1)[1].title, `Song ${to}`);
+  }
+  assert.equal(f.windows.length, 1);
+  f.desktop.cursor = { x: 50, y: 50 };
+  f.controller.resetSource();
+  assert.equal(f.controller.snapshot().title, '');
+  f.advance(400);
+  assert.equal(popup.visible, false);
+  f.controller.resetSource();
+  f.controller.update(state);
+  assert.equal(popup.visible, false);
 });
 
 test('disabled startup never prepares a window, scans hover or accepts popup actions', async t => {
@@ -252,7 +448,7 @@ test('repeated failures back off, and disabling or disposal cancels all recovery
 
 test('a crashed popup renderer is recreated with current state and theme', t => {
   const f = fixture(t);
-  f.ready(); f.controller.setSystemTheme('dark'); f.controller.setFontFamily('SimSun');
+  f.ready(); f.controller.setTheme('dark'); f.controller.setFontFamily('SimSun');
   f.desktop.button = { x: 680, y: 850, width: 44, height: 50 };
   f.advance(120);
   f.windows[0].webContents.emit('render-process-gone', {}, { reason: 'crashed' });
@@ -261,26 +457,31 @@ test('a crashed popup renderer is recreated with current state and theme', t => 
   assert.equal(f.windows.length, 2);
   f.ready(); f.advance(120);
   assert.equal(f.windows[1].visible, true);
+  assert.equal(f.windows[1].options.backgroundColor, '#202023');
   assert.equal(f.windows[1].messages.at(-1)[1].fontFamily, 'SimSun');
   assert.equal(f.windows[1].messages.at(-1)[1].theme, 'dark');
   assert.equal(f.windows[1].messages.at(-1)[1].sourceKey, state.sourceKey);
 });
 
-test('prewarmed hidden popup caches state, theme and reset without sending or becoming visible', t => {
+test('prewarmed popup announces hiding once, then caches updates until reopened', t => {
   const f = fixture(t);
   f.ready();
   const window = f.windows[0];
   f.controller.update({ ...state, time: 35, volume: .4 });
   assert.equal(f.controller.snapshot().time, 35);
   assert.equal(f.controller.snapshot().volume, .4);
-  f.controller.setSystemTheme('dark');
+  f.controller.setTheme('dark');
   assert.equal(f.controller.snapshot().theme, 'dark');
+  assert.equal(window.messages.at(-1)[1].theme, 'dark', 'prewarmed renderer updates before showing');
   f.controller.thumbnailRequested(); f.advance(120);
   assert.equal(window.visible, true);
-  assert.equal(window.messages.length, 1);
+  assert.equal(window.messages.length, 2);
   assert.equal(window.messages.at(-1)[1].time, 35);
   assert.equal(window.messages.at(-1)[1].volume, .4);
   assert.equal(window.messages.at(-1)[1].theme, 'dark');
+  f.controller.setTheme('light');
+  assert.equal(window.color, '#ffffff');
+  assert.equal(window.messages.at(-1)[1].theme, 'light');
   f.controller.update({ ...state, time: 36 });
   assert.equal(window.messages.at(-1)[1].time, 36, 'visible updates remain immediate');
   const sent = window.messages.length;
@@ -288,11 +489,48 @@ test('prewarmed hidden popup caches state, theme and reset without sending or be
   assert.equal(f.controller.snapshot().audioReady, false);
   assert.equal(f.controller.snapshot().sourceKey, '');
   assert.equal(window.visible, false);
-  assert.equal(window.messages.length, sent);
+  assert.equal(window.messages.length, sent + 1);
+  assert.equal(window.messages.at(-1)[1].visible, false);
   f.controller.update({ ...state, sourceKey: 'song:2', time: 50 });
+  assert.equal(window.messages.length, sent + 1);
   f.controller.thumbnailRequested(); f.advance(120);
   assert.equal(window.messages.at(-1)[1].sourceKey, 'song:2');
+  assert.equal(window.messages.at(-1)[1].visible, true);
   assert.equal(window.messages.at(-1)[1].time, 50, 'reopening publishes current song rather than stale hidden state');
+});
+
+test('spectrum warms up while hidden and grants one local-echo capture for the current source only', async t => {
+  let audio = {};
+  const f = fixture(t, { getAudioFrame: () => audio });
+  f.ready();
+  const sender = f.windows[0].webContents;
+  const event = { sender, senderFrame: sender.mainFrame };
+  const request = { frame: sender.mainFrame, audioRequested: true, videoRequested: true, userGesture: true };
+  const grant = input => { let result; f.controller.grantSpectrum(input, value => { result = value; }); return result; };
+  f.controller.update({ ...state, playing: true });
+  assert.equal(f.controller.snapshot().visible, false);
+  assert.equal(await f.controller.startSpectrum(event, state.sourceKey, 1), true);
+  assert.deepEqual(grant(request), { video: request.frame, audio, enableLocalEcho: true });
+  f.controller.thumbnailRequested(); f.advance(120);
+  assert.equal(await f.controller.startSpectrum(event, 'old-song', 1), false);
+  assert.equal(await f.controller.startSpectrum({ ...event, senderFrame: {} }, state.sourceKey, 1), false);
+  assert.equal(await f.controller.startSpectrum(event, state.sourceKey, 2), true);
+  assert.equal(grant({ ...request, frame: {} }), null);
+  assert.deepEqual(grant(request), { video: request.frame, audio, enableLocalEcho: true });
+  assert.equal(grant(request), null);
+  assert.equal(await f.controller.startSpectrum(event, state.sourceKey, 3), true);
+  audio = {};
+  assert.equal(grant(request), null);
+  assert.equal(await f.controller.startSpectrum(event, state.sourceKey, 4), true);
+  f.controller.setWidget('playlists');
+  assert.equal(grant(request), null);
+  f.controller.setWidget('visualizer');
+  assert.equal(await f.controller.startSpectrum(event, state.sourceKey, 5), true);
+  f.controller.hide();
+  assert.equal(f.controller.snapshot().spectrumSourceKey, state.sourceKey);
+  f.controller.update({ ...state, playing: false });
+  assert.equal(f.controller.snapshot().spectrumSourceKey, '');
+  assert.equal(grant(request), null);
 });
 
 test('identified taskbar button opens after dwell without any DWM request or system thumbnail', t => {
@@ -305,7 +543,7 @@ test('identified taskbar button opens after dwell without any DWM request or sys
   assert.equal(f.windows[0].visible, false, 'short passes do not open popup');
   f.advance(40);
   assert.equal(f.windows[0].visible, true);
-  assert.equal(f.windows[0].bounds.y, 614);
+  assert.equal(f.windows[0].bounds.y, 618);
   f.controller.hide();
   f.advance(1000);
   assert.equal(f.windows[0].visible, false, 'explicit dismissal lasts until pointer leaves button');

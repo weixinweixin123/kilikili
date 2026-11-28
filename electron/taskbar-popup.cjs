@@ -1,11 +1,44 @@
 const { randomUUID } = require('node:crypto');
-const { normalizeTaskbarState } = require('./taskbar.cjs');
+const { isPlayMode, normalizeTaskbarState } = require('./taskbar.cjs');
 const { normalizePopupTiming } = require('./ui-settings-store.cjs');
+const { fitWindowBounds } = require('./workspace-store.cjs');
+
+const minWidth = 340, maxWidth = 820;
+const widgetHeights = {
+  none: { min: 168, preferred: 172, max: 208 },
+  visualizer: { min: 204, preferred: 224, max: 640 },
+  playlists: { min: 228, preferred: 284, max: 640 },
+  lyrics: { min: 220, preferred: 232, max: 640 },
+};
+const defaultSize = { width: 360, height: widgetHeights.visualizer.preferred };
+const widgets = Object.keys(widgetHeights);
+const popupPartition = 'kilikili-taskbar-popup';
+
+const limitSize = (value, min, max, fallback) =>
+  Number.isFinite(value) ? Math.round(Math.max(min, Math.min(max, value))) : fallback;
+
+function normalizePopupLayout(value) {
+  const position = value?.position;
+  const widget = widgets.includes(value?.widget) ? value.widget : 'visualizer';
+  // The old layout shared one height. Carry over custom heights for the expanded views.
+  const legacyHeight = value?.height === 284 ? undefined : value?.height;
+  const heights = Object.fromEntries(widgets.map(key => {
+    const { min, preferred, max } = widgetHeights[key];
+    const height = value?.heights?.[key] ?? (key === 'visualizer' || key === 'playlists' ? legacyHeight : undefined);
+    return [key, limitSize(height, min, max, preferred)];
+  }));
+  return {
+    version: 1, width: limitSize(value?.width, minWidth, maxWidth, defaultSize.width), heights,
+    position: Number.isFinite(position?.x) && Number.isFinite(position?.y)
+      ? { x: Math.round(position.x), y: Math.round(position.y) } : null,
+    widget,
+  };
+}
 
 const contains = (rect, point, padding = 0) => point.x >= rect.x - padding && point.y >= rect.y - padding &&
   point.x <= rect.x + rect.width + padding && point.y <= rect.y + rect.height + padding;
 
-function popupBounds(thumbnail, taskbar, workArea, size = { width: 360, height: 228 }) {
+function popupBounds(thumbnail, taskbar, workArea, size = defaultSize) {
   const width = Math.min(size.width, workArea.width), height = Math.min(size.height, workArea.height);
   let x = thumbnail.x + (thumbnail.width - width) / 2, y = thumbnail.y + thumbnail.height - height;
   if (taskbar.width > taskbar.height) {
@@ -20,6 +53,11 @@ function popupBounds(thumbnail, taskbar, workArea, size = { width: 360, height: 
 function normalizePopupAction(input, state) {
   if (!input || typeof input !== 'object') return null;
   const { action, value, sourceKey } = input;
+  if (action === 'playMode') return isPlayMode(state.playMode) && isPlayMode(value) ? { action, value } : null;
+  if (action === 'playlist') {
+    return isPlayMode(state.playMode) && !state.locked && state.playlists?.some(list => list.id === value && list.count > 0)
+      ? { action, value } : null;
+  }
   if (['volume', 'mute'].includes(action)) {
     if (!state.audioReady) return null;
     if (action === 'mute') return typeof value === 'boolean' ? { action, value } : null;
@@ -38,59 +76,145 @@ function normalizePopupAction(input, state) {
 }
 
 function createTaskbarPopup({ host, BrowserWindow, screen, url, preload, dispatch, probe, preview,
-  createProbe, order, createOrder, timing, theme = 'light', fontFamily = '', platform = process.platform, onError = console.error }) {
+  createProbe, order, createOrder, timing, theme = 'light', fontFamily = '', wheelControls = true,
+  layout, saveLayout, getAudioFrame, onPlaylistWidget, loadLyrics, hiddenPlaylists = [], platform = process.platform, onError = console.error }) {
   let delays = normalizePopupTiming(timing);
+  let preferences = normalizePopupLayout(layout);
+  let detached = false, layoutTimer;
   let state = normalizeTaskbarState(null), popup, ready = false, disposed = false, disabled = platform !== 'win32';
   let requestedAt = 0, lastInvalidate = 0, outsideAt = 0, lastInside = 0, anchor, interacting = false, previousCursor;
   let hoverStart = 0, hoverButton, dismissedButton;
   let raiseRequested = false, monitor;
   let retryTimer, failures = 0, lastErrorAt = -Infinity;
   const pending = new Map();
-  const snapshot = () => ({ ...state, theme, fontFamily });
-  const publish = () => {
-    if (ready && popup && !popup.isDestroyed() && popup.isVisible()) popup.webContents.send('taskbar-popup:state', snapshot());
+  let spectrumGrant;
+  let playlistWidgetOpen = false;
+  let hiddenPlaylistIds = new Set(hiddenPlaylists);
+  const popupSize = () => ({ width: preferences.width, height: preferences.heights[preferences.widget] });
+  const visible = () => Boolean(popup && !popup.isDestroyed() && popup.isVisible());
+  const spectrumKey = () => !disposed && !disabled && delays.enabled && ready &&
+    preferences.widget === 'visualizer' && state.available && state.playing && !state.muted && state.volume > 0 ? state.sourceKey : '';
+  const snapshot = () => ({ ...state, theme, fontFamily, wheelControls, detached, widget: preferences.widget,
+    playlists: hiddenPlaylistIds.size ? state.playlists.filter(list => !hiddenPlaylistIds.has(list.id)) : state.playlists,
+    visible: visible(), spectrumSourceKey: spectrumKey() });
+  const publish = (includeHidden = false) => {
+    const open = visible() && preferences.widget === 'playlists';
+    if (playlistWidgetOpen !== open) {
+      playlistWidgetOpen = open;
+      onPlaylistWidget?.(open);
+    }
+    if (ready && popup && !popup.isDestroyed() && (includeHidden || visible())) popup.webContents.send('taskbar-popup:state', snapshot());
   };
-  const clearRequests = () => { for (const request of pending.values()) { clearTimeout(request.timer); request.resolve(false); } pending.clear(); };
+  function clearRequests(sourceOnly = false) {
+    for (const [id, request] of pending) {
+      if (sourceOnly && !request.expiresWithSource) continue;
+      pending.delete(id);
+      clearTimeout(request.timer);
+      request.resolve(false);
+    }
+  }
   const isTrusted = event => !disposed && popup && !popup.isDestroyed() && event.sender === popup.webContents &&
     event.senderFrame === popup.webContents.mainFrame && event.senderFrame.url === url;
+  function savePreferences() {
+    if (layoutTimer) clearTimeout(layoutTimer);
+    layoutTimer = undefined;
+    return saveLayout?.(preferences).catch(error => onError('Failed to save taskbar popup layout:', error));
+  }
+  function rememberGeometry(resized = false) {
+    if (!popup?.isVisible()) return;
+    const { x, y, width, height } = popup.getBounds();
+    if (resized) {
+      preferences = normalizePopupLayout({ ...preferences, width,
+        heights: { ...preferences.heights, [preferences.widget]: height } });
+    }
+    if (detached) preferences = { ...preferences, position: { x, y } };
+    clearTimeout(layoutTimer);
+    layoutTimer = setTimeout(savePreferences, 250);
+  }
+  function resizeForWidget() {
+    if (!popup || popup.isDestroyed()) return;
+    const { min, max } = widgetHeights[preferences.widget];
+    const current = popup.getBounds();
+    const display = screen.getDisplayNearestPoint({ x: current.x + current.width / 2, y: current.y + current.height / 2 });
+    const height = Math.min(preferences.heights[preferences.widget], display.workArea.height);
+    const taskbar = anchor?.taskbar;
+    const aboveTaskbar = !detached && taskbar && taskbar.width > taskbar.height && taskbar.y >= display.workArea.y;
+    const y = aboveTaskbar ? current.y + current.height - height : current.y;
+    if (preferences.widget !== 'none') popup.setMaximumSize(maxWidth, max);
+    popup.setMinimumSize(minWidth, min);
+    if (preferences.widget === 'none') popup.setMaximumSize(maxWidth, max);
+    popup.setBounds(fitWindowBounds({ ...current, y, height }, [display]));
+  }
   function hide() {
     if (anchor?.button) dismissedButton = anchor.button;
     hoverStart = 0; hoverButton = undefined;
     requestedAt = 0; anchor = undefined; outsideAt = 0; interacting = false;
-    if (popup && !popup.isDestroyed()) popup.hide();
+    const wasVisible = visible();
+    if (!spectrumKey()) spectrumGrant = undefined;
+    if (wasVisible) popup.hide();
+    if (detached) {
+      detached = false;
+      popup?.setMovable(false);
+      popup?.setAlwaysOnTop(true, 'screen-saver');
+    }
+    if (wasVisible) publish(true);
+  }
+  function setDetached(value) {
+    if (!popup?.isVisible() || !delays.enabled || typeof value !== 'boolean') return false;
+    if (value === detached) return true;
+    if (!value) { hide(); return true; }
+    detached = true;
+    outsideAt = 0;
+    const bounds = popup.getBounds();
+    if (preferences.position) {
+      popup.setBounds(fitWindowBounds({ ...bounds, ...preferences.position }, screen.getAllDisplays()));
+    }
+    popup.setMovable(true);
+    popup.setAlwaysOnTop(true, 'floating');
+    rememberGeometry();
+    publish();
+    return true;
   }
   function ensureWindow() {
     if (popup && !popup.isDestroyed()) return popup;
     if (!order && createOrder) order = createOrder();
+    const { min, max } = widgetHeights[preferences.widget];
     popup = new BrowserWindow({
-      width: 360, height: 228, show: false, frame: false, resizable: false, movable: false,
+      ...popupSize(), show: false, frame: false, resizable: true, movable: false,
+      minWidth, minHeight: min, maxWidth, maxHeight: max,
       minimizable: false, maximizable: false, fullscreenable: false, skipTaskbar: true, alwaysOnTop: true,
       title: 'kilikili 播放控制', autoHideMenuBar: true, backgroundColor: theme === 'dark' ? '#202023' : '#ffffff',
       webPreferences: { preload, contextIsolation: true, sandbox: true, nodeIntegration: false,
-        partition: 'kilikili-taskbar-popup', backgroundThrottling: false, zoomFactor: 1 },
+        partition: popupPartition, backgroundThrottling: false, zoomFactor: 1 },
     });
     const window = popup;
     window.on('closed', () => {
       if (popup !== window) return;
-      ready = false; popup = undefined; clearRequests();
+      spectrumGrant = undefined;
+      ready = false; detached = false; popup = undefined; clearRequests(); publish();
     });
     window.setAlwaysOnTop(true, 'screen-saver');
     order?.protectFromPeek(window.getNativeWindowHandle());
     window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     window.webContents.on('will-navigate', event => event.preventDefault());
-    window.webContents.on('did-finish-load', () => { if (popup === window) { ready = true; publish(); } });
+    window.webContents.on('will-redirect', event => event.preventDefault());
+    window.webContents.on('did-finish-load', () => { if (popup === window) { ready = true; publish(Boolean(spectrumKey())); } });
     window.webContents.on('render-process-gone', (_event, details) => {
       if (popup === window && !disposed) fail(new Error(`Popup renderer exited (${details?.reason || 'unknown'})`), true);
     });
-    window.on('show', publish);
+    window.on('show', () => publish());
     window.on('blur', () => { interacting = false; });
+    window.on('will-resize', () => { outsideAt = 0; lastInside = Date.now(); });
+    window.on('resized', () => rememberGeometry(true));
+    window.on('move', () => { if (detached) rememberGeometry(); });
+    window.on('close', event => { if (!disposed) { event.preventDefault(); hide(); } });
     void window.loadURL(url).catch(error => { if (popup === window && !disposed) fail(error, true); });
     return window;
   }
   function show(thumbnail, taskbar, cursor, button) {
     const window = ensureWindow();
     if (!ready) return;
-    const bounds = popupBounds(thumbnail, taskbar, screen.getDisplayNearestPoint(cursor).workArea);
+    const bounds = popupBounds(thumbnail, taskbar, screen.getDisplayNearestPoint(cursor).workArea, popupSize());
     anchor = { taskbar, cursor, button };
     outsideAt = 0; requestedAt = 0; lastInside = Date.now();
     window.setBounds(bounds);
@@ -98,7 +222,7 @@ function createTaskbarPopup({ host, BrowserWindow, screen, url, preload, dispatc
     window.moveTop();
   }
   function tick() {
-    if (disposed || disabled || !delays.enabled || host.isDestroyed()) return;
+    if (disposed || disabled || detached || !delays.enabled || host.isDestroyed()) return;
     try {
       if (!probe && createProbe) probe = createProbe();
       const native = probe.snapshot();
@@ -196,42 +320,100 @@ function createTaskbarPopup({ host, BrowserWindow, screen, url, preload, dispatc
   startMonitor();
   return {
     update(input) {
+      const previousSpectrum = spectrumKey();
       const next = normalizeTaskbarState(input);
-      if (next.sourceKey !== state.sourceKey) clearRequests();
+      if (next.sourceKey !== state.sourceKey) { clearRequests(true); spectrumGrant = undefined; }
       state = next;
-      publish();
+      if (!spectrumKey()) spectrumGrant = undefined;
+      publish(previousSpectrum !== spectrumKey());
     },
-    setSystemTheme(value) {
-      theme = value === 'dark' ? 'dark' : 'light';
-      popup?.setBackgroundColor(theme === 'dark' ? '#202023' : '#ffffff');
-      publish();
+    setTheme(value) {
+      if (theme === value) return;
+      theme = value;
+      if (popup && !popup.isDestroyed()) popup.setBackgroundColor(theme === 'dark' ? '#202023' : '#ffffff');
+      publish(true);
     },
     setFontFamily(value) {
       fontFamily = value;
       publish();
     },
+    setWheelControls(value) {
+      wheelControls = value;
+      publish();
+    },
+    setHiddenPlaylists(ids) {
+      hiddenPlaylistIds = new Set(ids);
+      publish();
+    },
     setTiming(value) {
       const wasEnabled = delays.enabled;
+      const hadSpectrum = Boolean(spectrumKey());
+      const wasVisible = visible();
       delays = normalizePopupTiming(value);
       if (!delays.enabled) {
         clearTimeout(retryTimer); retryTimer = undefined;
         stopMonitor(); clearRequests(); hide();
+        if (hadSpectrum && !wasVisible) publish(true);
         probe?.pause?.();
         dismissedButton = undefined; previousCursor = undefined;
         lastInside = 0; lastInvalidate = 0; raiseRequested = false;
       } else if (!wasEnabled && !disposed && !disabled) {
         clearTimeout(retryTimer); retryTimer = undefined; failures = 0;
         probe?.reset?.();
-        prepare(); startMonitor();
+        prepare(); startMonitor(); publish(Boolean(spectrumKey()));
       }
     },
     thumbnailRequested() {
-      if (disabled || disposed || !delays.enabled) return;
+      if (disabled || disposed || detached || !delays.enabled) return;
       if (popup?.isVisible()) raiseRequested = true;
       else if (!requestedAt || Date.now() - requestedAt >= Math.max(1200, delays.showDelay + 1200)) requestedAt = Date.now();
     },
     prepare,
     isTrusted,
+    isPlaylistWidgetOpen: () => playlistWidgetOpen,
+    async requestLyrics(event, sourceKey, songId) {
+      if (!isTrusted(event) || !visible() || preferences.widget !== 'lyrics' ||
+          !state.sourceKey || sourceKey !== state.sourceKey || !state.lyricSongId || songId !== state.lyricSongId) {
+        throw new Error('当前歌曲不可加载歌词');
+      }
+      return loadLyrics(state.lyricSongId);
+    },
+    async startSpectrum(event, sourceKey, id) {
+      if (!isTrusted(event) || !spectrumKey() || sourceKey !== spectrumKey() || !Number.isSafeInteger(id)) return false;
+      const audio = getAudioFrame?.();
+      if (!audio) return false;
+      const grant = { frame: event.senderFrame, audio, until: Date.now() + 1500 };
+      spectrumGrant = grant;
+      // getDisplayMedia requires transient activation even with a scoped Electron session handler.
+      try {
+        if (await popup.webContents.executeJavaScript(
+          `!window.dispatchEvent(new CustomEvent('kilikili:spectrum', { cancelable: true, detail: ${id} }))`, true) === true) return true;
+      } catch { /* The popup can close before the capture event is dispatched. */ }
+      if (spectrumGrant === grant) spectrumGrant = undefined;
+      return false;
+    },
+    grantSpectrum(request, callback) {
+      const grant = spectrumGrant;
+      if (!grant || !spectrumKey() || request.frame !== grant.frame || request.frame.url !== url ||
+          !request.audioRequested || !request.videoRequested || !request.userGesture ||
+          Date.now() > grant.until || grant.audio !== getAudioFrame?.()) { callback(null); return; }
+      spectrumGrant = undefined;
+      // Chromium requires video for this API. Only the popup itself supplies that track, which is stopped immediately.
+      callback({ video: grant.frame, audio: grant.audio, enableLocalEcho: true });
+    },
+    isDetached: () => detached,
+    setDetached,
+    setWidget(value) {
+      if (!widgets.includes(value)) return false;
+      if (value === preferences.widget) return true;
+      preferences = { ...preferences, widget: value };
+      resizeForWidget();
+      if (!spectrumKey()) spectrumGrant = undefined;
+      void savePreferences();
+      publish(true);
+      return true;
+    },
+    flushLayout() { if (layoutTimer) return savePreferences(); },
     closeApp(event) {
       if (!isTrusted(event) || host.isDestroyed()) return false;
       hide();
@@ -241,12 +423,16 @@ function createTaskbarPopup({ host, BrowserWindow, screen, url, preload, dispatc
     },
     snapshot,
     async request(input) {
+      if (input?.action === 'playlist' && hiddenPlaylistIds.has(input.value)) return false;
       const action = normalizePopupAction(input, state);
       if (disposed || disabled || !delays.enabled || !action) return false;
       const id = randomUUID();
       return new Promise(resolve => {
-        const timer = setTimeout(() => { pending.delete(id); resolve(false); }, 4500);
-        pending.set(id, { resolve, timer });
+        const timeout = action.action === 'playlist' && action.value.startsWith('netease:') ? 30000 : 4500;
+        const timer = setTimeout(() => { pending.delete(id); resolve(false); }, timeout);
+        // Skip commands can replace the source before the renderer acknowledges them.
+        const expiresWithSource = ['seek', 'toggle', 'collect'].includes(action.action);
+        pending.set(id, { resolve, timer, expiresWithSource });
         dispatch({ ...action, id });
       });
     },
@@ -256,11 +442,26 @@ function createTaskbarPopup({ host, BrowserWindow, screen, url, preload, dispatc
       pending.delete(id); clearTimeout(request.timer); request.resolve(success === true);
     },
     setInteracting(value) { interacting = !disposed && !disabled && delays.enabled && value === true; },
-    reset() { state = normalizeTaskbarState(null); clearRequests(); hide(); publish(); },
+    resetSource(loading = false) {
+      const hadSpectrum = Boolean(spectrumKey());
+      spectrumGrant = undefined;
+      const { volume, muted, audioReady, playMode, playlists, playlistId, title, artist, cover } = state;
+      state = normalizeTaskbarState({ volume, muted, audioReady, playMode, playlists, playlistId,
+        ...(loading ? { title, artist, cover, loading: true, locked: true } : {}) });
+      clearRequests(true);
+      publish(hadSpectrum);
+    },
+    reset() {
+      const hiddenSpectrum = !visible() && Boolean(spectrumKey());
+      state = normalizeTaskbarState(null); spectrumGrant = undefined; clearRequests();
+      if (!detached) hide();
+      publish(hiddenSpectrum);
+    },
     hide,
     dispose() {
       if (disposed) return;
       disposed = true; stopMonitor(); clearRequests(); hide();
+      if (layoutTimer) void savePreferences();
       clearTimeout(retryTimer); retryTimer = undefined;
       probe?.dispose?.();
       if (popup && !popup.isDestroyed()) popup.destroy();
@@ -268,4 +469,4 @@ function createTaskbarPopup({ host, BrowserWindow, screen, url, preload, dispatc
   };
 }
 
-module.exports = { createTaskbarPopup, popupBounds, normalizePopupAction, contains };
+module.exports = { createTaskbarPopup, popupBounds, normalizePopupAction, normalizePopupLayout, contains, popupPartition };

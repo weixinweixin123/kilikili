@@ -4,7 +4,7 @@ import { EventEmitter } from 'node:events';
 import { createRequire } from 'node:module';
 
 const { createTaskbarController, normalizeTaskbarState } = createRequire(import.meta.url)('../electron/taskbar.cjs');
-const { getTaskbarTheme } = createRequire(import.meta.url)('../electron/windows-theme.cjs');
+const { getTaskbarTheme, resolvePopupTheme } = createRequire(import.meta.url)('../electron/windows-theme.cjs');
 function fixture(platform = 'win32') {
   const window = new EventEmitter();
   const calls = [], actions = [];
@@ -65,7 +65,7 @@ test('deduplicates timeline polling updates but refreshes after window show', ()
 test('normalizes untrusted payloads, is inert after destruction and skips Windows APIs elsewhere', () => {
   assert.deepEqual(normalizeTaskbarState(null), {
     title: '', cover: '', playing: false, available: false, canPrevious: false, canNext: false, canCollect: false, locked: false,
-    artist: '', time: 0, duration: 0, volume: 0.75, muted: false, audioReady: false, sourceKey: '',
+    artist: '', time: 0, duration: 0, volume: 0.75, muted: false, audioReady: false, sourceKey: '', playMode: null, playlists: [], playlistId: '', lyricSongId: '',
   });
   const normalized = normalizeTaskbarState({ title: 'a\nb\u0000', available: 'true' });
   assert.equal(normalized.title, 'a b');
@@ -122,4 +122,12 @@ test('reads system-integrated Windows theme independently from the app override'
   assert.equal(getTaskbarTheme({ shouldUseDarkColorsForSystemIntegratedUI: false }, { platform: 'win32' }), 'light');
   assert.equal(getTaskbarTheme({ shouldUseDarkColors: true }, { platform: 'win32' }), 'light');
   assert.equal(getTaskbarTheme({ shouldUseDarkColorsForSystemIntegratedUI: true }, { platform: 'linux' }), 'light');
+});
+
+test('popup theme can follow the system, follow the app or override both', () => {
+  assert.equal(resolvePopupTheme('system', 'light', 'dark'), 'dark');
+  assert.equal(resolvePopupTheme('app', 'light', 'dark'), 'light');
+  assert.equal(resolvePopupTheme('app', 'dark', 'light'), 'dark');
+  assert.equal(resolvePopupTheme('light', 'dark', 'dark'), 'light');
+  assert.equal(resolvePopupTheme('dark', 'light', 'light'), 'dark');
 });
