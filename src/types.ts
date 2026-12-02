@@ -1,5 +1,10 @@
 import type { MusicLibrary, VideoTrack } from '../shared/library.mjs';
-import type { ListeningQueue } from '../shared/listening.mjs';
+import type { ListeningQueue, PlaylistOrigin } from '../shared/listening.mjs';
+import type { SongTrim } from '../shared/song-trim.mjs';
+
+export type ListeningStatsPeriod = 7 | 30 | 0;
+export interface ListeningStatsRow { id: string; name: string; artist?: string; ms: number; plays: number; }
+export interface ListeningStats { tracks: ListeningStatsRow[]; playlists: ListeningStatsRow[]; }
 
 export interface LibrarySnapshot { library: MusicLibrary | null; revision: number; }
 export type BindingProvider = 'netease' | 'bilibili';
@@ -36,7 +41,7 @@ export type PlayMode = 'order' | 'loop' | 'single' | 'shuffle';
 export interface WorkspaceState {
   version: number;
   mode: 'karaoke' | 'listen';
-  listenPage: 'playlist' | 'video' | 'netease';
+  listenPage: 'playlist' | 'video' | 'netease' | 'stats';
   selectedPlaylistId: string;
   playMode: PlayMode;
   queue: ListeningQueue | null;
@@ -53,11 +58,14 @@ export interface SourceState {
   time?: number;
   buffered?: number;
   duration?: number;
+  trimStart?: number;
+  trimEnd?: number;
   paused?: boolean;
   ended?: boolean;
   volume?: number;
   muted?: boolean;
   rate?: number;
+  preservesPitch?: boolean;
   url?: string;
   error?: string;
   cover?: string;
@@ -163,6 +171,7 @@ export interface TaskbarRequest {
 }
 export interface TaskbarPlaylist { id: string; name: string; count: number; }
 export interface TaskbarState {
+  lyricTimeOffset?: number;
   title: string;
   cover?: string;
   playing: boolean;
@@ -270,8 +279,8 @@ export interface DesktopBridge {
   setGlobalShortcutRecording(value: boolean): Promise<GlobalShortcutStatus>;
   onGlobalShortcutAction(callback: (action: GlobalShortcutAction) => void): () => void;
   open(query: string, accompaniment: boolean, requestId?: string): Promise<boolean>;
-  openListening(track: VideoTrack, requestId: string, showVideo: boolean): Promise<boolean>;
-  openNetease(track: VideoTrack, requestId: string): Promise<TrackOpenResult>;
+  openListening(track: VideoTrack, requestId: string, showVideo: boolean, origin?: PlaylistOrigin | null): Promise<boolean>;
+  openNetease(track: VideoTrack, requestId: string, origin?: PlaylistOrigin | null): Promise<TrackOpenResult>;
   bilibiliAccount(): Promise<AccountState>;
   bilibiliLogin(): Promise<AccountState>;
   bilibiliLogout(): Promise<AccountState | null>;
@@ -314,7 +323,7 @@ export interface DesktopBridge {
   audioCacheStats(): Promise<AudioCacheStats>;
   setAudioCacheLimit(limitMb: number): Promise<AudioCacheStats>;
   clearAudioCache(): Promise<AudioCacheStats>;
-  openLocal(path: string, title: string, identity: string, requestId?: string): Promise<boolean>;
+  openLocal(path: string, title: string, identity: string, requestId?: string, origin?: PlaylistOrigin | null): Promise<boolean>;
   importAudio(): Promise<VideoTrack[]>;
   browse(query: string): Promise<boolean>;
   setMode(mode: 'karaoke' | 'listen'): Promise<void>;
@@ -323,7 +332,7 @@ export interface DesktopBridge {
   layout(bounds: { x: number; y: number; width: number; height: number }, visible: boolean, menuOverVideo?: boolean): void;
   back(): Promise<void>;
   reload(): Promise<void>;
-  control(action: 'toggle' | 'play' | 'restart' | 'pause' | 'seek' | 'volume' | 'loop', value?: number | boolean, requestId?: string): Promise<boolean>;
+  control(action: 'toggle' | 'play' | 'restart' | 'pause' | 'seek' | 'volume' | 'loop' | 'rate', value?: number | boolean, requestId?: string): Promise<boolean>;
   presentation(mode: Presentation, revealPlayback?: boolean): Promise<Presentation>;
   lyricsPresentation(mode: Presentation): Promise<Presentation>;
   onLyricsPresentation(callback: (mode: Presentation) => void): () => void;
@@ -358,6 +367,14 @@ export interface DesktopBridge {
   importLibrary(): Promise<boolean>;
   onLibrarySyncStatus(callback: (state: LibrarySyncStatus) => void): () => void;
   loadWorkspace(): Promise<WorkspaceState>;
+  loadSongTrims(): Promise<Record<string, SongTrim>>;
+  saveSongTrim(input: { url: string; alias?: string; duration: number; trim: SongTrim | null }): Promise<Record<string, SongTrim>>;
+  onSongTrimsChanged(callback: (trims: Record<string, SongTrim>) => void): () => void;
+  readListeningStats(days: ListeningStatsPeriod): Promise<ListeningStats>;
+  loadPlaylistPlayCounts(): Promise<[id: string, plays: number][]>;
+  onPlaylistPlay(callback: (id: string, plays: number) => void): () => void;
+  loadPlaybackHistory(): Promise<VideoTrack[]>;
+  onPlaybackHistoryChanged(callback: (tracks: VideoTrack[]) => void): () => void;
   saveWorkspace(state: WorkspaceState): Promise<WorkspaceState>;
   videoMetadata(url: string): Promise<VideoTrack | null>;
   checkVideo(url: string): Promise<VideoAvailability>;

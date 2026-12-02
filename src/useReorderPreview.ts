@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { RefObject } from 'react';
 import { previewOrder, previewTarget } from '../shared/reorder-preview.mjs';
 
@@ -21,7 +21,8 @@ export function useReorderPreview(options: Options) {
   const committing = useRef(false);
   const cleanup = useRef<() => void>(() => {});
   const generation = useRef(0);
-  const orderKey = JSON.stringify(options.ids);
+  const { ids } = options;
+  const orderKey = useMemo(() => JSON.stringify(ids), [ids]);
   useLayoutEffect(() => {
     generation.current++;
     cleanup.current();

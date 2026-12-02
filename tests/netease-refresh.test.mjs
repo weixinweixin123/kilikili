@@ -78,6 +78,32 @@ test('directory retains extra system playlists beyond requested page size, inclu
   assert.deepEqual(await loadNeteaseDirectory(page => restored.playlists(page)), directory);
 }));
 
+test('complete playlists share a request, survive restart, and expire on edits or refresh interval', () => fixture(async ({ create, service, state }) => {
+  service.playlist = async (id, page, all) => {
+    state.calls.push(`p:${id}:${page}:${all}`);
+    return { id, page, name: state.name, tracks: [track(1), track(2)], total: 2, hasMore: false };
+  };
+  service.changeTracks = async () => ({ account: '42', id: '99' });
+  const first = create();
+  await first.account();
+  const results = await Promise.all([first.playlist('99', 1, true), first.playlist('99', 1, true)]);
+  assert.deepEqual(results[0], results[1]);
+  assert.deepEqual(state.calls, ['account', 'p:99:1:true']);
+  await first.dispose();
+
+  const restored = create();
+  state.calls.length = 0;
+  assert.deepEqual(await restored.playlist('99', 1, true), results[0]);
+  assert.deepEqual(state.calls, []);
+  state.name = 'Edited';
+  await restored.changeTracks({});
+  assert.equal((await restored.playlist('99', 1, true)).name, 'Edited');
+  state.name = 'Later';
+  state.time += 31 * 60000;
+  assert.equal((await restored.playlist('99', 1, true)).name, 'Later');
+  assert.deepEqual(state.calls, ['p:99:1:true', 'p:99:1:true']);
+}));
+
 test('directory still rejects excessive pages and invalid playlist identities', () => fixture(async ({ create, service }) => {
   const cache = create();
   await cache.account();

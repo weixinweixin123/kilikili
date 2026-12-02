@@ -23,12 +23,13 @@ export function useMusicLibrary(source: SourceState, inform: (message: string) =
   const acceptSnapshot = useCallback((snapshot: LibrarySnapshot) => {
     if (snapshot.revision <= confirmed.current.revision) return;
     const remote = snapshot.library ?? emptyLibrary();
+    const firstSnapshot = confirmed.current.revision < 0;
     const base = confirmed.current.library ?? emptyLibrary();
     confirmed.current = snapshot;
     storedLibrary.current = remote;
     setLibrary(previous => {
       try {
-        const next = mergeLibraryEdits(base, previous, remote);
+        const next = firstSnapshot || previous === base ? remote : mergeLibraryEdits(base, previous, remote);
         currentLibrary.current = next;
         return next;
       } catch {
@@ -302,5 +303,5 @@ export function useMusicLibrary(source: SourceState, inform: (message: string) =
     storedLibrary.current = next;
     inform(`已导入 ${tracks.length} 首网易云歌曲${tracks.length > MAX_PLAYLIST_TRACKS ? '，已拆分为多个歌单' : ''}`);
   }
-  return { library, ready, loadError, selected, select: setSelectedId, create, rename, renameTrack, renameArtist, remove, add, addMany, importCollection, removeTracks, restore, emptyTrash, moveTrack, reorder, reorderLists, toggleFavorite };
+  return { library, ready, loadError, selected, selectedId, select: setSelectedId, create, rename, renameTrack, renameArtist, remove, add, addMany, importCollection, removeTracks, restore, emptyTrash, moveTrack, reorder, reorderLists, toggleFavorite };
 }

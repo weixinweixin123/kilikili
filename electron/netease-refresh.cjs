@@ -4,6 +4,8 @@ const { randomUUID } = require('node:crypto');
 const { readJson } = require('./library-sync.cjs');
 const { normalizeNeteaseRefreshMinutes } = require('./ui-settings-store.cjs');
 const schema = import('../shared/netease.mjs');
+const CACHE_BYTES = 8 * 1024 * 1024;
+const FULL_PLAYLIST_BYTES = 1024 * 1024;
 
 // Persist only public metadata, never cookies, local paths or expiring audio URLs.
 function createNeteaseRefresh({ filePath, service, loadMinutes, onAccount = () => {}, onUpdate = () => {},
@@ -36,8 +38,10 @@ function createNeteaseRefresh({ filePath, service, loadMinutes, onAccount = () =
       } : null);
       return items.every(Boolean) ? { page, hasMore: value.hasMore === true, items } : null;
     }
-    if (parts[0] !== 'p' || parts.length !== 3 || !neteaseId(parts[1]) || neteaseId(parts[1]) !== value?.id ||
-        !Array.isArray(value.tracks) || value.tracks.length > NETEASE_PLAYLIST_PAGE_SIZE ||
+    const full = parts[0] === 'f';
+    if ((!full && parts[0] !== 'p') || parts.length !== 3 || !neteaseId(parts[1]) || neteaseId(parts[1]) !== value?.id ||
+        !Array.isArray(value.tracks) || (full ? page !== 1 || value.hasMore || value.tracks.length !== value.total
+          : value.tracks.length > NETEASE_PLAYLIST_PAGE_SIZE) ||
         !Number.isInteger(value.total) || value.total < 0 || value.total > 10000) return null;
     const tracks = value.tracks.map(track => {
       const id = neteaseSongId(track?.url);
@@ -51,9 +55,9 @@ function createNeteaseRefresh({ filePath, service, loadMinutes, onAccount = () =
       cover: neteaseCover(value.cover), tracks, total: value.total, page, hasMore: value.hasMore === true } : null;
   }
   function trim() {
-    for (const prefix of ['p:', 'd:']) {
+    for (const [prefix, limit] of [['f:', 2], ['p:', 20], ['d:', 100]]) {
       const keys = [...entries.keys()].filter(key => key.startsWith(prefix));
-      while (keys.length > (prefix === 'p:' ? 20 : 100)) {
+      while (keys.length > limit) {
         const key = keys.shift(); entries.delete(key); attempts.delete(key);
       }
     }
@@ -61,11 +65,11 @@ function createNeteaseRefresh({ filePath, service, loadMinutes, onAccount = () =
   function load() {
     loading ||= (async () => {
       try {
-        const data = await readJson(filePath, 8 * 1024 * 1024);
+        const data = await readJson(filePath, CACHE_BYTES);
         if (data?.version !== 1 || !Array.isArray(data.entries)) return;
         profile = await cleanProfile(data.profile);
         if (!profile) return;
-        for (const entry of data.entries.slice(-120)) {
+        for (const entry of data.entries.slice(-122)) {
           if (typeof entry?.key !== 'string' || !Number.isFinite(entry.at) || entry.at < 0) continue;
           const value = await cleanValue(entry.key, entry.value);
           if (value) entries.set(entry.key, { value, at: Math.min(entry.at, now()) });
@@ -83,7 +87,11 @@ function createNeteaseRefresh({ filePath, service, loadMinutes, onAccount = () =
     writeTimer?.unref?.();
   }
   function queueWrite() {
-    const text = JSON.stringify({ version: 1, profile, entries: [...entries].map(([key, entry]) => ({ key, ...entry })) });
+    const snapshot = [...entries].map(([key, entry]) => ({ key, ...entry }));
+    let text = JSON.stringify({ version: 1, profile, entries: snapshot });
+    if (Buffer.byteLength(text) > CACHE_BYTES) {
+      text = JSON.stringify({ version: 1, profile, entries: snapshot.filter(entry => !entry.key.startsWith('f:')) });
+    }
     const task = writes.then(async () => {
       await fs.mkdir(path.dirname(filePath), { recursive: true });
       const temporary = `${filePath}.${randomUUID()}.tmp`;
@@ -134,15 +142,18 @@ function createNeteaseRefresh({ filePath, service, loadMinutes, onAccount = () =
     if (existing) return existing;
     const revision = generation, accountId = profile?.id;
     const parts = key.split(':'), page = Number(parts.at(-1));
+    const full = parts[0] === 'f';
     attempts.set(key, now());
     while (attempts.size > 240) attempts.delete(attempts.keys().next().value);
     const task = Promise.resolve().then(() => parts[0] === 'd'
-      ? service.playlists(page) : service.playlist(parts[1], page)).then(async result => {
+      ? service.playlists(page) : service.playlist(parts[1], page, full)).then(async result => {
       const value = await cleanValue(key, result);
       if (!isCurrent(revision) || accountId !== profile?.id) throw new Error('网易云账号已变更，请刷新歌单');
       if (pending.get(key) !== task) throw new Error('网易云歌单已更新，请重新读取');
       if (!value) throw new Error('网易云歌单数据异常，请重试');
-      entries.delete(key); entries.set(key, { value, at: now() }); trim(); save();
+      entries.delete(key);
+      if (!full || Buffer.byteLength(JSON.stringify(value)) <= FULL_PLAYLIST_BYTES) entries.set(key, { value, at: now() });
+      trim(); save();
       if (notify && parts[0] === 'p') onUpdate({ account: accountId, kind: 'playlist', result: value });
       return value;
     }).catch(error => {
@@ -170,12 +181,12 @@ function createNeteaseRefresh({ filePath, service, loadMinutes, onAccount = () =
     const { neteasePlaylistId } = await schema;
     const id = neteasePlaylistId(input);
     if (!id) throw new Error('请输入有效的网易云歌单链接或 ID');
-    if (all) return service.playlist(id, page, true);
-    page = pageNumber(page);
-    const key = `p:${id}:${page}`, cached = entries.get(key);
-    if (cached && !force) {
+    if (all && !profile) return service.playlist(id, page, true);
+    page = all ? 1 : pageNumber(page);
+    const key = `${all ? 'f' : 'p'}:${id}:${page}`, cached = entries.get(key);
+    if (cached && !force && (!all || !minutes || now() - cached.at < interval())) {
       entries.delete(key); entries.set(key, cached);
-      if (started && minutes && due(key)) wake(0);
+      if (!all && started && minutes && due(key)) wake(0);
       return cached.value;
     }
     return fetchKey(key);
@@ -190,7 +201,7 @@ function createNeteaseRefresh({ filePath, service, loadMinutes, onAccount = () =
     if (!isCurrent(revision) || profile?.id !== result.account) return result;
     metadataRevision++;
     const ids = result.ids || [result.id];
-    const affected = key => key.startsWith('d:') || ids.some(id => key.startsWith(`p:${id}:`));
+    const affected = key => key.startsWith('d:') || ids.some(id => key.startsWith(`p:${id}:`) || key === `f:${id}:1`);
     for (const map of [entries, pending, attempts]) {
       for (const key of map.keys()) if (affected(key)) map.delete(key);
     }

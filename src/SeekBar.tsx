@@ -14,11 +14,11 @@ interface Props {
 
 const seekKeys = new Set(['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown']);
 
-export function PlaybackSeekBar({ clock, restoredTime, ...props }: Omit<Props, 'time'> & {
-  clock: PlaybackClock; restoredTime?: number;
+export function PlaybackSeekBar({ clock, restoredTime, timeOffset = 0, ...props }: Omit<Props, 'time'> & {
+  clock: PlaybackClock; restoredTime?: number; timeOffset?: number;
 }) {
   const time = useSyncExternalStore(clock.subscribe, clock.read);
-  return <SeekBar {...props} time={restoredTime ?? time} />;
+  return <SeekBar {...props} time={Math.max(0, (restoredTime ?? time) - timeOffset)} />;
 }
 
 export function SeekBar({ time, duration, displayDuration, disabled, wheelEnabled, onSeek }: Props) {

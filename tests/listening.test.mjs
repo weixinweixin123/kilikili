@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs/promises';
 import { MAX_PLAYLIST_TRACKS } from '../shared/library.mjs';
-import { enqueueNext, expandNeteaseQueue, mergePlaylistsForPlayback, MULTI_PLAYLIST_QUEUE_ID, nextAfterUnavailable, normalizeQueue, normalizeWorkspace, recordPlaylistPlay, reorderQueue, replaceQueueTracks, selectQueueTrack, sortRecentlyPlayedPlaylists, upcomingTrackIndex } from '../shared/listening.mjs';
+import { enqueueNext, expandNeteaseQueue, mergePlaylistsForPlayback, MULTI_PLAYLIST_QUEUE_ID, nextAfterUnavailable, normalizeQueue, normalizeWorkspace, playTrackInMixedQueue, queuePlaylistOrigin, recordPlaylistPlay, reorderQueue, replaceQueueTracks, selectQueueTrack, sortRecentlyPlayedPlaylists, upcomingTrackIndex } from '../shared/listening.mjs';
 import workspaceStore from '../electron/workspace-store.cjs';
 
 test('prefetched next selection honors scheduled, end of list, repeat and reserved shuffle choice', () => {
@@ -28,10 +28,13 @@ test('mixed playback follows selection and song order, deduplicates across lists
   const cloud = { id: 'netease:8', name: 'Cloud', tracks: [cloudSong, { ...cloudSong, url: 'kilikili-netease:2' }] };
   const mixed = mergePlaylistsForPlayback([cloud, local]);
   assert.equal(mixed.id, MULTI_PLAYLIST_QUEUE_ID);
-  const restored = normalizeQueue({ playlistId: mixed.id, tracks: mixed.tracks, index: 1 });
+  const restored = normalizeQueue({ playlistId: mixed.id, tracks: mixed.tracks, origins: mixed.origins, index: 1 });
   assert.deepEqual(restored.tracks.map(item => item.url),
     ['kilikili-netease:1', 'kilikili-netease:2', track(2).url, track(3).url]);
   assert.equal(upcomingTrackIndex(restored, 'order', { automatic: true }), 2);
+  assert.deepEqual(queuePlaylistOrigin(restored, 0), { id: cloud.id, name: cloud.name });
+  assert.deepEqual(queuePlaylistOrigin(restored, 2), { id: local.id, name: local.name });
+  assert.deepEqual(queuePlaylistOrigin(replaceQueueTracks(restored, [track(2)])), { id: local.id, name: local.name });
   assert.deepEqual(local.tracks, [track(2), cloudSong, track(3)]);
 });
 
@@ -41,6 +44,30 @@ test('mixed playback counts unique songs against the queue limit and rejects an 
   assert.equal(mergePlaylistsForPlayback([full, another]).tracks.length, MAX_PLAYLIST_TRACKS);
   assert.throws(() => mergePlaylistsForPlayback([full, { ...another, tracks: [track(MAX_PLAYLIST_TRACKS + 1)] }]), /10000/);
   assert.throws(() => mergePlaylistsForPlayback([{ ...another, tracks: [] }]), /没有可加入队列/);
+});
+
+test('picking a song already in the mix preserves the queue and consumes a matching next song', () => {
+  const original = { ...queue(), playlistId: MULTI_PLAYLIST_QUEUE_ID };
+  const selected = playTrackInMixedQueue(original, { ...track(30), aliases: [track(3).url] }, true);
+  assert.equal(selected.tracks, original.tracks);
+  assert.equal(selected.index, 2);
+  assert.equal(selected.playlistId, MULTI_PLAYLIST_QUEUE_ID);
+  assert.deepEqual(selected.past, [0, 3, 1]);
+  assert.deepEqual(selected.shuffleSeen, [track(2).url, track(3).url]);
+  assert.equal(selected.nextUrl, undefined);
+});
+
+test('picking an outside song inserts only that song and keeps the mixed queue order and scheduled next song', () => {
+  const original = { ...queue(), playlistId: MULTI_PLAYLIST_QUEUE_ID, nextUrl: track(4).url };
+  const outside = { ...track(5), url: 'kilikili-netease:5', kind: 'netease' };
+  const selected = playTrackInMixedQueue(original, outside, false);
+  assert.deepEqual(selected.tracks, [track(1), track(2), outside, track(3), track(4)]);
+  assert.equal(selected.tracks[selected.index], outside);
+  assert.deepEqual(selected.past, [0, 4, 1]);
+  assert.equal(selected.tracks[upcomingTrackIndex(selected, 'order')].url, original.nextUrl);
+  assert.equal(upcomingTrackIndex({ ...selected, nextUrl: undefined }, 'order'), 3);
+  assert.equal(normalizeQueue(selected).playlistId, MULTI_PLAYLIST_QUEUE_ID);
+  assert.equal(original.tracks.length, 4);
 });
 
 test('shuffle covers every song per round even with the same random input and survives restoration', () => {

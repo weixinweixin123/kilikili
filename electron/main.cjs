@@ -1,9 +1,11 @@
 const { app, BrowserWindow, WebContentsView, session, protocol, ipcMain, dialog, nativeTheme, nativeImage, screen, shell, safeStorage, clipboard, globalShortcut, desktopCapturer } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs/promises');
-const { createHash } = require('node:crypto');
+const { createHash, randomUUID } = require('node:crypto');
 const { pathToFileURL } = require('node:url');
-const { readMedia, controlMedia, requestPlayerFullscreen } = require('./media.cjs');
+const { readMedia, controlMedia, configureSongTrim, requestPlayerFullscreen } = require('./media.cjs');
+const { normalizePlaybackRate } = require('../shared/playback-rate.mjs');
+const { normalizeSongTrim, songTrimRange } = require('../shared/song-trim.mjs');
 const { createSourceStateGate } = require('./source-state.cjs');
 const { createSourceLayout } = require('./source-layout.cjs');
 const { createLyricsPresentation } = require('./lyrics-presentation.cjs');
@@ -37,6 +39,7 @@ const { createSongDownloads } = require('./song-downloads.cjs');
 const { createAudioCache } = require('./audio-cache.cjs');
 const { createListeningBrowser } = require('./listening-browser.cjs');
 const { createWorkspaceStore, normalizeWindowState, fitWindowBounds } = require('./workspace-store.cjs');
+const { createListeningStats } = require('./listening-stats.cjs');
 const { createNeteaseService } = require('./netease.cjs');
 const { createBilibiliCollections } = require('./bilibili-collections.cjs');
 const { createPlaylistBindings } = require('./playlist-bindings.cjs');
@@ -71,6 +74,7 @@ let sourceResolvedUrl = '';
 let sourceResolvedRevision = -1;
 let sourceEndedRequest = '';
 let sourceGestureUntil = 0;
+let preferredPlaybackRate;
 let localSourceIdentity = '';
 let cachedSource = null;
 let remoteSource = null;
@@ -78,10 +82,14 @@ let restoringVideoToken = '';
 const smoke = process.argv.includes('--smoke-test');
 const devUrl = process.env.VITE_DEV_SERVER_URL;
 const appUrl = devUrl || pathToFileURL(path.join(__dirname, '../dist/index.html')).href;
-let tools, libraryTools, workspaceStore, normalizeWorkspace;
+let tools, libraryTools, workspaceStore, normalizeWorkspace, syncDocuments, trimSyncTools;
 let videoMetadata;
 let currentTheme;
 let appMode = 'karaoke';
+let songTrims;
+let trimmedFrame;
+let listeningContext;
+let listeningSampleRevision = 0;
 const localAudioFiles = new Map();
 function localAudioId(filePath) {
   return createHash('sha256').update(path.resolve(filePath).toLowerCase()).digest('hex').slice(0, 32);
@@ -112,6 +120,15 @@ const baiduDrive = createBaiduDrive({ filePath: path.join(appDataPath, 'baidu-dr
 const neteaseVisibilityStore = createNeteaseVisibilityStore(path.join(appDataPath, 'netease-visibility.json'));
 const librarySync = createLibrarySync({ filePath: path.join(appDataPath, 'library-sync.json'), store: libraryStore, cloud: baiduDrive,
   settings: syncedSettingsStore, visibility: neteaseVisibilityStore, onVisibility: value => send('netease:visibility:changed', value),
+  songTrimSync: {
+    read: () => songTrims?.document,
+    apply: document => updateSongTrims(current => {
+      const clock = Math.max(current.document.clock, document.clock);
+      const records = trimSyncTools.mergeTrimRecords([current.document, document]);
+      if (clock === current.document.clock && JSON.stringify(records) === JSON.stringify(current.document.songTrims ?? [])) return current;
+      return { ...current, document: { ...current.document, clock, songTrims: records } };
+    }),
+  },
   onLibrary: snapshot => {
     for (const track of snapshot.library.playlists.flatMap(item => item.tracks)) {
       if (track.kind === 'local') localAudioFiles.set(track.url, track.localPath);
@@ -120,6 +137,44 @@ const librarySync = createLibrarySync({ filePath: path.join(appDataPath, 'librar
   }, onStatus: state => send('library-sync:status', state) });
 const windowStore = createWorkspaceStore(path.join(appDataPath, 'window-state.json'), normalizeWindowState);
 const popupLayoutStore = createWorkspaceStore(path.join(appDataPath, 'taskbar-popup-layout.json'), normalizePopupLayout);
+const songTrimStore = createWorkspaceStore(path.join(appDataPath, 'song-trims.json'), value => ({
+  version: 1,
+  document: value ? syncDocuments.checkedSyncDocument(value.document) : syncDocuments.emptySyncDocument(randomUUID()),
+  local: Object.fromEntries(Object.entries(value?.local ?? {}).flatMap(([url, value]) => {
+    const trim = normalizeSongTrim(value);
+    return libraryTools.trackIdentity(url) === url && url.startsWith('kilikili-local:') && trim ? [[url, trim]] : [];
+  })),
+}));
+let songTrimWrite = Promise.resolve();
+let songTrimValues = {};
+function updateSongTrims(change) {
+  const write = songTrimWrite.then(async () => {
+    if (closing || !songTrims) throw new Error('暂时无法保存裁剪设置');
+    const next = change(songTrims);
+    if (next !== songTrims) {
+      songTrims = await songTrimStore.save(next);
+      songTrimValues = { ...trimSyncTools.materializeSongTrims(songTrims.document), ...songTrims.local };
+      send('song-trims:changed', songTrimValues);
+      void readSource();
+    }
+    return songTrimValues;
+  });
+  songTrimWrite = write.catch(() => {});
+  return write;
+}
+const listeningStats = createListeningStats(path.join(appDataPath, 'listening-stats.json'), {
+  onHistory: tracks => send('playback-history:changed', tracks),
+  onPlaylistPlay: (id, plays) => send('listening-stats:playlist-play', { id, plays }),
+});
+let indexedPlaybackHistory;
+function loadIndexedPlaybackHistory() {
+  indexedPlaybackHistory ??= listeningStats.readHistory().then(history => {
+    for (const track of history) {
+      if (track.kind === 'local' && !localAudioFiles.has(track.url)) localAudioFiles.set(track.url, track.localPath);
+    }
+  });
+  return indexedPlaybackHistory;
+}
 const netease = createNeteaseService({ auth: createNeteaseAuthStore(path.join(appDataPath, 'netease-auth.json'), safeStorage) });
 const songRecognition = createSongRecognition({ match: (fingerprint, duration) => netease.matchAudio(fingerprint, duration) });
 const neteaseRefresh = createNeteaseRefresh({
@@ -210,22 +265,20 @@ function playbackIdentity(url) {
 }
 
 async function controlLocal(identity, action, value) {
+  if (identity !== localSourceIdentity || !mediaFrame) return false;
+  // Local playback uses the same timeline controls as the remote players.
+  if (['toggle', 'play', 'restart', 'pause', 'seek', 'loop'].includes(action)) {
+    return mediaFrame.executeJavaScript(controlMedia(action, value), true);
+  }
   if (identity !== localSourceIdentity || !sourceView || sourceView.webContents.isDestroyed()
-      || !['toggle', 'play', 'restart', 'pause', 'seek', 'volume', 'loop'].includes(action)) return false;
-  const current = await sourceView.webContents.executeJavaScript(`(() => {
-    const audio = document.querySelector('audio');
-    return audio ? { duration: audio.duration } : null;
-  })()`);
-  if (!current) return false;
+      || action !== 'volume') return false;
   const number = Number(value);
-  if (action === 'pause') await sourceView.webContents.executeJavaScript('document.querySelector("audio").pause()');
-  if (action === 'play') return sourceView.webContents.executeJavaScript('document.querySelector("audio").play().then(() => true).catch(() => false)');
-  if (action === 'toggle') return sourceView.webContents.executeJavaScript('(() => { const audio = document.querySelector("audio"); return audio.paused ? audio.play().then(() => true).catch(() => false) : (audio.pause(), true); })()');
-  if (action === 'seek') await sourceView.webContents.executeJavaScript(`document.querySelector("audio").currentTime = Math.max(0, Math.min(${Number.isFinite(number) ? number : 0}, document.querySelector("audio").duration))`);
-  if (action === 'volume') await sourceView.webContents.executeJavaScript(`document.querySelector("audio").volume = Math.max(0, Math.min(1, ${Number.isFinite(number) ? number : 0}))`);
-  if (action === 'loop') await sourceView.webContents.executeJavaScript(`document.querySelector("audio").loop = ${Boolean(value)}`);
-  if (action === 'restart') return sourceView.webContents.executeJavaScript('(() => { const audio = document.querySelector("audio"); audio.pause(); audio.currentTime = 0; return audio.play().then(() => true).catch(() => false); })()');
-  return true;
+  return mediaFrame.executeJavaScript(`(() => {
+    const audio = document.querySelector('audio');
+    if (!audio) return false;
+    audio.volume = Math.max(0, Math.min(1, ${Number.isFinite(number) ? number : 0}));
+    return true;
+  })()`);
 }
 
 let lastPlayback;
@@ -234,6 +287,7 @@ async function readSource() {
   polling = true;
   const revision = sourceRevision;
   const requestId = sourceRequestId;
+  const sampleRevision = listeningSampleRevision;
   try {
     const pageUrl = sourceView.webContents.getURL();
     const fixture = smoke && devUrl && new URL(pageUrl).pathname === '/test-source.html';
@@ -241,6 +295,7 @@ async function readSource() {
     const remotePage = remoteSource && playbackIdentity(pageUrl) === remoteSource.url;
     if (!new URL(pageUrl).pathname.startsWith('/video/') && !fixture && !localPage && !remotePage) {
       mediaFrame = undefined;
+      listeningStats.interrupt();
       send('source:state', { loaded: true, available: false, pageTitle: sourceView.webContents.getTitle(), url: pageUrl, requestId, navigation: revision });
       return;
     }
@@ -258,8 +313,29 @@ async function readSource() {
       } catch { /* A platform frame may navigate between polls. */ }
     }
     if (revision !== sourceRevision || requestId !== sourceRequestId || pageUrl !== sourceView.webContents.getURL()) return;
-    mediaFrame = found?.frame;
     const publicUrl = remotePage ? remoteSource.url : localPage ? cachedSource?.url || localSourceIdentity : fixture ? libraryTools.canonicalVideoUrl(new URL(pageUrl).searchParams.get('video')) : pageUrl;
+    const identity = libraryTools.trackIdentity(publicUrl);
+    const requested = sourceResolvedRevision === revision && sourceResolvedUrl === identity ? sourceRequestedUrl : '';
+    const trim = appMode === 'listen' && (songTrimValues[identity] ?? songTrimValues[requested]);
+    const range = found ? songTrimRange(trim || null, found.state.duration) : null;
+    if (trimmedFrame && trimmedFrame !== found?.frame) {
+      await trimmedFrame.executeJavaScript(configureSongTrim(null, '')).catch(() => {});
+      trimmedFrame = undefined;
+    }
+    const key = range ? JSON.stringify([revision, requestId, range.start, range.end]) : '';
+    if (found && key !== (found.state.trimKey || '')) {
+      await found.frame.executeJavaScript(configureSongTrim(range, key));
+      trimmedFrame = range ? found.frame : undefined;
+      found.state = await found.frame.executeJavaScript(readMedia) ?? found.state;
+    }
+    if (revision !== sourceRevision || requestId !== sourceRequestId || pageUrl !== sourceView.webContents.getURL()) return;
+    mediaFrame = found?.frame;
+    const rate = preferredPlaybackRate;
+    if (found && rate !== undefined && (found.state.rate !== rate || found.state.preservesPitch === false)) {
+      const applied = await found.frame.executeJavaScript(controlMedia('rate', rate)).catch(() => false);
+      if (revision !== sourceRevision || requestId !== sourceRequestId || pageUrl !== sourceView.webContents.getURL()) return;
+      if (applied) Object.assign(found.state, { rate, preservesPitch: true });
+    }
     const snapshot = {
       loaded: true,
       available: Boolean(found),
@@ -275,12 +351,14 @@ async function readSource() {
       requestedUrl: sourceResolvedRevision === revision ? sourceRequestedUrl : '',
       resolvedUrl: sourceResolvedRevision === revision ? sourceResolvedUrl : '',
     };
-    if (found) {
-      const track = libraryTools.normalizeTrack({ ...snapshot,
+    const track = found ? libraryTools.normalizeTrack({ ...snapshot,
         ...(remotePage ? { kind: 'netease' } : {}),
         ...(localPage && localSourceIdentity ? { kind: 'local', localPath: localAudioFiles.get(publicUrl) } : {}),
-      });
-      if (track) lastPlayback = { mode: appMode, track, time: snapshot.time };
+      }) : null;
+    if (track) lastPlayback = { mode: appMode, track, time: snapshot.time };
+    if (!closing && appMode === 'listen' && sampleRevision === listeningSampleRevision) {
+      const context = listeningContext?.requestId === requestId ? listeningContext : undefined;
+      listeningStats.observe(snapshot, context?.origin, context?.track, track);
     }
     send('source:state', snapshot);
   } catch {
@@ -749,6 +827,7 @@ async function createWindow() {
   handle('source:mode', async mode => {
     if (!['karaoke', 'listen'].includes(mode)) throw new Error('无效的应用模式');
     if (mode === 'karaoke' && cachedSource) await ensureOnlineVideo();
+    if (mode !== appMode) { listeningSampleRevision++; listeningStats.interrupt(); }
     appMode = mode;
     sourceGestureUntil = 0;
     playbackPolicy();
@@ -795,9 +874,10 @@ async function createWindow() {
     return true;
   };
   handle('source:open', openOnline);
-  handle('source:open-listening', async (input, requestId, showVideo) => {
+  handle('source:open-listening', async (input, requestId, showVideo, origin) => {
     const track = libraryTools.normalizeTrack(input);
     if (appMode !== 'listen' || !track || !libraryTools.isBilibiliTrack(track)) throw new Error('请选择有效的 B站歌曲');
+    listeningContext = { requestId, track, origin };
     const openingSequence = ++sourceOpenSequence;
     const downloadedFile = !showVideo ? await audioDownloader.find(track.url).catch(() => null) : null;
     const cachedFile = downloadedFile || (cacheEnabled && !showVideo ? await audioCache.acquire(track.url).catch(() => null) : null);
@@ -861,7 +941,7 @@ async function createWindow() {
       const snapshot = await sourceView.webContents.executeJavaScript(`(() => {
         const media = document.querySelector('audio');
         return { time: media.currentTime, paused: media.paused, volume: media.volume, muted: media.muted,
-          rate: media.playbackRate, loop: media.loop };
+          rate: media.playbackRate, preservesPitch: media.preservesPitch, loop: media.loop };
       })()`);
       if (sequence !== sourceOpenSequence || cachedSource !== original) return false;
       await sourceView.webContents.executeJavaScript('document.querySelector("audio").pause()');
@@ -874,13 +954,18 @@ async function createWindow() {
         for (const frame of sourceView.webContents.mainFrame.framesInSubtree) {
           try {
             if (!await frame.executeJavaScript(readMedia)) continue;
+            if (opened !== sourceOpenSequence || token !== sourceRequestId) return false;
+            const rate = preferredPlaybackRate;
+            const state = { ...snapshot, rate: rate ?? snapshot.rate, preservesPitch: rate === undefined ? snapshot.preservesPitch : true };
             restoringVideoToken = '';
             playbackPolicy();
             const restored = await frame.executeJavaScript(`(async () => {
               const media = [...document.querySelectorAll('video,audio')].find(m => Number.isFinite(m.duration) && m.duration > 0);
               if (!media) return false;
-              const state = ${JSON.stringify(snapshot)};
+              const state = ${JSON.stringify(state)};
               media.pause(); media.volume = state.volume; media.muted = state.muted;
+              media.preservesPitch = state.preservesPitch;
+              media.defaultPlaybackRate = state.rate;
               media.playbackRate = state.rate; media.loop = state.loop;
               media.currentTime = Math.min(state.time, Math.max(0, media.duration - .1));
               if (!state.paused) {
@@ -987,9 +1072,10 @@ async function createWindow() {
     const error = await shell.openPath(directory);
     if (error) throw new Error('无法打开音乐文件夹');
   });
-  handle('source:open-netease', async (input, requestId) => {
+  handle('source:open-netease', async (input, requestId, origin) => {
     const track = libraryTools.normalizeTrack(input);
     if (appMode !== 'listen' || track?.kind !== 'netease') throw new Error('请选择有效的网易云歌曲');
+    listeningContext = { requestId, track, origin };
     const openingSequence = ++sourceOpenSequence;
     // Stop the previous track immediately; a slow URL lookup must not overlap playback.
     const previous = sourceView?.webContents;
@@ -1164,15 +1250,17 @@ async function createWindow() {
       return track;
     });
   });
-  handle('source:open-local', async (filePath, title, identity, requestId) => {
+  handle('source:open-local', async (filePath, title, identity, requestId, origin) => {
     const resolvedPath = path.resolve(String(filePath || ''));
     const extension = path.extname(resolvedPath).slice(1).toLowerCase();
     if (!['mp3', 'wav', 'm4a', 'aac', 'ogg', 'opus', 'flac'].includes(extension)) throw new Error('不支持的本地音频格式');
     const stat = await fs.stat(resolvedPath);
     if (!stat.isFile()) throw new Error('本地歌曲文件不存在');
+    if (typeof identity === 'string' && !localAudioFiles.has(identity)) await loadIndexedPlaybackHistory().catch(() => {});
     const authorizedPath = typeof identity === 'string' && localAudioFiles.get(identity);
     if (!authorizedPath || path.resolve(authorizedPath).toLowerCase() !== resolvedPath.toLowerCase()
         || identity !== `kilikili-local:${localAudioId(resolvedPath)}`) throw new Error('本地歌曲未导入或文件路径已更改，请重新导入');
+    listeningContext = { requestId, track: { title }, origin };
     sourceRequestId = typeof requestId === 'string' ? requestId.slice(0, 100) : '';
     cachedSource = null;
     remoteSource = null;
@@ -1343,6 +1431,36 @@ async function createWindow() {
   });
   let workspace;
   handle('workspace:load', async () => (workspace = await workspaceStore.load()));
+  handle('song-trims:load', () => {
+    if (!songTrims) throw new Error('裁剪设置读取失败');
+    return songTrimValues;
+  });
+  handle('song-trims:save', input => {
+    const url = libraryTools.trackIdentity(input?.url);
+    const alias = libraryTools.trackIdentity(input?.alias);
+    const trim = normalizeSongTrim(input?.trim);
+    if (!url || (input?.trim !== null && !songTrimRange(trim, input?.duration))) {
+      throw new Error('裁剪后至少保留 1 秒');
+    }
+    return updateSongTrims(current => {
+      if (url.startsWith('kilikili-local:')) {
+        const local = { ...current.local };
+        if (trim) local[url] = trim;
+        else delete local[url];
+        return { ...current, local };
+      }
+      const edits = [{ url, trim }];
+      if (alias && alias !== url && songTrimValues[alias] &&
+          libraryTools.canonicalVideoUrl(alias) && libraryTools.canonicalVideoUrl(url)) edits.push({ url: alias, trim: null });
+      return { ...current, document: trimSyncTools.captureTrimEdits(current.document, edits) };
+    }).then(values => { librarySync.songTrimsChanged(); return values; });
+  });
+  handle('listening-stats:read', days => listeningStats.read(days));
+  handle('listening-stats:playlist-play-counts', () => listeningStats.readPlaylistPlayCounts());
+  handle('playback-history:load', async () => {
+    await loadIndexedPlaybackHistory();
+    return listeningStats.readHistory();
+  });
   handle('workspace:save', async (state) => {
     if (closing) return workspace;
     workspace = normalizeWorkspace(state);
@@ -1355,12 +1473,28 @@ async function createWindow() {
   const videoComments = createVideoCommentsService({ ...libraryTools, fetch: (url, options) => ses.fetch(url, options) });
   handle('video:comments', input => videoComments.get(input));
   handle('source:control', async (action, value, requestId) => {
-    if (!['toggle', 'play', 'restart', 'pause', 'seek', 'volume', 'loop'].includes(action)) return false;
+    if (!['toggle', 'play', 'restart', 'pause', 'seek', 'volume', 'loop', 'rate'].includes(action)) return false;
     if (typeof requestId === 'string' && sourceRequestId !== requestId) return false;
+    if (action === 'rate') {
+      const rate = normalizePlaybackRate(value);
+      if (rate === undefined) return false;
+      preferredPlaybackRate = rate;
+      // The current selection also applies to media that finishes loading after this command.
+      const revision = sourceRevision;
+      if (mediaFrame) {
+        const applied = await mediaFrame.executeJavaScript(controlMedia(action, rate)).catch(() => false);
+        if (applied && revision === sourceRevision) void readSource();
+      }
+      return true;
+    }
     if (['restart', 'play', 'toggle'].includes(action)) sourceEndedRequest = '';
     if (!localSourceIdentity && !mediaFrame) return false;
-    const result = localSourceIdentity ? await controlLocal(localSourceIdentity, action, value)
-      : await mediaFrame.executeJavaScript(controlMedia(action, value), true);
+    const jumps = action === 'seek' || action === 'restart';
+    if (jumps) { listeningSampleRevision++; listeningStats.interrupt(); }
+    const result = await (localSourceIdentity ? controlLocal(localSourceIdentity, action, value)
+      : mediaFrame.executeJavaScript(controlMedia(action, value), true)).finally(() => {
+        if (jumps) { listeningSampleRevision++; listeningStats.interrupt(); }
+      });
     if (result && ['seek', 'pause', 'restart', 'play', 'toggle'].includes(action)) void readSource();
     return result;
   });
@@ -1459,6 +1593,8 @@ async function createWindow() {
           audioCache.dispose(),
           neteaseLocal.dispose(),
           ncmAudio.dispose(),
+          listeningStats.flush(),
+          songTrimWrite.then(() => songTrimStore.flush()),
           neteaseRefresh.dispose(),
           playlistBindings.dispose().then(() => librarySync.dispose()).then(() => baiduDrive.dispose()),
           recentStore.flush(), audioSettingsStore.flush(), appearanceStore.flush(), uiSettingsStore.flush(), libraryStore.flush(), savePlayback().then(() => workspaceStore.flush()), windowStore.flush(), popupLayoutStore.flush(), netease.flush(), neteaseOrderStore.flush(), neteaseVisibilityStore.flush(), ses.cookies.flushStore(),
@@ -1486,6 +1622,13 @@ if (instanceLock) app.whenReady().then(async () => {
   session.defaultSession.protocol.handle(ncmScheme, request => ncmAudio.handle(request));
   tools = await import('../shared/bilibili.mjs');
   libraryTools = await import('../shared/library.mjs');
+  syncDocuments = await import('../shared/library-sync.mjs');
+  trimSyncTools = await import('../shared/song-trim-sync.mjs');
+  songTrims = await songTrimStore.load().catch(error => {
+    console.error('Failed to load song trims:', error.message);
+    return null;
+  });
+  if (songTrims) songTrimValues = { ...trimSyncTools.materializeSongTrims(songTrims.document), ...songTrims.local };
   ({ normalizeWorkspace } = await import('../shared/listening.mjs'));
   workspaceStore = createWorkspaceStore(path.join(appDataPath, 'workspace.json'), normalizeWorkspace);
   await createWindow();

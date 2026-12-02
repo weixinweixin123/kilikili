@@ -1,17 +1,20 @@
 import { memo, useEffect, useRef, useState } from 'react';
-import { ListMusic, Play, SkipForward, X } from 'lucide-react';
+import { ListMusic, ListPlus, Play, SkipForward, X } from 'lucide-react';
 import { MULTI_PLAYLIST_QUEUE_ID, type ListeningQueue } from '../shared/listening.mjs';
 import { formatTime } from '../shared/bilibili.mjs';
 import { TrackBadges } from './TrackBadges';
 import type { TrackIndicators } from './types';
 import { useReorderPreview } from './useReorderPreview';
 
-export const PlaybackQueue = memo(function PlaybackQueue({ queue, playing, onPlay, onNext, onRemove, onReorder, onClose, indicators, downloadedUrls, reorderAnimation, disabled = false }: {
+export const PlaybackQueue = memo(function PlaybackQueue({ queue, playing, onPlay, onNext, onRemove, onReorder, onClose, indicators, downloadedUrls, reorderAnimation, disabled = false,
+  canMix, onMix, keepMixedQueue, onKeepMixedQueueChange }: {
   queue: ListeningQueue | null; playing: boolean; onPlay(index: number): void;
   onNext(index: number): void; onRemove(url: string): void;
   onReorder(from: string, target: string, after: boolean): void; onClose(): void; disabled?: boolean;
   indicators: TrackIndicators; downloadedUrls: Set<string>;
   reorderAnimation: boolean;
+  canMix: boolean; onMix(): void;
+  keepMixedQueue: boolean; onKeepMixedQueueChange(keep: boolean): void;
 }) {
   const drag = useRef('');
   const dragBlocked = useRef(false);
@@ -24,14 +27,31 @@ export const PlaybackQueue = memo(function PlaybackQueue({ queue, playing, onPla
     context: queue?.playlistId || '', type: 'application/x-kilikili-queue', onReorder, onFinish: clear });
   useEffect(() => {
     const previous = document.activeElement as HTMLElement | null;
-    panel.current?.querySelector<HTMLButtonElement>('button')?.focus();
+    panel.current?.focus();
     const escape = (event: KeyboardEvent) => { if (event.key === 'Escape' && !event.defaultPrevented) { event.preventDefault(); onClose(); } };
     window.addEventListener('keydown', escape);
     return () => { window.removeEventListener('keydown', escape); if (previous?.isConnected) previous.focus(); };
   }, [onClose]);
-  return <aside className="queue-panel" aria-label="当前播放队列" ref={panel}>
-    <header className="queue-heading"><div><h2>{queue?.playlistId === MULTI_PLAYLIST_QUEUE_ID ? '多歌单播放' : '播放队列'} <span>{queue?.tracks.length || 0}</span></h2></div>
-      <button className="icon-button" title="关闭播放队列" aria-label="关闭播放队列" onClick={onClose}><X size={18} /></button></header>
+  return <aside className="queue-panel" aria-label="当前播放队列" ref={panel} tabIndex={-1}>
+    <header className="queue-heading">
+      <h2>播放队列 <span>{queue?.tracks.length || 0}</span></h2>
+      <div className="queue-heading-actions">
+        <button type="button" className="command queue-mix" data-active={queue?.playlistId === MULTI_PLAYLIST_QUEUE_ID}
+          disabled={!canMix} aria-haspopup="dialog" onClick={onMix}><ListPlus size={15} />多歌单播放</button>
+        <button className="icon-button" title="关闭播放队列" aria-label="关闭播放队列" onClick={onClose}><X size={18} /></button>
+      </div>
+    </header>
+    <fieldset className="queue-pick-mode">
+      <legend>多歌单播放时点歌</legend>
+      <label title="队列外的歌曲会插入当前歌曲后">
+        <input type="radio" name="mixed-queue-pick" checked={keepMixedQueue} onChange={() => onKeepMixedQueueChange(true)} />
+        保留当前队列
+      </label>
+      <label>
+        <input type="radio" name="mixed-queue-pick" checked={!keepMixedQueue} onChange={() => onKeepMixedQueueChange(false)} />
+        切换到该歌单
+      </label>
+    </fieldset>
     <div ref={orderRoot} className="queue-list" inert={disabled ? true : undefined}>{queue?.tracks.map((track, index) => <div key={track.url} data-queue-url={track.url} data-reorder-key={track.url} draggable
       className={['queue-track', queue.index === index ? 'current' : '', dragging === track.url ? 'dragging-track' : '',
         drop?.url === track.url ? drop.after ? 'drop-after' : 'drop-before' : ''].join(' ')}

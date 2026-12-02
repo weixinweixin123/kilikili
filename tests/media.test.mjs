@@ -63,6 +63,28 @@ test('player controls clamp seeks and volume, support pause and loop', async () 
   assert.equal(runInNewContext(controlMedia('seek', 10), context([])), false);
 });
 
+test('fractional speed updates preserve pitch, pause state and position', () => {
+  const media = makeMedia({ defaultPlaybackRate: 1, preservesPitch: false });
+  const ctx = context([media]);
+  assert.equal(runInNewContext(controlMedia('rate', 1.37), ctx), true);
+  assert.equal(media.playbackRate, 1.37);
+  assert.equal(media.defaultPlaybackRate, 1.37);
+  assert.equal(media.currentTime, 12);
+  assert.equal(media.paused, true);
+  const state = runInNewContext(readMedia, ctx);
+  assert.equal(state.rate, 1.37);
+  assert.equal(state.preservesPitch, true);
+
+  for (const invalid of [undefined, true, '1.5', NaN, Infinity]) {
+    assert.equal(runInNewContext(controlMedia('rate', invalid), ctx), false);
+    assert.equal(media.playbackRate, 1.37);
+  }
+  for (const [requested, expected] of [[0.2, 0.5], [3, 2], [1, 1]]) {
+    assert.equal(runInNewContext(controlMedia('rate', requested), ctx), true);
+    assert.equal(media.playbackRate, expected);
+  }
+});
+
 test('failed platform playback is reported instead of pretending success', async () => {
   const media = makeMedia({ play: () => Promise.reject(new Error('not allowed')) });
   assert.equal(await runInNewContext(controlMedia('toggle'), context([media])), false);

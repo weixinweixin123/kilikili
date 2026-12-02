@@ -1,11 +1,7 @@
-const path = require('node:path');
 const { createHash } = require('node:crypto');
-const { readJson, writeJson, MAX_BYTES, MAX_SYNC_BYTES } = require('./library-sync.cjs');
-const schema = import('../shared/library-sync.mjs');
-const FILE = 'https://pan.baidu.com/rest/2.0/xpan/file';
-const BLOCK_BYTES = 4 * 1024 * 1024;
+const { readJson, writeJson } = require('./library-sync.cjs');
+const transport = import('../shared/baidu-transport.mjs');
 const bad = () => new Error('百度网盘返回的数据不完整，已保留本机歌单，请重试');
-const uuid = value => /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(value);
 const md5 = value => createHash('md5').update(value).digest('hex');
 const scopeOf = value => value.account ? createHash('sha256').update(JSON.stringify([
   value.config.clientId, value.config.appName, value.account.id])).digest('hex') : '';
@@ -15,15 +11,6 @@ function checkedConfig(value) {
       typeof value.appName !== 'string' || !/^[\p{Script=Han}a-zA-Z0-9 _-]{1,12}$/u.test(value.appName) ||
       value.appName.trim() !== value.appName) throw new Error('请填写开放平台中的 AppKey 和准确的应用名称');
   return { clientId: value.clientId, appName: value.appName };
-}
-
-function trustedUrl(input, type) {
-  let url;
-  try { url = new URL(input); } catch { throw bad(); }
-  const hosts = type === 'upload' ? ['pcs.baidu.com'] : ['pcs.baidu.com', 'baidupcs.com'];
-  if (url.protocol !== 'https:' || url.port || url.username || url.password ||
-      !hosts.some(host => url.hostname === host || url.hostname.endsWith(`.${host}`))) throw bad();
-  return url;
 }
 
 async function boundedBody(response, limit) {
@@ -113,7 +100,7 @@ function createBaiduDrive({ filePath, encryption, fetch = globalThis.fetch, now 
         const location = response.headers.get('location');
         await response.body?.cancel();
         if (!download || !location || count === 5) throw bad();
-        current = trustedUrl(new URL(location, current).href, 'download');
+        current = (await transport).trustedUrl(new URL(location, current).href, 'download');
         if (downloadToken) current.searchParams.set('access_token', downloadToken);
       }
       if (!response.ok) throw new Error(`百度网盘服务暂不可用（HTTP ${response.status}），请稍后重试`);
@@ -179,84 +166,20 @@ function createBaiduDrive({ filePath, encryption, fetch = globalThis.fetch, now 
       if (!valid()) throw new Error('请在 kilikili 中登录百度网盘，授权过期后需重新登录');
       if (!scope || scope !== scopeOf(data)) throw new Error('百度账号或应用已更换，请重新启用百度网盘同步');
       const expectedGeneration = generation, token = data.token;
-      const directory = `/apps/${data.config.appName}/kilikili-playlists`;
-      const api = async (endpoint, method, parameters = {}, form) => {
-        const url = new URL(endpoint);
-        url.search = new URLSearchParams({ method, access_token: token, ...parameters }).toString();
-        return request(url, form ? { method: 'POST', body: new URLSearchParams(form) } : {}, expectedGeneration);
-      };
-      return {
-        async read() {
-          let response;
-          try { response = await api(FILE, 'list', { dir: directory, start: '0', limit: '34', order: 'name' }); }
-          catch (value) { if (value.baiduCode === -9) return []; throw value; }
-          const entries = response.list ?? response.data?.list;
-          if (!Array.isArray(entries) || entries.length > 32) throw bad();
-          let total = 0; const documents = [];
-          for (const entry of entries) {
-            const name = path.posix.basename(entry.path || '');
-            if (!name.endsWith('.json')) continue;
-            if (entry.isdir !== 0 || !uuid(name.slice(0, -5)) || entry.path !== `${directory}/${name}` ||
-                !Number.isSafeInteger(entry.size) || entry.size < 0 || entry.size > MAX_BYTES ||
-                !/^\d{1,20}$/.test(String(entry.fs_id)) || typeof entry.fs_id === 'number' && !Number.isSafeInteger(entry.fs_id)) throw bad();
-            total += entry.size;
-            if (total > MAX_SYNC_BYTES || documents.some(item => item.name === name)) throw bad();
-            const meta = await api('https://pan.baidu.com/rest/2.0/xpan/multimedia', 'filemetas',
-              { fsids: `[${entry.fs_id}]`, dlink: '1' });
-            const list = meta.list ?? meta.data?.list;
-            if (!Array.isArray(list) || list.length !== 1 || list[0].path !== entry.path) throw bad();
-            const link = trustedUrl(list[0].dlink, 'download'); link.searchParams.set('access_token', token);
-            const document = (await schema).checkedSyncDocument(await request(link, {}, expectedGeneration, entry.size));
-            if (`${document.device}.json` !== name) throw bad();
-            documents.push({ name, document });
+      const { createBaiduTransport } = await transport;
+      return createBaiduTransport({ appName: data.config.appName, token, md5,
+        request: (url, options, limit) => {
+          if (options.block) {
+            const body = new FormData();
+            body.append('file', new Blob([options.block]), 'playlist.json');
+            return request(url, { method: 'POST', body }, expectedGeneration, limit);
           }
-          return documents;
+          return request(url, options, expectedGeneration, limit);
         },
-        async write(document) {
-          const checked = (await schema).checkedSyncDocument(document);
-          const content = Buffer.from(JSON.stringify(checked));
-          if (content.length > MAX_BYTES) throw new Error('百度网盘同步数据超过 32 MB，请先整理歌单');
-          const target = `${directory}/${checked.device}.json`;
-          // Only our dedicated app folder is touched. Existing folders are never renamed.
-          for (const folder of [`/apps/${data.config.appName}`, directory]) {
-            try { await api(FILE, 'create', {}, { path: folder, isdir: '1', rtype: '0' }); }
-            catch (value) { if (![-8, 31061].includes(value.baiduCode)) throw value; }
-          }
-          const blocks = [];
-          for (let offset = 0; offset < content.length; offset += BLOCK_BYTES) blocks.push(content.subarray(offset, offset + BLOCK_BYTES));
-          const hashes = blocks.map(md5);
-          const pre = await api(FILE, 'precreate', {}, { path: target, size: String(content.length), isdir: '0',
-            autoinit: '1', rtype: '3', block_list: JSON.stringify(hashes) });
-          if (pre.return_type === 2) {
-            if (pre.path !== target) throw bad();
-            return;
-          }
-          if (pre.return_type !== 1 || typeof pre.uploadid !== 'string' || !pre.uploadid || pre.uploadid.length > 4096 ||
-              !Array.isArray(pre.block_list)) throw bad();
-          const indices = pre.block_list.length ? pre.block_list : [0];
-          if (new Set(indices).size !== indices.length || indices.some(i => !Number.isInteger(i) || i < 0 || i >= blocks.length)) throw bad();
-          const located = await api('https://d.pcs.baidu.com/rest/2.0/pcs/file', 'locateupload',
-            { appid: '250528', path: target, uploadid: pre.uploadid, upload_version: '2.0' });
-          const server = located.servers?.find(item => typeof item.server === 'string' && item.server.startsWith('https://'))?.server;
-          const host = trustedUrl(server, 'upload');
-          const uploaded = [...hashes];
-          for (const index of indices) {
-            const url = new URL('/rest/2.0/pcs/superfile2', host);
-            url.search = new URLSearchParams({ method: 'upload', access_token: token, type: 'tmpfile', path: target,
-              uploadid: pre.uploadid, partseq: String(index) }).toString();
-            const form = new FormData(); form.append('file', new Blob([blocks[index]]), 'playlist.json');
-            const result = await request(url, { method: 'POST', body: form }, expectedGeneration);
-            if (result.md5 !== hashes[index]) throw bad();
-            uploaded[index] = result.md5;
-          }
-          const result = await api(FILE, 'create', {}, { path: target, size: String(content.length), isdir: '0',
-            rtype: '3', uploadid: pre.uploadid, block_list: JSON.stringify(uploaded) });
-          if (result.path !== target || result.size !== content.length) throw bad();
-        },
-      };
+      });
     },
     async dispose() { disposed = true; generation++; await pending; },
   };
 }
 
-module.exports = { createBaiduDrive, checkedConfig, trustedUrl, boundedBody };
+module.exports = { createBaiduDrive, checkedConfig, boundedBody };

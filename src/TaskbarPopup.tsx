@@ -171,7 +171,7 @@ export function TaskbarPopup() {
       sourceKey={state.spectrumSourceKey} visible={state.visible} />}
     {widget === 'lyrics' && (state.loading ? <div className="taskbar-popup-widget" />
       : <TaskbarLyrics key={JSON.stringify([state.sourceKey, state.lyricSongId])}
-        sourceKey={state.sourceKey || ''} songId={state.lyricSongId || ''} time={state.time || 0} visible={state.visible} />)}
+        sourceKey={state.sourceKey || ''} songId={state.lyricSongId || ''} time={(state.time ?? 0) + (state.lyricTimeOffset ?? 0)} visible={state.visible} />)}
     <SeekBar key={state.sourceKey || ''} time={state.time || 0} duration={state.duration || 0} displayDuration={state.duration || 0}
       disabled={!state.available || !state.duration || state.locked}
       wheelEnabled={state.wheelControls} onSeek={value => request('seek', value)} />

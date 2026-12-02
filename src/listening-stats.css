@@ -1,0 +1,66 @@
+.listening-stats {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--track) transparent;
+  container-type: inline-size;
+}
+
+.listening-stats-content {
+  max-width: 1120px;
+  margin-inline: auto;
+  padding: clamp(16px, 4cqi, 48px);
+}
+
+.listening-stats-header {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.listening-stats h1 { margin: 0; font-size: clamp(1.35rem, 4cqi, 2.15rem); font-weight: 700; }
+.stats-period { display: flex; gap: 2px; padding: 3px; border-radius: 9px; background: var(--surface-inset); }
+.stats-period button { padding: 6px 10px; border-radius: 6px; color: var(--text-secondary); white-space: nowrap; font-size: .75rem; }
+.stats-period button:hover { background: var(--surface-hover); }
+.stats-period button[aria-pressed="true"] { color: var(--pink-text); background: var(--surface); box-shadow: 0 1px 2px var(--shadow); }
+
+.stats-summary { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: clamp(6px, 2cqi, 16px); margin: 22px 0 26px; }
+.stats-summary > div { padding: clamp(9px, 2.5cqi, 20px); border: 1px solid var(--line); border-radius: 12px; background: var(--surface-hover-soft); }
+.stats-summary > div:first-child { background: var(--pink-soft); border-color: var(--pink-border); }
+.stats-summary dt { display: flex; align-items: center; gap: 7px; margin-bottom: 8px; color: var(--text-secondary); font-size: .75rem; }
+.stats-summary dt svg { color: var(--pink-text); }
+.stats-summary dd { margin: 0; font-size: clamp(.85rem, 3cqi, 1.65rem); font-weight: 650; font-variant-numeric: tabular-nums; }
+
+.stats-groups { display: flex; gap: 18px; border-bottom: 1px solid var(--line); }
+.stats-groups button { display: flex; align-items: center; gap: 6px; padding: 8px 2px 12px; border-bottom: 2px solid transparent; color: var(--text-secondary); font-size: .84rem; white-space: nowrap; }
+.stats-groups button:hover { color: var(--text); }
+.stats-groups button[aria-pressed="true"] { border-color: var(--pink); color: var(--pink-text); }
+.stats-empty { display: grid; justify-items: center; gap: 10px; padding: 44px 0; color: var(--muted); text-align: center; font-size: .84rem; }
+.stats-empty p { margin: 0; }
+
+.stats-ranking { width: 100%; table-layout: fixed; border-collapse: collapse; font-size: .82rem; text-align: left; }
+.stats-ranking th, .stats-ranking td { padding: 9px 6px; border-bottom: 1px solid var(--line); }
+.stats-ranking th { color: var(--text-secondary); font-weight: 500; font-size: .73rem; }
+.stats-ranking :is(th, td):first-child { width: 36px; color: var(--muted); font-variant-numeric: tabular-nums; text-align: center; }
+.stats-ranking td:first-child.top-rank { color: var(--pink-text); font-weight: 700; }
+.stats-ranking :is(th, td):nth-child(3) { width: clamp(80px, 21cqi, 150px); text-align: right; }
+.stats-ranking :is(th, td):nth-child(4) { width: clamp(65px, 17cqi, 110px); text-align: right; }
+.stats-ranking td:nth-child(n+3) { font-variant-numeric: tabular-nums; }
+.stats-ranking th button { display: inline-flex; align-items: center; gap: 3px; padding: 2px 0; white-space: nowrap; }
+.stats-ranking th[aria-sort="descending"] button { color: var(--pink-text); }
+.stats-ranking td :is(strong, small) { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.stats-ranking td strong { font-weight: 570; }
+.stats-ranking td small { margin-top: 3px; color: var(--text-secondary); font-size: .73rem; }
+.stats-rank-bar { display: block; width: min(100%, 290px); margin-top: 7px; height: 3px; border-radius: 3px; background: var(--surface-inset); }
+.stats-rank-bar i { display: block; height: 100%; border-radius: inherit; background: var(--pink); }
+.stats-more { display: block; margin: 16px auto 0; padding: 7px 14px; border-radius: 6px; background: var(--surface-inset); font-size: .8rem; }
+.stats-more:hover { background: var(--surface-hover); }
+
+@container (max-width: 380px) {
+  .stats-summary dt svg { display: none; }
+  .stats-ranking :is(th, td):first-child { width: 26px; }
+  .stats-ranking th, .stats-ranking td { padding-inline: 3px; }
+}

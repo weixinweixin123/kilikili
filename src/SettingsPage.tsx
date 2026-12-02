@@ -329,9 +329,9 @@ export function SettingsPage({ theme, onThemeChange, fontScale, onFontScaleChang
             aria-checked={skipUnavailable} disabled={skipUnavailableSaving}
             onClick={() => onSkipUnavailableChange(!skipUnavailable)}><span /></button>
         </SettingsRow>
-        <SettingsRow searchText="滚轮控制音量和进度 鼠标 滑条 快进 快退 任务栏">
-          <div className="settings-label"><strong>滚轮控制音量和进度</strong><span>悬停在音量条或进度条上滚动鼠标滚轮</span></div>
-          <button className={`toggle ${wheelControls ? 'on' : ''}`} role="switch" aria-label="滚轮控制音量和进度"
+        <SettingsRow searchText="滚轮控制音量和进度 倍速 鼠标 滑条 快进 快退 任务栏">
+          <div className="settings-label"><strong>播放控件滚轮调节</strong><span>悬停在音量条、进度条或倍速按钮和滑块上滚动鼠标滚轮</span></div>
+          <button className={`toggle ${wheelControls ? 'on' : ''}`} role="switch" aria-label="播放控件滚轮调节"
             aria-checked={wheelControls} disabled={wheelControlsSaving}
             onClick={() => onWheelControlsChange(!wheelControls)}><span /></button>
         </SettingsRow>

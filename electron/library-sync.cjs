@@ -5,6 +5,7 @@ const schema = import('../shared/library-sync.mjs');
 const librarySchema = import('../shared/library.mjs');
 const settingsSchema = import('../shared/settings-sync.mjs');
 const visibilitySchema = import('../shared/netease-visibility-sync.mjs');
+const trimSchema = import('../shared/song-trim-sync.mjs');
 const MAX_BYTES = 32 * 1024 * 1024;
 const MAX_SYNC_BYTES = 4 * MAX_BYTES;
 const FOLDER = 'kilikili-playlists';
@@ -48,7 +49,7 @@ async function writeJson(file, value) {
   finally { await fs.rm(temporary, { force: true }).catch(() => {}); }
 }
 
-function createLibrarySync({ filePath, store, cloud, settings, visibility,
+function createLibrarySync({ filePath, store, cloud, settings, visibility, songTrimSync,
   onLibrary = () => {}, onVisibility = () => {}, onStatus = () => {}, intervalMs = 30000, now = Date.now }) {
   let state, loading, tail = Promise.resolve(), timer, disposed = false, busy = false, error = '', revision = 0;
   let blocked = false, lastSyncedAt = 0;
@@ -157,6 +158,11 @@ function createLibrarySync({ filePath, store, cloud, settings, visibility,
     if (!Array.isArray(entries) || entries.length > 32) throw new Error('同步设备文件过多或格式无效');
     const documents = entries.map(entry => tools.checkedSyncDocument(entry.document));
     let document = tools.mergeSyncDocuments(state.document, documents);
+    const localTrims = await songTrimSync?.read();
+    if (localTrims && (localTrims.songTrims || document.songTrims)) {
+      document = { ...document, clock: Math.max(document.clock, localTrims.clock),
+        songTrims: (await trimSchema).mergeTrimRecords([document, localTrims]) };
+    }
     const merged = tools.materializeLibrary(document, current);
     let mergedSettings, settingsChanged = false;
     let visibilityUpdates = [];
@@ -177,6 +183,7 @@ function createLibrarySync({ filePath, store, cloud, settings, visibility,
     // Journal first with the old baseline; a crash can safely replay the remote changes.
     state.document = document;
     await persist();
+    if (localTrims && document.songTrims) await songTrimSync.apply(document);
     if (merged !== current || settingsChanged || visibilityUpdates.length) await backup(current);
     if (merged !== current) {
       await commit(merged);
@@ -220,6 +227,7 @@ function createLibrarySync({ filePath, store, cloud, settings, visibility,
     start: async () => { await load(); notify(); later(1500); },
     status: async () => { await load(); return status(); },
     loadSettings: () => serial(async () => (await settingsSchema).expandSettings(await settings.load())),
+    songTrimsChanged: () => later(1000),
     saveSettings: action => serial(async () => {
       await load();
       const result = await action();

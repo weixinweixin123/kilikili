@@ -5,8 +5,8 @@ import { useEventCallback } from './useEventCallback';
 export const volumeWheelStep = 0.05;
 export const seekWheelStep = 5;
 
-export function useRangeWheel(enabled: boolean, onStep: (direction: number) => void) {
-  const input = useRef<HTMLInputElement>(null);
+export function useRangeWheel<T extends HTMLElement & { disabled: boolean } = HTMLInputElement>(enabled: boolean, onStep: (direction: number) => void) {
+  const input = useRef<T>(null);
   const step = useEventCallback(onStep);
   useEffect(() => {
     const range = input.current;

@@ -73,8 +73,8 @@ contextBridge.exposeInMainWorld('shengban', {
     return () => ipcRenderer.removeListener('global-shortcuts:action', listener);
   },
   open: (query, accompaniment, requestId) => ipcRenderer.invoke('source:open', query, accompaniment, requestId),
-  openListening: (track, requestId, showVideo) => ipcRenderer.invoke('source:open-listening', track, requestId, showVideo),
-  openNetease: (track, requestId) => ipcRenderer.invoke('source:open-netease', track, requestId),
+  openListening: (track, requestId, showVideo, ...options) => ipcRenderer.invoke('source:open-listening', track, requestId, showVideo, ...options),
+  openNetease: (track, requestId, ...options) => ipcRenderer.invoke('source:open-netease', track, requestId, ...options),
   bilibiliAccount: () => ipcRenderer.invoke('bilibili-account:status'),
   bilibiliLogin: () => ipcRenderer.invoke('bilibili-account:login'),
   bilibiliLogout: () => ipcRenderer.invoke('bilibili-account:logout'),
@@ -132,7 +132,7 @@ contextBridge.exposeInMainWorld('shengban', {
   audioCacheStats: () => ipcRenderer.invoke('audio-cache:stats'),
   setAudioCacheLimit: (limitMb) => ipcRenderer.invoke('audio-cache:limit', limitMb),
   clearAudioCache: () => ipcRenderer.invoke('audio-cache:clear'),
-  openLocal: (filePath, title, identity, requestId) => ipcRenderer.invoke('source:open-local', filePath, title, identity, requestId),
+  openLocal: (filePath, title, identity, requestId, ...options) => ipcRenderer.invoke('source:open-local', filePath, title, identity, requestId, ...options),
   importAudio: () => ipcRenderer.invoke('library:import-audio'),
   browse: (query) => ipcRenderer.invoke('source:browse', query),
   setMode: (mode) => ipcRenderer.invoke('source:mode', mode),
@@ -204,6 +204,27 @@ contextBridge.exposeInMainWorld('shengban', {
     return () => ipcRenderer.removeListener('library-sync:status', listener);
   },
   loadWorkspace: () => ipcRenderer.invoke('workspace:load'),
+  loadSongTrims: () => ipcRenderer.invoke('song-trims:load'),
+  saveSongTrim: input => ipcRenderer.invoke('song-trims:save', input),
+  onSongTrimsChanged: callback => {
+    const handler = (_event, value) => callback(value);
+    ipcRenderer.on('song-trims:changed', handler);
+    return () => ipcRenderer.removeListener('song-trims:changed', handler);
+  },
+  readListeningStats: days => ipcRenderer.invoke('listening-stats:read', days),
+  loadPlaylistPlayCounts: () => ipcRenderer.invoke('listening-stats:playlist-play-counts'),
+  onPlaylistPlay: callback => {
+    const channel = 'listening-stats:playlist-play';
+    const listener = (_event, { id, plays }) => callback(id, plays);
+    ipcRenderer.on(channel, listener);
+    return () => ipcRenderer.removeListener(channel, listener);
+  },
+  loadPlaybackHistory: () => ipcRenderer.invoke('playback-history:load'),
+  onPlaybackHistoryChanged: callback => {
+    const listener = (_event, tracks) => callback(tracks);
+    ipcRenderer.on('playback-history:changed', listener);
+    return () => ipcRenderer.removeListener('playback-history:changed', listener);
+  },
   saveWorkspace: (state) => ipcRenderer.invoke('workspace:save', state),
   videoMetadata: (url) => ipcRenderer.invoke('library:metadata', url),
   checkVideo: (url) => ipcRenderer.invoke('library:check-video', url),

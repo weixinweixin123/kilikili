@@ -1,17 +1,21 @@
-import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type FormEvent } from 'react';
 import { createRoot } from 'react-dom/client';
-import { ArrowLeft, ArrowUpRight, AudioLines, Download, Library, ListMusic, Music2, Pause, Play, Plus, Search, Settings, SkipBack, SkipForward, Trash2, Upload } from 'lucide-react';
+import { ArrowLeft, ArrowUpRight, AudioLines, Download, Library, ListMusic, MoreHorizontal, Music2, Pause, Play, Plus, Scissors, Search, Settings, SkipBack, SkipForward, Trash2, Upload } from 'lucide-react';
 import { appendUniqueTracks, emptyLibrary, nextTrackIndex, restoreTrash, trashTracks, type MusicLibrary, type VideoTrack } from '../shared/library.mjs';
 import { importLibrary, libraryBackup } from '../shared/library-sync.mjs';
 import { activeLyricIndex } from '../shared/lyrics.mjs';
 import { createPlaybackClock, type PlaybackClock } from '../shared/playback-clock';
+import { PlaybackRateControl } from '../src/PlaybackRateControl';
+import { SongTrimDialog } from '../src/SongTrimDialog';
+import { bindSongTrim, songTrimRange } from '../shared/song-trim.mjs';
+import { useSongTrimSync, type BaiduBridge } from './song-trim-sync';
 import { readLibrary, updateLibrary } from './library-store';
 import { lyricsFor, mediaUrl, searchTracks, sourceUrl, type Source } from './sources';
 import './style.css';
 
 declare global {
   interface Window {
-    KilikiliAndroid?: { exportBackup(json: string): void; openSource(url: string): void };
+    KilikiliAndroid?: BaiduBridge & { exportBackup(json: string): void; openSource(url: string): void };
   }
 }
 
@@ -43,10 +47,10 @@ function PlayerLyrics({ lyrics, clock, seek }: { lyrics: Lyrics; clock: Playback
   </div>;
 }
 
-function PlayerProgress({ clock, duration, seek }: { clock: PlaybackClock; duration: number; seek(time: number): void }) {
-  const time = useSyncExternalStore(clock.subscribe, clock.read);
+function PlayerProgress({ clock, duration, offset, seek }: { clock: PlaybackClock; duration: number; offset: number; seek(time: number): void }) {
+  const time = Math.max(0, useSyncExternalStore(clock.subscribe, clock.read) - offset);
   return <>
-    <input aria-label="播放进度" type="range" min={0} max={duration || 1} step={0.1} value={Math.min(time, duration)} onChange={event => seek(Number(event.target.value))} disabled={!duration} />
+    <input aria-label="播放进度" type="range" min={0} max={duration || 1} step={0.1} value={Math.min(time, duration)} onChange={event => seek(offset + Number(event.target.value))} disabled={!duration} />
     <div className="timestamps"><span>{formatTime(time)}</span><span>{formatTime(duration)}</span></div>
   </>;
 }
@@ -69,8 +73,20 @@ function App() {
   const [track, setTrack] = useState<VideoTrack>();
   const [queue, setQueue] = useState<VideoTrack[]>([]);
   const [playing, setPlaying] = useState(false);
+  const [playbackRate, setPlaybackRate] = useState(1);
   const [clock] = useState(createPlaybackClock);
   const [duration, setDuration] = useState(0);
+  const trimSync = useSongTrimSync(window.KilikiliAndroid);
+  const [clientId, setClientId] = useState(trimSync.status.clientId ?? '');
+  const [appName, setAppName] = useState(trimSync.status.appName ?? '');
+  const [more, setMore] = useState(false);
+  const [trimOpen, setTrimOpen] = useState(false);
+  const trimAlias = track?.aliases?.find(url => Boolean(trimSync.trims[url]));
+  const trim = track ? trimSync.trims[track.url] ?? (trimAlias ? trimSync.trims[trimAlias] : undefined) : undefined;
+  const trimRange = songTrimRange(trim, duration);
+  const trimStart = trimRange?.start ?? 0;
+  const trimEnd = trimRange?.end ?? duration;
+  const trimBinding = useRef<ReturnType<typeof bindSongTrim> | null>(null);
   const [playerOpen, setPlayerOpen] = useState(false);
   const [playError, setPlayError] = useState('');
   const [lyrics, setLyrics] = useState<Lyrics>(emptyLyrics);
@@ -113,7 +129,7 @@ function App() {
   }, [track]);
 
   useEffect(() => {
-    const closePlayer = () => setPlayerOpen(false);
+    const closePlayer = () => { setTrimOpen(false); setMore(false); setPlayerOpen(false); };
     window.addEventListener('popstate', closePlayer);
     return () => window.removeEventListener('popstate', closePlayer);
   }, []);
@@ -126,12 +142,17 @@ function App() {
   function startTrack(item: VideoTrack, items: VideoTrack[]) {
     const element = audio.current;
     if (!element) return;
+    trimBinding.current?.dispose();
+    trimBinding.current = null;
+    setTrimOpen(false);
+    setMore(false);
     setTrack(item);
     setQueue(items);
     clock.update(0);
     setDuration(0);
     setPlayError('');
     element.src = mediaUrl(item);
+    element.playbackRate = playbackRate;
     void element.play().catch(error => {
       if (error.name !== 'AbortError' && element.getAttribute('src') === mediaUrl(item))
         setPlayError('音频暂不可播放，可打开来源查看。');
@@ -144,11 +165,31 @@ function App() {
     if (item) startTrack(item, queue);
   }
 
+  useLayoutEffect(() => {
+    const element = audio.current;
+    if (!element || !track || !trimRange) return;
+    const binding = bindSongTrim(element, trimRange, () => { setPlaying(false); skip(1, true); });
+    trimBinding.current = binding;
+    clock.update(element.currentTime);
+    return () => {
+      binding.dispose();
+      if (trimBinding.current === binding) trimBinding.current = null;
+    };
+  }, [track, queue, trimStart, trimEnd, Boolean(trimRange), clock]);
+
   function togglePlayback() {
     if (!track || !audio.current) return;
     if (playError) startTrack(track, queue);
     else if (audio.current.paused) void audio.current.play().catch(() => setPlayError('音频暂不可播放，可打开来源查看。'));
     else audio.current.pause();
+  }
+
+  function changePlaybackRate(rate: number) {
+    if (!audio.current) return;
+    audio.current.preservesPitch = true;
+    audio.current.defaultPlaybackRate = rate;
+    audio.current.playbackRate = rate;
+    setPlaybackRate(rate);
   }
 
   function openExternal(url: string) {
@@ -158,7 +199,7 @@ function App() {
 
   function seek(seconds: number) {
     if (!audio.current || !duration) return;
-    audio.current.currentTime = Math.min(seconds, duration);
+    audio.current.currentTime = Math.max(trimStart, Math.min(seconds, trimEnd));
     clock.update(audio.current.currentTime);
   }
 
@@ -277,6 +318,26 @@ function App() {
       </section>}
       {view === 'settings' && <section>
         <div className="section-head"><h1>设置</h1></div>
+        {window.KilikiliAndroid && <>
+          <h2 className="settings-title">百度网盘裁剪同步</h2>
+          <div className="mobile-trim-sync settings-box">
+            {trimSync.status.loggedIn ? <div>
+              <p>已授权 · {trimSync.status.appName}</p>
+              <button type="button" disabled={trimSync.busy} onClick={() => void trimSync.sync()}><span>{trimSync.busy ? '正在同步…' : '立即同步'}</span></button>
+              <button type="button" disabled={trimSync.busy} onClick={trimSync.logout}><span>退出授权</span></button>
+            </div> : <form onSubmit={event => {
+              event.preventDefault();
+              void trimSync.login(clientId.trim(), appName.trim());
+            }}>
+              <p>填写与 Windows 版相同的百度应用信息。</p>
+              <label>AppKey<input value={clientId} onChange={event => setClientId(event.target.value)} required autoCapitalize="none" /></label>
+              <label>应用名称<input value={appName} onChange={event => setAppName(event.target.value)} required /></label>
+              <button type="submit" disabled={trimSync.busy}><span>{trimSync.busy ? '等待授权…' : '授权百度网盘'}</span></button>
+            </form>}
+            {trimSync.error ? <p role="status">{trimSync.error}</p> :
+              trimSync.lastSync > 0 && <p role="status">上次同步 {new Date(trimSync.lastSync).toLocaleTimeString()}</p>}
+          </div>
+        </>}
         <h2 className="settings-title">歌单备份</h2>
         <div className="settings-box">
           <button onClick={() => importInput.current?.click()} disabled={!libraryReady}><Upload /><span>导入并合并歌单</span><ArrowUpRight size={17} /></button>
@@ -296,7 +357,7 @@ function App() {
           }}>恢复</button>
         </li>)}</ul>}
         <p className="settings-hint">支持 Windows 版和安卓版导出的歌单备份。</p>
-        <span className="settings-hint">kilikili 安卓版 0.1.0</span>
+        <span className="settings-hint">kilikili 安卓版 0.1.1</span>
       </section>}
     </main>
     <footer className="bottom">
@@ -311,26 +372,39 @@ function App() {
       </nav>
     </footer>
     {playerOpen && track && <section className="full-player" aria-label="播放与歌词">
-      <div className="player-header"><button className="icon-button" aria-label="返回" onClick={() => window.history.back()}><ArrowLeft /></button><button className="text-button" onClick={() => openExternal(sourceUrl(track))}>打开来源 <ArrowUpRight size={16} /></button></div>
+      <div className="player-header">
+        <button className="icon-button" aria-label="返回" onClick={() => window.history.back()}><ArrowLeft /></button>
+        <div className="mobile-player-actions">
+          <button className="text-button" onClick={() => openExternal(sourceUrl(track))}>打开来源 <ArrowUpRight size={16} /></button>
+          <button className="icon-button" aria-label="当前歌曲更多操作" aria-expanded={more} onClick={() => setMore(!more)}><MoreHorizontal /></button>
+          {more && <div className="mobile-song-menu">
+            <button type="button" disabled={!duration} onClick={() => { setMore(false); setTrimOpen(true); }}><Scissors size={16} />裁剪歌曲</button>
+          </div>}
+        </div>
+      </div>
       <div className="now"><Cover key={track.cover} track={track} /><h1>{track.title}</h1><p>{track.artist}</p></div>
       <PlayerLyrics lyrics={lyrics} clock={clock} seek={seek} />
       <div className="controls">
         {playError && <p role="status">{playError}</p>}
-        <PlayerProgress clock={clock} duration={duration} seek={seek} />
+        <PlayerProgress clock={clock} duration={Math.max(0, trimEnd - trimStart)} offset={trimStart} seek={seek} />
         <div className="transport">
           <button className="icon-button" onClick={() => skip(-1)} aria-label="上一首"><SkipBack fill="currentColor" /></button>
           <button className="icon-button play-circle" onClick={togglePlayback} aria-label={playing ? '暂停' : '播放'}>{playing ? <Pause fill="currentColor" /> : <Play fill="currentColor" />}</button>
           <button className="icon-button" onClick={() => skip(1)} aria-label="下一首"><SkipForward fill="currentColor" /></button>
+          <PlaybackRateControl rate={playbackRate} onChange={changePlaybackRate} />
         </div>
       </div>
     </section>}
+    {playerOpen && track && trimOpen && duration > 0 && <SongTrimDialog title={track.title} duration={duration} initial={trim}
+      onClose={() => setTrimOpen(false)} onSave={async value => { trimSync.save(track.url, value, trimAlias); }} />}
     {notice && <div className="toast" role="status">{notice}</div>}
     <input ref={importInput} type="file" accept=".json,application/json" hidden onChange={event => {
       void readBackup(event.currentTarget.files?.[0]);
       event.currentTarget.value = '';
     }} />
     <audio ref={audio} preload="none" onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)}
-      onEnded={() => { setPlaying(false); skip(1, true); }} onTimeUpdate={event => clock.update(event.currentTarget.currentTime)}
+      onEnded={event => { if (event.currentTarget.ended && !trimBinding.current) { setPlaying(false); skip(1, true); } }}
+      onTimeUpdate={event => clock.update(event.currentTarget.currentTime)}
       onDurationChange={event => setDuration(Number.isFinite(event.currentTarget.duration) ? event.currentTarget.duration : 0)}
       onError={() => { setPlaying(false); setPlayError('音频暂不可播放，可打开来源查看。'); }} />
   </div>;

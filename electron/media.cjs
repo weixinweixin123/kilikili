@@ -1,4 +1,18 @@
+const { normalizePlaybackRate } = require('../shared/playback-rate.mjs');
+
 const mediaSelector = `Array.from(document.querySelectorAll('video,audio')).filter(m => Number.isFinite(m.duration) && m.duration > 0).sort((a,b) => Number(!b.paused)-Number(!a.paused) || b.duration-a.duration)[0]`;
+
+const { bindSongTrim } = require('../shared/song-trim.mjs');
+
+function installSongTrim(media, range, key, bind) {
+  const previous = globalThis.kilikiliSongTrim;
+  if (previous && previous.media === media && previous.key === key) return;
+  previous?.dispose();
+  globalThis.kilikiliSongTrim = media && range ? Object.assign(bind(media, range), { key }) : undefined;
+}
+
+exports.configureSongTrim = (range, key) =>
+  `(${installSongTrim.toString()})(${mediaSelector}, ${JSON.stringify(range)}, ${JSON.stringify(key)}, (${bindSongTrim.toString()}))`;
 
 exports.requestPlayerFullscreen = `(async () => {
   if (document.fullscreenElement) return true;
@@ -16,10 +30,10 @@ exports.requestPlayerFullscreen = `(async () => {
   await target.requestFullscreen();
   return true;
 })()`;
-
 exports.readMedia = `(() => {
   const media = ${mediaSelector};
   if (!media) return null;
+  const trim = globalThis.kilikiliSongTrim?.media === media ? globalThis.kilikiliSongTrim : null;
   const metadata = navigator.mediaSession?.metadata;
   const video = globalThis.__INITIAL_STATE__?.videoData;
   const videoId = location.pathname?.split('/')[2];
@@ -38,10 +52,14 @@ exports.readMedia = `(() => {
     })(),
     duration: media.duration,
     paused: media.paused,
+    seeking: media.seeking,
+    loop: media.loop,
     volume: media.volume,
     muted: media.muted,
     rate: media.playbackRate,
-    ended: media.ended,
+    preservesPitch: media.preservesPitch,
+    ended: media.ended || Boolean(trim?.completed),
+    ...(trim ? { trimStart: trim.start, trimEnd: trim.end, trimKey: trim.key } : {}),
     cover: currentVideo?.pic || metadata?.artwork?.[0]?.src || document.querySelector('meta[property="og:image"]')?.getAttribute?.('content') || media.poster || '',
     url: location.href
   };
@@ -51,12 +69,15 @@ exports.controlMedia = (action, value) => `(() => {
   const media = ${mediaSelector};
   if (!media) return false;
   const action = ${JSON.stringify(action)};
+  const trim = globalThis.kilikiliSongTrim?.media === media ? globalThis.kilikiliSongTrim : null;
+  const start = trim?.start ?? 0;
+  const end = trim?.end ?? media.duration;
   if (action === 'restart') {
     media.pause();
-    media.currentTime = 0;
+    media.currentTime = start;
     return media.play().then(() => {
       // The player may restore watched progress while play() is pending.
-      media.currentTime = 0;
+      media.currentTime = start;
       return true;
     }).catch(() => false);
   }
@@ -66,8 +87,15 @@ exports.controlMedia = (action, value) => `(() => {
     if (media.paused) return media.play().then(() => true).catch(() => false);
     media.pause();
   }
-  if (action === 'seek') media.currentTime = Math.max(0, Math.min(media.duration, ${Number(value) || 0}));
+  if (action === 'seek') media.currentTime = Math.max(start, Math.min(end, ${Number(value) || 0}));
   if (action === 'volume') { media.volume = ${Math.max(0, Math.min(1, Number(value) || 0))}; media.muted = false; }
   if (action === 'loop') media.loop = ${Boolean(value)};
+  if (action === 'rate') {
+    const rate = ${normalizePlaybackRate(value) ?? 'null'};
+    if (rate === null) return false;
+    media.preservesPitch = true;
+    media.defaultPlaybackRate = rate;
+    media.playbackRate = rate;
+  }
   return true;
 })()`;

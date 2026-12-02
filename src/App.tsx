@@ -1,8 +1,8 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
-  ArrowLeft, AudioLines, Clock3, Download, Check, HardDrive, Headphones, Heart, House, ListPlus, LoaderCircle, ListMusic, MoreHorizontal, Trash2,
+  ArrowLeft, AudioLines, ChartNoAxesColumn, Clock3, Download, Check, HardDrive, Headphones, Heart, House, ListPlus, LoaderCircle, ListMusic, MoreHorizontal, Trash2,
   Copy, Maximize, MessageCircle, Mic2, Minus, Music2, PanelTop, Pause, Play, Plus, Settings, Square,
-  RectangleHorizontal, RefreshCcw, Repeat1, RotateCcw, Search, Video,
+  RectangleHorizontal, RefreshCcw, Repeat1, RotateCcw, Scissors, Search, Video,
   SkipBack, SkipForward, Sparkles, Volume2, VolumeX, X,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
@@ -28,22 +28,27 @@ import { TaskbarPlaybackSync } from './TaskbarPlaybackSync';
 import { stepVolume, useRangeWheel } from './useRangeWheel';
 import { NeteasePage, type NeteaseMixDirectory, type NeteasePlayablePlaylist, type NeteasePlaylistAccess } from './NeteasePage';
 import { isPlayMode, PlaybackModeSelect } from './PlaybackModeSelect';
+import { PlaybackRateControl } from './PlaybackRateControl';
+import { SongTrimDialog } from './SongTrimDialog';
+import { songTrimRange, type SongTrim } from '../shared/song-trim.mjs';
 import { SearchProviderSelect } from './SearchProviderSelect';
 import { applyTheme } from './theme';
 import { fontStack } from '../shared/fonts.mjs';
 import { formatTime, isBilibiliUrl, songQuery } from '../shared/bilibili.mjs';
 import { canonicalVideoUrl, findTrackInPlaylists, isBilibiliTrack, normalizeTrack, trackIdentity, videoCover, TRASH_PLAYLIST_ID } from '../shared/library.mjs';
 import type { Playlist, VideoTrack } from '../shared/library.mjs';
-import { mergePlaylistsForPlayback, normalizeWorkspace, recordPlaylistPlay, sortRecentlyPlayedPlaylists } from '../shared/listening.mjs';
+import { mergePlaylistsForPlayback, normalizePlaylistOrigin, normalizeWorkspace, PLAYBACK_HISTORY_ID, recordPlaylistPlay, sortRecentlyPlayedPlaylists } from '../shared/listening.mjs';
+import type { PlaylistOrigin, PlaylistOrigins } from '../shared/listening.mjs';
 import type { AudioCacheStats, AudioDownloadProgress, BrowserState, GlobalShortcutAction, NeteaseCollection, PlaylistDisplay, Presentation, RecentTrack, Theme, WebTheme, TaskbarAction, TaskbarRequest, TaskbarState, TrackIndicators, WorkspaceState } from './types';
 
 const SettingsPage = lazy(() => import('./SettingsPage').then(module => ({ default: module.SettingsPage })));
 const LyricsPage = lazy(() => import('./LyricsPage').then(module => ({ default: module.LyricsPage })));
 const InspirationView = lazy(() => import('./InspirationView').then(module => ({ default: module.InspirationView })));
 const SongRecognition = lazy(() => import('./SongRecognition').then(module => ({ default: module.SongRecognition })));
+const ListeningStatsPage = lazy(() => import('./ListeningStatsPage').then(module => ({ default: module.ListeningStatsPage })));
 
 type AppMode = 'karaoke' | 'listen';
-type ListenPage = 'playlist' | 'video' | 'netease';
+type ListenPage = WorkspaceState['listenPage'];
 
 const bridge = window.shengban;
 const readRecent = (): RecentTrack[] => {
@@ -100,12 +105,14 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
   const [searchProvider, setSearchProvider] = useState<'bilibili' | 'netease'>('bilibili');
   const [searchMenuOpen, setSearchMenuOpen] = useState(false);
   const [playModeMenuOpen, setPlayModeMenuOpen] = useState(false);
+  const [playbackRateMenuOpen, setPlaybackRateMenuOpen] = useState(false);
   const [recognitionOpen, setRecognitionOpen] = useState(false);
   const closeRecognition = useCallback(() => setRecognitionOpen(false), []);
   const [neteaseSearch, setNeteaseSearch] = useState<{ query: string; revision: number } | null>(null);
   const [playback] = useState(createPlaybackSource);
   const source = useSyncExternalStore(playback.subscribe, playback.read);
   const { playing } = source;
+  const [preferredPlaybackRate, setPreferredPlaybackRate] = useState<number>();
   const [sourceOpen, setSourceOpen] = useState(false);
   const [browser, setBrowser] = useState<BrowserState>({ active: false });
   const [recent, setRecent] = useState<RecentTrack[]>(() => bridge ? [] : readRecent());
@@ -150,6 +157,10 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
   const [trackReveal, setTrackReveal] = useState<TrackReveal | null>(null);
   const [libraryDialog, setLibraryDialog] = useState<LibraryDialog | { type: 'multi-playlist' } | null>(null);
   const [queueOpen, setQueueOpen] = useState(false);
+  const [keepMixedQueue, setKeepMixedQueue] = useState(() => {
+    try { return localStorage.getItem('kilikili:mixed-queue-pick') !== 'switch'; }
+    catch { return true; }
+  });
   const [commentsTarget, setCommentsTarget] = useState<VideoTrack | 'current' | null>(null);
   const [lyricsTarget, setLyricsTarget] = useState<VideoTrack | 'current' | null>(null);
   const [lyricsPresentation, setLyricsPresentation] = useState<Presentation>('page');
@@ -184,6 +195,15 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
     };
   }, []);
   const [footerMenu, setFooterMenu] = useState<{ x: number; y: number } | null>(null);
+  const [songTrims, setSongTrims] = useState<Record<string, SongTrim>>();
+  const [trimTarget, setTrimTarget] = useState<{ track: VideoTrack; alias?: string; originalDuration: number } | null>(null);
+  useEffect(() => {
+    let active = true;
+    let received = false;
+    const off = bridge?.onSongTrimsChanged?.(value => { received = true; setSongTrims(value); });
+    void bridge?.loadSongTrims?.().then(value => { if (active && !received) setSongTrims(value); }).catch(() => {});
+    return () => { active = false; off?.(); };
+  }, []);
   const [cacheStats, setCacheStats] = useState<AudioCacheStats | null>(null);
   const [cacheBusy, setCacheBusy] = useState(false);
   const [workspaceReady, setWorkspaceReady] = useState(false);
@@ -226,17 +246,80 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
     try { setCacheStats(await bridge?.audioCacheStats() || null); } catch (error) { fail(error); }
   }, []);
   const library = useMusicLibrary(source, inform);
+  const [startupWorkspace, setStartupWorkspace] = useState<{ state: WorkspaceState } | { error: unknown }>();
+  useEffect(() => {
+    let active = true;
+    const load = bridge ? bridge.loadWorkspace() : Promise.resolve().then(() =>
+      normalizeWorkspace(JSON.parse(localStorage.getItem('shengban:workspace') || 'null')) as WorkspaceState);
+    void load.then(state => { if (active) setStartupWorkspace({ state }); }, error => {
+      if (active) setStartupWorkspace({ error });
+    });
+    return () => { active = false; };
+  }, []);
+  const [playlistPlayCounts, setPlaylistPlayCounts] = useState<ReadonlyMap<string, number>>();
+  useEffect(() => {
+    if (!bridge?.loadPlaylistPlayCounts) return;
+    let active = true;
+    const off = bridge.onPlaylistPlay((id, plays) => {
+      if (active) setPlaylistPlayCounts(current => new Map(current).set(id, plays));
+    });
+    void bridge.loadPlaylistPlayCounts().then(entries => {
+      if (!active || !Array.isArray(entries)) return;
+      setPlaylistPlayCounts(current => {
+        const counts = new Map(entries);
+        // A playback event may have arrived after the main process took this snapshot.
+        for (const [id, plays] of current ?? []) counts.set(id, Math.max(counts.get(id) ?? 0, plays));
+        return counts;
+      });
+    }).catch(error => console.error('无法读取歌单播放次数', error));
+    return () => { active = false; off(); };
+  }, []);
+  const [historyTracks, setHistoryTracks] = useState<VideoTrack[]>([]);
+  const [historyReady, setHistoryReady] = useState(!bridge);
+  const [historyError, setHistoryError] = useState('');
+  const historySelected = library.selectedId === PLAYBACK_HISTORY_ID;
+  const [historyRequested, setHistoryRequested] = useState(false);
+  useEffect(() => {
+    if (!bridge?.loadPlaybackHistory || !workspaceLoaded || historyRequested) return;
+    if (historySelected) { setHistoryRequested(true); return; }
+    if (window.requestIdleCallback) {
+      const idle = window.requestIdleCallback(() => setHistoryRequested(true), { timeout: 1000 });
+      return () => window.cancelIdleCallback(idle);
+    }
+    const timer = window.setTimeout(() => setHistoryRequested(true), 0);
+    return () => window.clearTimeout(timer);
+  }, [workspaceLoaded, historySelected, historyRequested]);
+  useEffect(() => {
+    if (!historyRequested || !bridge?.loadPlaybackHistory) return;
+    let active = true;
+    let received = false;
+    const accept = (tracks: VideoTrack[]) => {
+      if (!active) return;
+      setHistoryTracks(Array.isArray(tracks) ? tracks : []);
+      setHistoryReady(true);
+      setHistoryError('');
+    };
+    const off = bridge.onPlaybackHistoryChanged(tracks => { received = true; accept(tracks); });
+    void bridge.loadPlaybackHistory().then(tracks => {
+      if (!received) accept(tracks);
+    }).catch(() => {
+      if (active && !received) setHistoryError('无法读取播放历史');
+    });
+    return () => { active = false; off(); };
+  }, [historyRequested]);
+  const historyPlaylist = useMemo<Playlist>(() => ({ id: PLAYBACK_HISTORY_ID, name: '历史播放', tracks: historyTracks }), [historyTracks]);
+  const displayedPlaylist = historySelected ? historyPlaylist : library.selected;
   const inspirationPlaylist = listenPage === 'netease' ? neteasePlaylist
-    : library.selected.id !== TRASH_PLAYLIST_ID ? library.selected : null;
-  const inspirationTracks = useMemo(() => (inspirationPlaylist?.tracks || []).map((track, index) => ({ track, index })),
-    [inspirationPlaylist?.tracks]);
+    : displayedPlaylist.id !== TRASH_PLAYLIST_ID ? displayedPlaylist : null;
+  const inspirationTracks = useMemo(() => inspiration ? (inspirationPlaylist?.tracks || []).map((track, index) => ({ track, index })) : [],
+    [inspiration, inspirationPlaylist?.tracks]);
   const closeInspiration = useCallback(() => {
     setInspiration(false);
     requestAnimationFrame(() => inspirationTrigger.current?.focus({ preventScroll: true }));
   }, []);
   useEffect(() => {
     setInspiration(false);
-  }, [appMode, library.selected.id, listenPage === 'netease' ? neteasePlaylist?.id : null]);
+  }, [appMode, displayedPlaylist.id, listenPage === 'netease' ? neteasePlaylist?.id : null]);
   useEffect(() => {
     if (listenPage === 'video') setInspiration(false);
   }, [listenPage]);
@@ -549,7 +632,7 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
         setRecentPlaylistIds(previous => recordPlaylistPlay(previous, id));
       }
     },
-    open: async (track, requestId, resume = false) => {
+    open: async (track, requestId, resume, origin) => {
       if (!bridge) return false;
       actionId.current++;
       const id = ++sourceOpenRequest.current;
@@ -559,10 +642,11 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
       setSourceOpen(true); setOpening(true); setBusy(false);
       playback.reset();
       try {
+        const playlist = origin && { id: origin.id, name: library.library.playlists.find(list => list.id === origin.id)?.name ?? origin.name };
         return track.kind === 'local'
-          ? await bridge.openLocal(track.localPath!, track.title, track.url, requestId)
-          : track.kind === 'netease' ? await bridge.openNetease(track, requestId)
-          : await bridge.openListening(track, requestId, layoutState.current.listenPage === 'video');
+          ? await bridge.openLocal(track.localPath!, track.title, track.url, requestId, playlist)
+          : track.kind === 'netease' ? await bridge.openNetease(track, requestId, playlist)
+          : await bridge.openListening(track, requestId, layoutState.current.listenPage === 'video', playlist);
       }
       finally { if (sourceOpenRequest.current === id) setOpening(false); }
     },
@@ -573,18 +657,26 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
     if (library.ready) listening.syncEdits(library.library);
   }, [library.ready, library.library, listening.queue, listening.syncEdits]);
   useEffect(() => {
-    if (!library.ready && !library.loadError) return;
-    let active = true;
-    const load = bridge ? bridge.loadWorkspace() : Promise.resolve().then(() =>
-      normalizeWorkspace(JSON.parse(localStorage.getItem('shengban:workspace') || 'null')) as WorkspaceState);
-    void load.then(state => {
-      if (!active) return;
+    if (!startupWorkspace || (!library.ready && !library.loadError)) return;
+    if ('error' in startupWorkspace) {
+      const { error } = startupWorkspace;
+      inform('工作状态读取失败，原文件已保留：' + (error instanceof Error ? error.message : '请稍后重试'));
+    } else {
+      const { state } = startupWorkspace;
       setAppMode(state.mode);
       setListenPage(state.listenPage);
       if (state.listenPage === 'netease') setSearchProvider('netease');
-      library.select(state.selectedPlaylistId === TRASH_PLAYLIST_ID || library.library.playlists.some(item => item.id === state.selectedPlaylistId) ? state.selectedPlaylistId : 'favorites');
+      const id = state.selectedPlaylistId;
+      library.select(id === TRASH_PLAYLIST_ID || id === PLAYBACK_HISTORY_ID || library.library.playlists.some(item => item.id === id) ? id : 'favorites');
       const playback = state.playback;
       let queue = state.queue;
+      if (queue && !queue.playlistOrigin) {
+        const id = queue.playlistId;
+        const playlist = library.library.playlists.find(list => list.id === id);
+        const origin = normalizePlaylistOrigin(playlist ?? (/^netease:[0-9]+$/.test(id)
+          ? { id, name: `网易云歌单 ${id.slice('netease:'.length)}` } : null));
+        if (origin) queue = { ...queue, playlistOrigin: origin };
+      }
       if (state.mode === 'listen' && playback) {
         const index = queue?.tracks.findIndex(track => track.url === playback.track.url) ?? -1;
         queue = queue && index >= 0 ? { ...queue, index }
@@ -596,24 +688,28 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
       listening.setPlayMode(state.playMode);
       setRecentPlaylistIds(state.recentPlaylistIds ?? []);
       setWorkspaceReady(true);
-      setWorkspaceLoaded(true);
-    }).catch(error => {
-      if (active) { inform('工作状态读取失败，原文件已保留：' + (error instanceof Error ? error.message : '请稍后重试')); setWorkspaceLoaded(true); }
-    });
-    return () => { active = false; };
-    // Wait for the library read, including a failed read, before restoring the paused view.
+    }
+    setWorkspaceLoaded(true);
+    setStartupWorkspace(undefined);
+    // Resolve the saved playlist against the initial library once both reads finish.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [library.ready, library.loadError, inform]);
+  }, [startupWorkspace, library.ready, library.loadError, inform]);
   useEffect(() => {
     if (!workspaceReady || !library.ready) return;
-    const state: WorkspaceState = { version: 1, mode: appMode, listenPage, selectedPlaylistId: library.selected.id,
+    const state: WorkspaceState = { version: 1, mode: appMode, listenPage, selectedPlaylistId: displayedPlaylist.id,
       playMode: listening.playMode, queue: listening.queue, recentPlaylistIds, playback: pausedPlayback };
     if (bridge) void bridge.saveWorkspace(state).catch(() => inform('工作状态保存失败，请检查磁盘空间'));
     else try { localStorage.setItem('shengban:workspace', JSON.stringify(state)); } catch { inform('工作状态保存失败'); }
-  }, [workspaceReady, library.ready, appMode, listenPage, library.selected.id, listening.playMode, listening.queue, recentPlaylistIds, pausedPlayback, inform]);
+  }, [workspaceReady, library.ready, appMode, listenPage, displayedPlaylist.id, listening.playMode, listening.queue, recentPlaylistIds, pausedPlayback, inform]);
   const restoredPlayback = !source.available && (appMode !== 'listen' || pausedPlayback?.track.url === listening.queue?.tracks[listening.queue.index]?.url)
     ? pausedPlayback : null;
   const playbackDuration = restoredPlayback?.track.duration || duration;
+  const restoredTrim = appMode === 'listen' && restoredPlayback
+    ? songTrimRange(songTrims?.[restoredPlayback.track.url] ??
+      restoredPlayback.track.aliases?.map(url => songTrims?.[url]).find(Boolean), playbackDuration) : null;
+  const trimStart = appMode === 'listen' ? restoredTrim?.start ?? source.trimStart ?? 0 : 0;
+  const trimEnd = appMode === 'listen' ? restoredTrim?.end ?? source.trimEnd ?? playbackDuration : playbackDuration;
+  const transportDuration = Math.max(0, trimEnd - trimStart);
   useEffect(() => {
     if (source.available && pausedPlayback && !opening && !listening.loading && !karaokeResume.current) setPausedPlayback(null);
   }, [source.available, pausedPlayback, opening, listening.loading]);
@@ -636,10 +732,12 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
   const sidebarPlaylists = useMemo(() => recentPlaylistsFirst
     ? sortRecentlyPlayedPlaylists(library.library.playlists, recentPlaylistIds) : library.library.playlists,
   [library.library.playlists, recentPlaylistsFirst, recentPlaylistIds]);
+  const sidebarWithHistory = useMemo(() => [historyPlaylist, ...sidebarPlaylists], [historyPlaylist, sidebarPlaylists]);
   const recentNeteaseIds = useMemo(() => recentPlaylistsFirst
     ? recentPlaylistIds.filter(id => id.startsWith('netease:')).map(id => id.slice('netease:'.length)) : [],
   [recentPlaylistIds, recentPlaylistsFirst]);
-  const activePlaylist = library.library.playlists.find(playlist => playlist.id === listening.queue?.playlistId) || library.selected;
+  const activePlaylist = listening.queue?.playlistId === PLAYBACK_HISTORY_ID ? historyPlaylist
+    : library.library.playlists.find(playlist => playlist.id === listening.queue?.playlistId) || displayedPlaylist;
   const selectBrowsedVideo = useRef<(url: string) => void>(() => {});
   selectBrowsedVideo.current = url => {
     const track = normalizeTrack({ url });
@@ -677,7 +775,7 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
   const listeningTitle = listeningTrack?.title || '未选择视频';
   async function locatePlayingTrack() {
     if (!library.ready || !listeningTrack) return;
-    const location = findTrackInPlaylists(library.library.playlists, listeningTrack, listening.queue?.playlistId);
+    const location = findTrackInPlaylists([...library.library.playlists, historyPlaylist], listeningTrack, listening.queue?.playlistId);
     if (!location) { inform('当前歌曲不在任何歌单中，无法定位'); return; }
     if (presentation !== 'page') {
       try { await bridge?.presentation('page'); setPresentation('page'); }
@@ -818,7 +916,7 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
       }
       if (request.action === 'seek') {
         return taskbarAvailable && typeof request.value === 'number' && Number.isFinite(request.value)
-          ? seek(Math.max(0, Math.min(playbackDuration, request.value))) : false;
+          ? seekTransport(request.value) : false;
       }
       if (request.action === 'toggle' && taskbarAvailable ||
           (request.action === 'previous' || request.action === 'next') && taskbarCanSkip) {
@@ -832,12 +930,13 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
   const taskbarState = useMemo<TaskbarState>(() => ({
     title: taskbarTitle, cover: taskbarCover, playing, available: taskbarAvailable,
     canPrevious: taskbarCanSkip, canNext: taskbarCanSkip, canCollect: taskbarCanCollect, locked: taskbarLocked,
-    artist: taskbarArtist, duration: playbackDuration, volume, muted, loading: switchingTrack,
+    artist: taskbarArtist, duration: transportDuration, volume, muted, loading: switchingTrack,
+    ...(trimStart > 0 ? { lyricTimeOffset: trimStart } : {}),
     audioReady: audioSettingsReady, sourceKey: taskbarSourceKey, playMode: taskbarPlayMode,
     lyricSongId: taskbarLyricSongId,
     playlists: appMode === 'listen' ? taskbarPlaylists : [], playlistId: taskbarPlaylistId,
   }), [taskbarTitle, taskbarCover, playing, taskbarAvailable, taskbarCanSkip, taskbarCanCollect, taskbarLocked,
-    taskbarArtist, playbackDuration, volume, muted, audioSettingsReady, taskbarSourceKey, taskbarPlayMode, switchingTrack,
+    taskbarArtist, transportDuration, trimStart, volume, muted, audioSettingsReady, taskbarSourceKey, taskbarPlayMode, switchingTrack,
     appMode, taskbarPlaylists, taskbarPlaylistId, taskbarLyricSongId]);
 
   useEffect(() => {
@@ -845,7 +944,8 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
     engine.onError = (message) => { void recorder.stop(); setProcessing(false); setVolumeLeveling(false); playback.stopPlaying(); inform(message); };
     const off = bridge?.onState((state) => {
       playback.receive(state);
-      engine.setRate(state.rate || 1);
+      // Captured media already includes the browser's pitch correction when enabled.
+      engine.setRate(state.preservesPitch === false ? state.rate || 1 : 1);
       if (state.error) inform(state.error);
     });
     const offReset = bridge?.onReset(() => {
@@ -924,8 +1024,8 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
       const stage = appMode === 'listen' ? listenPage === 'video' ? listenStageRef.current : null : stageRef.current;
       const rect = stage?.getBoundingClientRect() || new DOMRect();
       bridge.layout({ x: rect.x, y: rect.y, width: rect.width, height: rect.height },
-        sourceOpen && !recognitionOpen && !searchMenuOpen && !settingsOpen && !inspiration && !lyricsOpen && !recordingOverlay && !libraryDialog && !footerMenu && (appMode === 'karaoke' || listenPage === 'video'),
-        playModeMenuOpen);
+        sourceOpen && !recognitionOpen && !searchMenuOpen && !settingsOpen && !inspiration && !lyricsOpen && !recordingOverlay && !libraryDialog && !footerMenu && !trimTarget && (appMode === 'karaoke' || listenPage === 'video'),
+        playModeMenuOpen || playbackRateMenuOpen);
     };
     const observer = new ResizeObserver(update);
     observer.observe(stageRef.current);
@@ -934,7 +1034,7 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
     update();
     const frame = requestAnimationFrame(update);
     return () => { cancelAnimationFrame(frame); observer.disconnect(); window.removeEventListener('resize', update); };
-  }, [sourceOpen, recognitionOpen, searchMenuOpen, playModeMenuOpen, recordingOverlay, libraryDialog, footerMenu, settingsOpen, queueOpen, commentsOpen, source.loaded, opening, appMode, listenPage, browser.active, inspiration, lyricsOpen, pageScale]);
+  }, [sourceOpen, recognitionOpen, searchMenuOpen, playModeMenuOpen, playbackRateMenuOpen, recordingOverlay, libraryDialog, footerMenu, trimTarget, settingsOpen, queueOpen, commentsOpen, source.loaded, opening, appMode, listenPage, browser.active, inspiration, lyricsOpen, pageScale]);
 
   useEffect(() => {
     if (!bridge || lyricsOpen || browser.active || source.cached || source.downloaded || !isBilibiliTrack(source.url) || !preferVideo.current || !sourceOpen || !source.available ||
@@ -1019,12 +1119,12 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
     setAppMode(next);
   }
 
-  function playPlaylist(playlist: Playlist, index?: number, neteasePartial = false) {
+  function playPlaylist(playlist: Playlist & { origins?: PlaylistOrigins }, index?: number, neteasePartial = false) {
     if (recordingActive || !library.ready) return;
     playlistPlayRevision.current++;
     if (engine.processor) engine.stop();
     setProcessing(false);
-    listening.play(playlist, index, neteasePartial);
+    listening.play(playlist, index, neteasePartial, keepMixedQueue);
   }
 
   function playQueueNext(direction: 1 | -1) {
@@ -1073,20 +1173,29 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
   async function seek(value: number) {
     if (recordingActive) return false;
     if (restoredPlayback && !switchingTrack) {
-      setPausedPlayback({ ...restoredPlayback, time: Math.max(0, Math.min(playbackDuration, value)) });
+      setPausedPlayback({ ...restoredPlayback, time: Math.max(trimStart, Math.min(trimEnd, value)) });
       return true;
     }
     try { return Boolean(await bridge?.control('seek', value, source.requestId)); }
     catch (error) { fail(error); return false; }
   }
 
+  function seekTransport(value: number) {
+    return seek(trimStart + Math.max(0, Math.min(transportDuration, value)));
+  }
+
   function changeVolume(next: number, nextMuted = false) {
     setVolume(next); setMuted(nextMuted);
+  }
+  function changePlaybackRate(rate: number) {
+    if (!bridge || recordingActive) return;
+    setPreferredPlaybackRate(rate);
+    void bridge.control('rate', rate).catch(fail);
   }
   function collectCurrent() {
     if (listeningTrack) setLibraryDialog({ type: 'collect', track: listeningTrack, selectedId: library.selected.id });
   }
-  function playNext(track: VideoTrack) { listening.addNext(track); }
+  function playNext(track: VideoTrack, origin?: PlaylistOrigin | null) { listening.addNext(track, origin); }
   async function importLocalSongs() {
     if (!bridge || !library.ready) return;
     const playlistId = library.selected.id;
@@ -1175,8 +1284,8 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
     } finally { setCacheBusy(false); }
   }
 
-  const onPlaylistPlay = useEventCallback((index?: number) => playPlaylist(library.selected, index));
-  const commitMultiPlaylist = useEventCallback((playlist: Playlist, revision: number, choices: PlaylistChoice[]) => {
+  const onPlaylistPlay = useEventCallback((index?: number) => playPlaylist(displayedPlaylist, index));
+  const commitMultiPlaylist = useEventCallback((playlist: Playlist & { origins: PlaylistOrigins }, revision: number, choices: PlaylistChoice[]) => {
     if (revision !== playlistPlayRevision.current || appMode !== 'listen' || recordingActive || !library.ready ||
         layoutState.current.libraryDialog?.type !== 'multi-playlist') throw new Error('播放操作已变更，请重新开始多歌单播放');
     if (choices.some(choice => choice.source === 'netease' && !neteasePlaylists.current?.contains(choice.account, choice.id))) {
@@ -1211,6 +1320,14 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
     if (!signal.aborted) commitMultiPlaylist(mergePlaylistsForPlayback(playlists), revision, choices);
   });
   const retryMixDirectory = useEventCallback(() => neteasePlaylists.current?.retryDirectory());
+  const openMultiPlaylist = useCallback(() => {
+    setNeteaseMixDirectory({ account: '', items: [], loading: Boolean(bridge), error: '' });
+    setLibraryDialog({ type: 'multi-playlist' });
+  }, []);
+  const changeMixedQueuePick = useCallback((keep: boolean) => {
+    setKeepMixedQueue(keep);
+    try { localStorage.setItem('kilikili:mixed-queue-pick', keep ? 'keep' : 'switch'); } catch { /* Optional playback preference. */ }
+  }, []);
   const onPlaylistImport = useEventCallback(() => { void importLocalSongs(); });
   const onTrackDownload = useEventCallback(downloadSong);
   const onTracksDownload = useEventCallback((tracks: VideoTrack[]) => { void downloadSongs(tracks); });
@@ -1219,7 +1336,11 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
   });
   const onTrackMove = useEventCallback((index: number, direction: number) => library.moveTrack(library.selected.id, index, direction));
   const onTrackReorder = useEventCallback((from: string, target: string, after: boolean) => library.reorder(library.selected.id, from, target, after));
-  const onTrackNext = useEventCallback(playNext);
+  const onTrackNext = useEventCallback((track: VideoTrack) => playNext(track, normalizePlaylistOrigin(displayedPlaylist)));
+  const onNeteaseNext = useEventCallback((track: VideoTrack, playlist: Playlist) => {
+    const id = playlist.id.replace(/^netease-playlist-([0-9]+)$/, 'netease:$1');
+    playNext(track, normalizePlaylistOrigin({ id, name: playlist.name }));
+  });
   const onQueuePlay = useEventCallback(listening.playAt);
   const onQueueNext = useEventCallback((index: number) => {
     const track = listening.queue?.tracks[index]; if (track) playNext(track);
@@ -1244,7 +1365,7 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
     if (shufflePlaylistTracks) setLocalPlaylistVisit(visit => visit + 1);
     setLyricsTarget(null); library.select(id); setListenPage('playlist');
   });
-  const shuffleLocalView = shufflePlaylistTracks && appMode === 'listen' && listenPage === 'playlist';
+  const shuffleLocalView = shufflePlaylistTracks && !historySelected && appMode === 'listen' && listenPage === 'playlist';
   const localPlaylistKey = `${library.selected.id}:${localPlaylistVisit}`;
   const localDisplayTracks = usePlaylistTrackOrder(library.selected.tracks, shuffleLocalView, localPlaylistKey);
   const onPlaylistCreate = useEventCallback(() => setLibraryDialog({ type: 'create' }));
@@ -1299,16 +1420,15 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
     <aside className="listen-sidebar" aria-label="听歌导航">
       <div className="sidebar-scroll listen-sidebar-scroll">
         <div className="listen-view-switch" role="group" aria-label="听歌视图" data-view={listenPage}>
-          <button className={listenPage === 'playlist' ? 'active' : ''} aria-pressed={listenPage === 'playlist'} onClick={() => onPlaylistSelect(library.selected.id)}><ListMusic size={15} />歌单</button>
+          <button className={listenPage === 'playlist' ? 'active' : ''} aria-pressed={listenPage === 'playlist'} onClick={() => onPlaylistSelect(displayedPlaylist.id)}><ListMusic size={15} />歌单</button>
           <button className={listenPage === 'video' ? 'active' : ''} aria-pressed={listenPage === 'video'} onClick={() => { setLyricsTarget(null); setListenPage('video'); setSearchProvider('bilibili'); }}><Video size={15} />视频</button>
+          <button className={listenPage === 'stats' ? 'active' : ''} aria-label="听歌统计" title="听歌统计" aria-pressed={listenPage === 'stats'}
+            onClick={() => { setLyricsTarget(null); setCommentsTarget(null); setQueueOpen(false); setListenPage('stats'); }}><ChartNoAxesColumn size={15} />统计</button>
         </div>
-        <button className="multi-playlist-entry" disabled={!library.ready || recordingActive} onClick={() => {
-          setNeteaseMixDirectory({ account: '', items: [], loading: Boolean(bridge), error: '' });
-          setLibraryDialog({ type: 'multi-playlist' });
-        }}><ListPlus size={15} />多歌单播放</button>
-        <PlaylistSidebar playlists={sidebarPlaylists} pinnedIds={playlistRecency} selectedId={library.selected.id} ready={library.ready} trashCount={library.library.trash.length}
+        <PlaylistSidebar playlists={sidebarWithHistory} pinnedIds={playlistRecency} selectedId={displayedPlaylist.id} ready={library.ready} trashCount={library.library.trash.length}
           active={listenPage === 'playlist'}
           displayMode={playlistDisplay.local}
+          playCounts={playlistPlayCounts}
           reorderAnimation={reorderAnimation}
           onReorder={onPlaylistReorder} onAddTracks={onPlaylistAdd} onTrashTracks={onPlaylistTrash}
           onSelect={onPlaylistSelect} onCreate={onPlaylistCreate} />
@@ -1431,25 +1551,29 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
           enabled={appMode === 'listen' || taskbarPlaylistSettingsOpen} sidebarTarget={neteaseSidebar}
           onOpen={onNeteaseOpen}
           displayMode={playlistDisplay.netease}
+          playCounts={playlistPlayCounts}
           fullPlaylist={neteaseFullPlaylist}
           shufflePlaylistTracks={shufflePlaylistTracks}
           recentPlaylistIds={recentNeteaseIds} shuffle={listening.playMode === 'shuffle'}
           reorderAnimation={reorderAnimation}
           playing={playing} indicators={trackIndicators} downloadedUrls={downloadedUrls}
-          onPlay={onNeteasePlay} onPlaylistChange={setNeteasePlaylist} onNext={onTrackNext}
+          onPlay={onNeteasePlay} onPlaylistChange={setNeteasePlaylist} onNext={onNeteaseNext}
           playlistAccess={neteasePlaylists} loadTaskbarDirectory={taskbarPlaylistWidget || taskbarPlaylistSettingsOpen} onTaskbarCollections={setNeteaseTaskbarCollections}
           loadMixDirectory={libraryDialog?.type === 'multi-playlist'} onMixDirectory={setNeteaseMixDirectory}
           onLyrics={openLyrics} onComments={openComments}
           onDialog={setLibraryDialog}
           onImport={onNeteaseImport} />}
+      {appMode === 'listen' && listenPage === 'stats' && !settingsOpen && !lyricsOpen &&
+        <Suspense fallback={null}><ListeningStatsPage playlists={library.library.playlists} /></Suspense>}
       {(appMode === 'listen' || listeningMounted) && (listenPage === 'playlist'
-        ? library.selected.id === TRASH_PLAYLIST_ID
+        ? displayedPlaylist.id === TRASH_PLAYLIST_ID
           ? <TrashView entries={library.library.trash} playlists={library.library.playlists} ready={library.ready} loadError={library.loadError}
             indicators={trackIndicators} downloadedUrls={downloadedUrls}
             onEmpty={onTrashEmpty} onRestore={onTrashRestore} />
-          : <PlaylistView key={shuffleLocalView ? localPlaylistKey : undefined} playlist={library.selected}
+          : <PlaylistView key={shuffleLocalView ? localPlaylistKey : undefined} playlist={displayedPlaylist}
+          playCount={playlistPlayCounts && !historySelected ? playlistPlayCounts.get(displayedPlaylist.id) ?? 0 : undefined}
           displayTracks={shuffleLocalView ? localDisplayTracks : undefined}
-          ready={library.ready} loadError={library.loadError} activeUrl={listeningTrack?.url || ''}
+          ready={library.ready && (!historySelected || historyReady)} loadError={historySelected ? historyError : library.loadError} activeUrl={listeningTrack?.url || ''}
           reveal={trackReveal} onRevealComplete={finishTrackReveal}
           reorderAnimation={reorderAnimation}
           playing={playing} onPlay={onPlaylistPlay}
@@ -1479,6 +1603,8 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
     {queueOpen && appMode === 'listen' && <PlaybackQueue queue={listening.queue} playing={playing} disabled={false}
       reorderAnimation={reorderAnimation}
       indicators={trackIndicators} downloadedUrls={downloadedUrls}
+      canMix={library.ready && !recordingActive} onMix={openMultiPlaylist}
+      keepMixedQueue={keepMixedQueue} onKeepMixedQueueChange={changeMixedQueuePick}
       onPlay={onQueuePlay} onNext={onQueueNext}
       onRemove={onQueueRemove} onReorder={onQueueReorder} onClose={closeQueue} />}
     {commentsTrack && <CommentsPanel key={commentsTrack.url} url={commentsTrack.url} title={commentsTrack.title} onClose={closeComments} />}
@@ -1513,7 +1639,7 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
           <IconButton icon={Heart} label={favorite ? '取消喜欢' : '收藏当前视频'} active={favorite} aria-pressed={favorite} className="collect-current"
             disabled={!listeningTrack || !library.ready} onClick={() => { if (listeningTrack) library.toggleFavorite(listeningTrack); }} />
           <IconButton icon={MoreHorizontal} label="当前歌曲更多操作" aria-haspopup="menu" aria-expanded={Boolean(footerMenu)} disabled={!listeningTrack || !library.ready} onClick={event => {
-            const rect = event.currentTarget.getBoundingClientRect(); setFooterMenu({ x: rect.left, y: rect.top - 92 });
+            const rect = event.currentTarget.getBoundingClientRect(); setFooterMenu({ x: rect.left, y: rect.top - 5 });
           }} />
         </>}
       </div>
@@ -1532,10 +1658,13 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
           ? <IconButton icon={SkipForward} label="下一首" disabled={!listening.queue || listening.loading} onClick={() => playQueueNext(1)} />
           : <IconButton icon={RotateCcw} label="后退10秒" disabled={!playbackDuration || switchingTrack || recordingActive}
             onClick={() => void seek(Math.max(0, (restoredPlayback?.time ?? playback.clock.read()) - 10))} />}
+        <PlaybackRateControl rate={preferredPlaybackRate ?? source.rate ?? 1} disabled={!bridge || recordingActive} wheelEnabled={wheelControls}
+          onChange={changePlaybackRate} onOpenChange={setPlaybackRateMenuOpen} />
       </div>
-      <PlaybackSeekBar key={taskbarSourceKey} clock={playback.clock} restoredTime={restoredPlayback?.time} duration={playbackDuration}
-        displayDuration={playbackDuration || (appMode === 'listen' ? listeningTrack?.duration : 0) || 0}
-        disabled={!playbackDuration || switchingTrack || recordingActive} wheelEnabled={wheelControls} onSeek={seek} />
+      <PlaybackSeekBar key={taskbarSourceKey} clock={playback.clock} restoredTime={restoredPlayback?.time}
+        timeOffset={trimStart} duration={transportDuration}
+        displayDuration={transportDuration || (appMode === 'listen' ? listeningTrack?.duration : 0) || 0}
+        disabled={!transportDuration || switchingTrack || recordingActive} wheelEnabled={wheelControls} onSeek={seekTransport} />
       <div className="transport-tools">
         <div className="volume-controls"><IconButton icon={muted ? VolumeX : Volume2} label={muted ? '取消静音' : '静音'} disabled={!audioSettingsReady} onClick={() => changeVolume(volume, !muted)} />
           <input ref={volumeRange} aria-label="音量" type="range" min="0" max="1" step="0.01" value={muted ? 0 : volume} disabled={!audioSettingsReady} onChange={(e) => changeVolume(Number(e.target.value))} />
@@ -1545,7 +1674,7 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
             aria-expanded={commentsOpen} aria-controls="song-comments" onClick={() => commentsOpen ? closeComments() : openComments('current')} />}
           {appMode === 'listen' && <>
             <button ref={inspirationTrigger} className="icon-button" title="灵感模式" aria-label="灵感模式"
-              disabled={!library.ready || !inspirationTracks.length}
+              disabled={!library.ready || !inspirationPlaylist?.tracks.length}
               onClick={() => { setLyricsTarget(null); setFooterMenu(null); setQueueOpen(false); setCommentsTarget(null);
                 if (listenPage !== 'netease') setListenPage('playlist');
                 setInspiration(true); }}>
@@ -1601,8 +1730,12 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
         onRetry={retryMixDirectory} onPlay={onMultiPlaylistPlay} onClose={closeLibraryDialog} />
       : <PlaylistDialog dialog={libraryDialog} playlists={library.library.playlists} onClose={closeLibraryDialog}
         onCreate={library.create} onRename={library.rename} onRenameTrack={library.renameTrack} onRenameArtist={library.renameArtist} onDelete={library.remove} onEmptyTrash={library.emptyTrash} onAdd={library.add} onAddMany={library.addMany} onNotice={setNotice} />)}
-    {footerMenu && listeningTrack && <ActionMenu position={footerMenu} onClose={closeFooterMenu} actions={[
+    {footerMenu && listeningTrack && <ActionMenu position={{ ...footerMenu, above: true }} onClose={closeFooterMenu} actions={[
       { label: '加入其他歌单', icon: ListPlus, run: collectCurrent },
+      { label: '裁剪歌曲', icon: Scissors, disabled: !songTrims || switchingTrack || !(playbackDuration >= 1),
+        run: () => setTrimTarget({ track: listeningTrack, originalDuration: playbackDuration,
+          alias: source.requestedUrl !== listeningTrack.url && source.resolvedUrl === listeningTrack.url
+            ? source.requestedUrl : listeningTrack.aliases?.find(url => Boolean(songTrims?.[url])) }) },
       ...(listeningTrack.kind === 'netease' ? [
         { label: '查看歌词', icon: Music2, run: () => openLyrics('current') },
         { label: '查看网易云评论', icon: MessageCircle, run: () => openComments('current') },
@@ -1614,6 +1747,14 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
         { label: '返回正在播放的视频', icon: Video, disabled: !source.available, run: () => void revealPlayback() },
       ] : []),
     ]} />}
+    {trimTarget && <SongTrimDialog title={trimTarget.track.title} duration={trimTarget.originalDuration}
+      initial={songTrims?.[trimTarget.track.url] ?? (trimTarget.alias ? songTrims?.[trimTarget.alias] : undefined)}
+      onClose={() => setTrimTarget(null)} onSave={async trim => {
+        const trims = await bridge!.saveSongTrim({ url: trimTarget.track.url, alias: trimTarget.alias,
+          duration: trimTarget.originalDuration, trim });
+        setSongTrims(trims);
+        inform(trim ? '已保存歌曲裁剪' : '已恢复完整播放');
+      }} />}
   </div>;
 }
 

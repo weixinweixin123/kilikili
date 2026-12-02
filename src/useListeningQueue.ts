@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { canonicalVideoUrl, isBilibiliTrack, nextTrackIndex, resolvedVideoUrl, refreshTrackMetadata, trackIdentity } from '../shared/library.mjs';
 import type { MusicLibrary, Playlist, VideoTrack } from '../shared/library.mjs';
-import { enqueueNext, expandNeteaseQueue, nextAfterUnavailable, normalizeQueue, reorderQueue, replaceQueueTracks, selectQueueTrack, syncQueueTrackEdits, upcomingTrackIndex } from '../shared/listening.mjs';
-import type { ListeningQueue } from '../shared/listening.mjs';
+import { enqueueNext, expandNeteaseQueue, MULTI_PLAYLIST_QUEUE_ID, nextAfterUnavailable, normalizePlaylistOrigin, normalizeQueue, playTrackInMixedQueue, queuePlaylistOrigin, reorderQueue, replaceQueueTracks, selectQueueTrack, syncQueueTrackEdits, upcomingTrackIndex } from '../shared/listening.mjs';
+import type { ListeningQueue, PlaylistOrigin, PlaylistOrigins } from '../shared/listening.mjs';
 import type { PlayMode, TrackOpenResult } from './types';
 import type { PlaybackSource } from './playback-source';
 
@@ -12,7 +12,7 @@ interface Options {
   active: boolean;
   source: PlaybackSource;
   skipUnavailable: boolean;
-  open(track: VideoTrack, token: string, resume: boolean): Promise<TrackOpenResult>;
+  open(track: VideoTrack, token: string, resume: boolean, origin: PlaylistOrigin | null): Promise<TrackOpenResult>;
   onPlaylistPlayed(id: string): void;
   showVideo(): void;
   inform(message: string): void;
@@ -103,7 +103,7 @@ export function useListeningQueue(options: Options) {
     };
     pending.current = task;
     setLoading(true);
-    void callbacks.current.open(next.tracks[next.index], token, position !== undefined).then(opened => {
+    void callbacks.current.open(next.tracks[next.index], token, position !== undefined, queuePlaylistOrigin(next)).then(opened => {
       if (pending.current !== task || opened === true) return;
       clearPending();
       if (opened && opened.unavailable) {
@@ -242,7 +242,13 @@ export function useListeningQueue(options: Options) {
             tracks[previous.index] = refreshTrackMetadata(track, metadata);
             const shuffleSeen = track.url !== metadata.url && previous.shuffleSeen?.includes(track.url)
               ? [...new Set(previous.shuffleSeen.map(url => url === track.url ? metadata.url : url))] : previous.shuffleSeen;
-            current.current = { ...previous, tracks, shuffleSeen };
+            let origins = previous.origins;
+            const updatedUrl = tracks[previous.index].url;
+            if (track.url !== updatedUrl && origins && Object.hasOwn(origins, track.url)) {
+              origins = { ...origins, [updatedUrl]: origins[track.url] };
+              delete origins[track.url];
+            }
+            current.current = { ...previous, tracks, shuffleSeen, origins };
             setQueue(current.current);
             callbacks.current.onPlaylistPlayed(previous.playlistId);
           }
@@ -272,10 +278,21 @@ export function useListeningQueue(options: Options) {
     }
   }, [options.active, options.source, advance, cancel, clearPending]);
 
-  function play(playlist: Playlist, index?: number, neteasePartial = false) {
+  function play(playlist: Playlist & { origins?: PlaylistOrigins }, index?: number, neteasePartial = false, keepMixedQueue = false) {
     const initialIndex = index ?? (mode.current === 'shuffle' ? Math.floor(Math.random() * playlist.tracks.length) : 0);
-    if (!playlist.tracks[initialIndex]) return;
-    start({ playlistId: playlist.id, tracks: [...playlist.tracks], index: initialIndex, past: [],
+    const track = playlist.tracks[initialIndex];
+    if (!track) return;
+    const previous = current.current;
+    if (index !== undefined && keepMixedQueue && previous?.playlistId === MULTI_PLAYLIST_QUEUE_ID) {
+      try {
+        const next = playTrackInMixedQueue(previous, track, mode.current === 'shuffle');
+        start({ ...next, origins: { ...next.origins, [next.tracks[next.index].url]: normalizePlaylistOrigin(playlist) } });
+      }
+      catch (error) { callbacks.current.inform(error instanceof Error ? error.message : '无法加入当前队列'); }
+      return;
+    }
+    start({ playlistId: playlist.id, playlistOrigin: normalizePlaylistOrigin(playlist), origins: playlist.origins,
+      tracks: [...playlist.tracks], index: initialIndex, past: [],
       ...(neteasePartial ? { neteasePageUrls: playlist.tracks.map(track => track.url) } : {}) });
   }
   function playAt(index: number) {
@@ -284,9 +301,11 @@ export function useListeningQueue(options: Options) {
     if (previous?.tracks[index]) start({ ...selectQueueTrack(previous, index, mode.current === 'shuffle'),
       past: [...previous.past, previous.index].slice(-500), nextUrl: undefined });
   }
-  function addNext(track: VideoTrack) {
+  function addNext(track: VideoTrack, origin?: PlaylistOrigin | null) {
     try {
-      update(enqueueNext(current.current, track) as Queue);
+      const next = enqueueNext(current.current, track) as Queue;
+      update(origin === undefined || next === current.current ? next
+        : { ...next, origins: { ...next.origins, [track.url]: origin } });
       callbacks.current.inform('已设为下一首播放');
     } catch (error) { callbacks.current.inform(error instanceof Error ? error.message : '添加失败'); }
   }

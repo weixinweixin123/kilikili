@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { ChevronDown, ChevronLeft, ChevronRight, Import, ListChecks, ListMusic, ListX, LoaderCircle, LogOut, Music2, Pencil, Play, Plus, QrCode, RefreshCcw, Trash2, X } from 'lucide-react';
 import type { Playlist, VideoTrack } from '../shared/library.mjs';
 import type { NeteaseCollection, NeteasePlaylist, NeteaseProfile, NeteaseSongs, PlaylistDisplayMode, TrackIndicators } from './types';
-import { PlaylistAction, PlaylistView, type LibraryDialog } from './MusicLibrary';
+import { PlaylistAction, PlaylistCoverPlayCount, PlaylistView, type LibraryDialog } from './MusicLibrary';
 import { neteasePlaylistId, NETEASE_PLAYLIST_PAGE_SIZE } from '../shared/netease.mjs';
 import { createMetadataPageCache } from '../shared/metadata-page-cache.mjs';
 import { moveNeteaseCollection, sortNeteaseCollections } from '../shared/netease-order.mjs';
@@ -23,11 +23,12 @@ const playlistPageCount = (total: number) => Math.max(1, Math.ceil(total / NETEA
 const message = (error: unknown) => error instanceof Error
   ? error.message.replace(/^Error invoking remote method '[^']+': Error: /, '') : '网易云请求失败，请重试';
 
-function CollectionCover({ cover }: { cover?: string }) {
+function CollectionCover({ cover, playCount }: { cover?: string; playCount?: number }) {
   const [failedCover, setFailedCover] = useState<string>();
   return <span className="netease-collection-cover">
     {cover && cover !== failedCover ? <img src={cover} alt="" referrerPolicy="no-referrer" loading="lazy" draggable={false}
       onError={() => setFailedCover(cover)} /> : <Music2 size={25} />}
+    {playCount !== undefined && <PlaylistCoverPlayCount plays={playCount} />}
   </span>;
 }
 
@@ -56,6 +57,7 @@ interface Props {
   activeUrl: string;
   ready: boolean;
   displayMode: PlaylistDisplayMode;
+  playCounts?: ReadonlyMap<string, number>;
   fullPlaylist: boolean;
   shufflePlaylistTracks?: boolean;
   reorderAnimation: boolean;
@@ -71,14 +73,14 @@ interface Props {
   onTaskbarCollections(items: NeteaseCollection[]): void;
   loadMixDirectory: boolean;
   onMixDirectory(state: NeteaseMixDirectory): void;
-  onNext(track: VideoTrack): void;
+  onNext(track: VideoTrack, playlist: Playlist): void;
   onLyrics(track: VideoTrack): void;
   onComments(track: VideoTrack): void;
   onDialog(dialog: LibraryDialog): void;
   onImport(id: string, name: string, tracks: VideoTrack[]): Promise<void>;
 }
 
-export const NeteasePage = memo(function NeteasePage({ search, active, enabled, sidebarTarget, onOpen, activeUrl, ready, displayMode, fullPlaylist, shufflePlaylistTracks = false, reorderAnimation, recentPlaylistIds, shuffle, playing, indicators, downloadedUrls, onPlay, onPlaylistChange, playlistAccess, loadTaskbarDirectory, onTaskbarCollections, loadMixDirectory, onMixDirectory, onNext, onLyrics, onComments, onDialog, onImport }: Props) {
+export const NeteasePage = memo(function NeteasePage({ search, active, enabled, sidebarTarget, onOpen, activeUrl, ready, displayMode, playCounts, fullPlaylist, shufflePlaylistTracks = false, reorderAnimation, recentPlaylistIds, shuffle, playing, indicators, downloadedUrls, onPlay, onPlaylistChange, playlistAccess, loadTaskbarDirectory, onTaskbarCollections, loadMixDirectory, onMixDirectory, onNext, onLyrics, onComments, onDialog, onImport }: Props) {
   const [profile, setProfile] = useState<NeteaseProfile | null>(null);
   const [accountReady, setAccountReady] = useState(false);
   const [accountError, setAccountError] = useState('');
@@ -633,13 +635,17 @@ export const NeteasePage = memo(function NeteasePage({ search, active, enabled, 
     <button className="icon-button" title="刷新歌曲列表" aria-label="刷新网易云歌曲列表" disabled={busy || importing || mutating}
       onClick={() => void loadSongs(view.kind, view.input, view.page, true)}><RefreshCcw size={16} className={busy ? 'spin' : ''} /></button>
   </>;
+  const headingPlaylistId = view?.kind === 'playlist' ? neteasePlaylistId(view.input) : null;
   const heading = <>
     <header className="playlist-header playlist-summary">
-      <div className="playlist-cover">{(playlist?.cover || selectedCollection?.cover)
-        ? <img src={playlist?.cover || selectedCollection?.cover} alt="" referrerPolicy="no-referrer" /> : <Music2 size={40} />}</div>
+      <div className="playlist-cover">
+        {(playlist?.cover || selectedCollection?.cover)
+          ? <img src={playlist?.cover || selectedCollection?.cover} alt="" referrerPolicy="no-referrer" /> : <Music2 size={40} />}
+        {headingPlaylistId && playCounts && <PlaylistCoverPlayCount plays={playCounts.get(`netease:${headingPlaylistId}`) ?? 0} />}
+      </div>
       <div className="playlist-heading">
         <h1 title={title}>{title}</h1>
-        <p>{songs ? `${songs.total} 首歌曲` : busy ? '正在读取' : '网易云音乐'}</p>
+        {!headingPlaylistId && <p>{songs ? `${songs.total} 首歌曲` : busy ? '正在读取' : '网易云音乐'}</p>}
       </div>
     </header>
     {error && view && <div className="netease-error" role="alert"><span>{error}</span>
@@ -749,9 +755,10 @@ export const NeteasePage = memo(function NeteasePage({ search, active, enabled, 
               const target = sidebarCollections[sidebarCollections.findIndex(value => value.id === item.id) + (forward ? 1 : -1)];
               if (target) reorderCollection(item.id, target.id, forward);
             }}>
-            {displayMode === 'minimal' ? <ListMusic size={17} /> : <CollectionCover cover={item.cover} />}
+            {displayMode === 'minimal' ? <ListMusic size={17} /> : <CollectionCover cover={item.cover}
+              playCount={displayMode === 'tile' && playCounts ? playCounts.get(`netease:${item.id}`) ?? 0 : undefined} />}
             <span className="netease-collection-name" title={item.name}>{item.name}</span>
-            <small className="netease-collection-count">{item.count}{displayMode === 'tile' ? ' 首' : ''}</small>
+            {displayMode !== 'tile' && <small className="netease-collection-count">{item.count}</small>}
           </button>)}</div>}
       {!collectionBusy && !sidebarCollections.length && (!profile || visibilityReady) && <div className="playlist-empty"><Music2 size={32} />
         <p>{profile ? explicitSelection ? '未选择显示的歌单' : '暂无歌单' : '尚未登录网易云'}</p></div>}
@@ -773,7 +780,7 @@ export const NeteasePage = memo(function NeteasePage({ search, active, enabled, 
     : view && songs && (view.kind !== 'playlist' || view.all === (fullPlaylist || shufflePlaylistTracks))
     ? <PlaylistView playlist={playable} displayTracks={displayTracks} reorderAnimation={reorderAnimation} ready={ready && !busy && !mutating} playing={playing} activeUrl={activeUrl}
       indicators={indicators} downloadedUrls={downloadedUrls} onPlay={index => onPlay(playable, index)}
-      onPlayNext={onNext} onDialog={onDialog} onLyrics={onLyrics} onComments={onComments}
+      onPlayNext={track => onNext(track, playable)} onDialog={onDialog} onLyrics={onLyrics} onComments={onComments}
       remote={{
         resetKey: JSON.stringify([entryKey, view.all, showFullPlaylist, shuffleView, visiblePage]),
         rowOffset,

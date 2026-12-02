@@ -2,6 +2,7 @@ import { canonicalTrackUrl, emptyLibrary, MAX_PLAYLISTS, MAX_PLAYLIST_TRACKS, MA
   normalizeLibrary, normalizeTrack, trashTracks, TRASH_PLAYLIST_ID } from './library.mjs';
 import { checkedSettingsRecords, mergeSettingsRecords } from './settings-sync.mjs';
 import { checkedVisibilityRecords, mergeVisibilityRecords } from './netease-visibility-sync.mjs';
+import { checkedTrimRecords, mergeTrimRecords } from './song-trim-sync.mjs';
 
 const FORMAT = 'kilikili-playlist-sync';
 const MAX_SYNC_RECORDS = 400000;
@@ -146,7 +147,8 @@ export function checkedSyncDocument(value) {
   if (new Set(records.map(record => record.key)).size !== records.length || records.some(record => record.at > value.clock)) throw invalid();
   return { format: FORMAT, version: 1, device: value.device, clock: value.clock, records,
     ...(value.settings === undefined ? {} : { settings: checkedSettingsRecords(value.settings, value.clock, uuid) }),
-    ...(value.neteaseVisibility === undefined ? {} : { neteaseVisibility: checkedVisibilityRecords(value.neteaseVisibility, value.clock, uuid) }) };
+    ...(value.neteaseVisibility === undefined ? {} : { neteaseVisibility: checkedVisibilityRecords(value.neteaseVisibility, value.clock, uuid) }),
+    ...(value.songTrims === undefined ? {} : { songTrims: checkedTrimRecords(value.songTrims, value.clock, uuid) }) };
 }
 
 function setRecord(records, record) {
@@ -171,7 +173,9 @@ export function mergeSyncDocuments(local, documents) {
   return { ...local, clock, records: [...records.values()].sort((a, b) => a.key.localeCompare(b.key, 'en')),
     ...([local, ...documents].some(document => document.settings) ? { settings: mergeSettingsRecords([local, ...documents]) } : {}),
     ...([local, ...documents].some(document => document.neteaseVisibility)
-      ? { neteaseVisibility: mergeVisibilityRecords([local, ...documents]) } : {}) };
+      ? { neteaseVisibility: mergeVisibilityRecords([local, ...documents]) } : {}),
+    ...([local, ...documents].some(document => document.songTrims)
+      ? { songTrims: mergeTrimRecords([local, ...documents]) } : {}) };
 }
 
 /** Record only local changes. Deletions remain as tombstones so offline peers cannot resurrect them. */

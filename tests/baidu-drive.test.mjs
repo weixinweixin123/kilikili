@@ -7,8 +7,10 @@ import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { emptyLibrary, normalizeTrack } from '../shared/library.mjs';
 import { captureLibraryEdits, emptySyncDocument } from '../shared/library-sync.mjs';
+import { captureTrimEdits, materializeSongTrims, mergeTrimRecords } from '../shared/song-trim-sync.mjs';
 const require = createRequire(import.meta.url);
-const { createBaiduDrive, checkedConfig, trustedUrl, boundedBody } = require('../electron/baidu-drive.cjs');
+const { createBaiduDrive, checkedConfig, boundedBody } = require('../electron/baidu-drive.cjs');
+const { createBaiduTransport, trustedUrl } = await import('../shared/baidu-transport.mjs');
 const { authorizationRequest, readAuthorizationCallback, authorizeBaidu } = require('../electron/baidu-oauth.cjs');
 const { createLibrarySync } = require('../electron/library-sync.cjs');
 const { createLibraryStore } = require('../electron/library-store.cjs');
@@ -78,17 +80,59 @@ async function fixture(t) {
     await Promise.all(providers.map(item => item.dispose()));
     await fs.rm(directory, { recursive: true, force: true });
   });
-  async function device(name) {
+  async function device(name, songTrimSync) {
     const filePath = path.join(directory, name, 'baidu-drive.json');
     const provider = createBaiduDrive({ filePath, encryption, fetch: remote.fetch }); providers.push(provider);
     await provider.configure(config); await provider.login(auth(1));
     const store = createLibraryStore(path.join(directory, name, 'library.json'));
     const sync = createLibrarySync({ filePath: path.join(directory, name, 'library-sync.json'), store,
-      cloud: provider, intervalMs: 0 }); controllers.push(sync);
+      cloud: provider, songTrimSync, intervalMs: 0 }); controllers.push(sync);
     return { provider, sync, store, filePath };
   }
   return { directory, remote, device };
 }
+
+test('desktop and a trim-only client exchange edits and restorations without replacing each other’s snapshots', async t => {
+  const { remote, device } = await fixture(t);
+  const url = 'kilikili-netease:42';
+  const video = 'https://www.bilibili.com/video/BV1234567890/?p=2';
+  let desktop = captureTrimEdits(emptySyncDocument('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'), [
+    { url, trim: { head: 30, tail: 30 } },
+  ]);
+  const windows = await device('windows', {
+    read: () => desktop,
+    apply: incoming => { desktop = { ...desktop, clock: incoming.clock, songTrims: mergeTrimRecords([desktop, incoming]) }; },
+  });
+  await windows.sync.saveLibrary(library(42));
+  await windows.sync.configureCloud();
+  await windows.sync.sync();
+
+  const mobileTransport = createBaiduTransport({
+    appName: config.appName, token: accountToken(1),
+    md5: bytes => createHash('md5').update(bytes).digest('hex'),
+    async request(url, options) {
+      let body = options.body;
+      if (options.block) {
+        body = new FormData();
+        body.append('file', new Blob([options.block]));
+      }
+      const response = await remote.fetch(url, { ...options, body, redirect: 'manual', headers: { 'User-Agent': 'pan.baidu.com' } });
+      return response.json();
+    },
+  });
+  const [{ document: peer }] = await mobileTransport.read();
+  assert.deepEqual(materializeSongTrims(peer), { [url]: { head: 30, tail: 30 } });
+  const mobile = captureTrimEdits({
+    ...emptySyncDocument('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'), clock: peer.clock, songTrims: peer.songTrims,
+  }, [{ url, trim: null }, { url: video, trim: { head: 4, tail: 1.5 } }]);
+  await mobileTransport.write(mobile);
+  await windows.sync.sync();
+  assert.deepEqual(materializeSongTrims(desktop), { [video]: { head: 4, tail: 1.5 } });
+  const merged = await mobileTransport.read();
+  assert.equal(merged.length, 2);
+  assert.equal(merged.find(item => item.document.device === mobile.device).document.records.length, 0);
+  assert.ok(merged.some(item => item.document.records.length > 0));
+});
 
 test('OAuth uses an unpredictable state and public AppKey only; callbacks require exact origin, state and netdisk scope', () => {
   const first = authorizationRequest(config.clientId), second = authorizationRequest(config.clientId);

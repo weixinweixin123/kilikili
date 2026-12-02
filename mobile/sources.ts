@@ -50,7 +50,10 @@ async function trackFromLink(url: string): Promise<VideoTrack> {
     const { data } = await request('bilibili', 'detail', query);
     const part = data?.pages?.find((item: { page: number }) => item.page === page);
     if ((id.startsWith('BV') ? data?.bvid === id : String(data?.aid) === id.slice(2)) && part) {
-      const track = normalizeTrack({ url, title: page > 1 ? part.part : data.title, artist: data.owner?.name,
+      const suffix = page > 1 ? "?p=" + page : "";
+      const canonical = canonicalTrackUrl(`https://www.bilibili.com/video/${data.bvid}/${suffix}`) || url;
+      const alias = canonicalTrackUrl(`https://www.bilibili.com/video/av${data.aid}/${suffix}`);
+      const track = normalizeTrack({ url: canonical, aliases: [alias, url], title: page > 1 ? part.part : data.title, artist: data.owner?.name,
         cover: data.pic, duration: part.duration });
       if (track) return track;
     }

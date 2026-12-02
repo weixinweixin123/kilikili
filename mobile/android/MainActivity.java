@@ -40,12 +40,15 @@ public final class MainActivity extends Activity {
 
     private final MusicNetwork network = new MusicNetwork();
     private final ExecutorService files = Executors.newSingleThreadExecutor();
+    private final ExecutorService cloud = Executors.newSingleThreadExecutor();
+    private BaiduSync baidu;
     private WebView web;
     private ValueCallback<Uri[]> picker;
     private byte[] pendingBackup;
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
+        baidu = new BaiduSync(this);
         setVolumeControlStream(AudioManager.STREAM_MUSIC);
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(BACKGROUND);
@@ -128,6 +131,23 @@ public final class MainActivity extends Activity {
     }
 
     public final class AppActions {
+        @JavascriptInterface public String baiduStatus() { return baidu.status(); }
+        @JavascriptInterface public void baiduLogout() { baidu.logout(); }
+        @JavascriptInterface public void baiduAuthorize(String id, String clientId, String appName) {
+            if (!validCloudCall(id)) return;
+            runOnUiThread(() -> baidu.authorize(MainActivity.this, clientId, appName,
+                error -> cloudResult(id, baidu.status(), error)));
+        }
+        @JavascriptInterface public String baiduMd5(String block) {
+            try { return BaiduSync.md5(block); } catch (Exception ignored) { return ""; }
+        }
+        @JavascriptInterface public void baiduRequest(String id, String url, String form, String block, int limit) {
+            if (!validCloudCall(id)) return;
+            cloud.execute(() -> {
+                try { cloudResult(id, baidu.request(url, form, block, limit), null); }
+                catch (Exception ignored) { cloudResult(id, "", "百度网盘连接失败或超时，请稍后重试"); }
+            });
+        }
         @JavascriptInterface public void openSource(String url) {
             if (url == null || url.length() > 4096) return;
             Uri uri = Uri.parse(url);
@@ -194,7 +214,21 @@ public final class MainActivity extends Activity {
         else super.onBackPressed();
     }
 
+    private boolean validCloudCall(String id) {
+        return id != null && id.matches("[a-f0-9-]{36}") && !cloud.isShutdown();
+    }
+
+    private void cloudResult(String id, String value, String error) {
+        runOnUiThread(() -> {
+            if (isDestroyed() || web == null) return;
+            web.evaluateJavascript("window.kilikiliBaiduResult(" + org.json.JSONObject.quote(id) + ","
+                + org.json.JSONObject.quote(value) + "," + org.json.JSONObject.quote(error == null ? "" : error) + ")", null);
+        });
+    }
+
     @Override protected void onDestroy() {
+        baidu.close();
+        cloud.shutdownNow();
         if (picker != null) picker.onReceiveValue(null);
         web.removeJavascriptInterface("KilikiliAndroid");
         web.destroy();

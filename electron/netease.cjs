@@ -216,9 +216,19 @@ function createNeteaseService({ auth, api: suppliedApi, timeout = 15000, directo
     if (ids.some(value => !value) || ids.length > 10000) throw new Error('网易云歌单数据异常或超过 10000 首');
     if (Number(list.trackCount) > ids.length) throw new Error('网易云歌单未能完整读取，请登录后重试');
     const requested = all ? ids : ids.slice((page - 1) * NETEASE_PLAYLIST_PAGE_SIZE, page * NETEASE_PLAYLIST_PAGE_SIZE);
+    const requestedIds = new Set(requested);
     const songs = new Map();
-    for (let i = 0; i < requested.length; i += 200) {
-      const details = await call('song_detail', { ids: requested.slice(i, i + 200).join(',') });
+    // Playlist detail often carries complete metadata for the first songs.
+    for (const song of Array.isArray(list.tracks) ? list.tracks : []) {
+      const songId = neteaseId(song?.id);
+      if (!requestedIds.has(songId) || !Array.isArray(song.ar || song.artists) ||
+          !(Number(song.dt || song.duration) > 0)) continue;
+      const track = neteaseTrack(song);
+      if (track) songs.set(songId, track);
+    }
+    const missing = [...requestedIds].filter(songId => !songs.has(songId));
+    for (let i = 0; i < missing.length; i += 200) {
+      const details = await call('song_detail', { ids: missing.slice(i, i + 200).join(',') });
       if (revision !== authRevision) throw new Error('网易云账号已变更，请刷新歌单');
       for (const song of details.songs || []) {
         const track = neteaseTrack(song);

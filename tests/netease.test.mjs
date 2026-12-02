@@ -218,6 +218,16 @@ test('playlist incomplete reads, unsafe inputs and mismatched identities fail wi
   const partial = fixture({ playlist_detail: () => ok({ playlist: { id: 99, trackCount: 10, trackIds: [{ id: 1 }] } }) });
   await assert.rejects(partial.service.playlist('99', 1, true), /完整读取/);
 });
+test('playlist reuses complete embedded songs and requests only missing metadata in authoritative order', async () => {
+  const { service, calls } = fixture({
+    playlist_detail: () => ok({ playlist: { id: 99, trackIds: [{ id: 1 }, { id: 2 }, { id: 3 }],
+      tracks: [song(3), { id: 2, name: 'Only a title' }, song(1), song(4)] } }),
+    song_detail: () => ok({ songs: [song(2)] }),
+  });
+  const result = await service.playlist('99');
+  assert.deepEqual(result.tracks, [track(1), track(2), track(3)]);
+  assert.deepEqual(calls.map(call => [call.name, call.input.ids]), [['playlist_detail', undefined], ['song_detail', '2']]);
+});
 test('stream resolver enforces permissions and exact official identity without alternative sources', async () => {
   let item = { id: 1, code: 200, url: 'http://m701.music.126.net/test.mp3', fee: 1, time: 10000 };
   const { service, calls } = fixture({ song_url_v1: () => ok({ data: [item] }) });

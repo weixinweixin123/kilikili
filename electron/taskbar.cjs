@@ -33,6 +33,7 @@ function normalizeTaskbarState(input) {
     artist: typeof state.artist === 'string' ? state.artist.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 300) : '',
     time: Math.max(0, Math.min(duration, finite(state.time))),
     duration,
+    ...(finite(state.lyricTimeOffset) > 0 ? { lyricTimeOffset: Math.min(86400, state.lyricTimeOffset) } : {}),
     volume: Math.max(0, Math.min(1, finite(state.volume, 0.75))),
     muted: state.muted === true,
     audioReady: state.audioReady === true,
