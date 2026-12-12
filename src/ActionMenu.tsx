@@ -14,7 +14,7 @@ export function ActionMenu({ position, actions, onClose, label = '歌曲操作' 
     const rect = menu.current!.getBoundingClientRect();
     setLocation({ x: Math.max(8, Math.min(position.x, innerWidth - rect.width - 8)),
       y: Math.max(8, Math.min(position.y - (position.above ? rect.height : 0), innerHeight - rect.height - 8)) });
-    menu.current?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus();
+    menu.current?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus({ preventScroll: true });
     const dismiss = (event: PointerEvent) => { if (!menu.current?.contains(event.target as Node)) onClose(); };
     const scroll = (event: Event) => { if (!menu.current?.contains(event.target as Node)) onClose(); };
     window.addEventListener('pointerdown', dismiss);
@@ -24,7 +24,7 @@ export function ActionMenu({ position, actions, onClose, label = '歌曲操作' 
       window.removeEventListener('pointerdown', dismiss);
       window.removeEventListener('resize', onClose);
       window.removeEventListener('scroll', scroll, true);
-      if (previous?.isConnected) previous.focus();
+      if (previous?.isConnected) previous.focus({ preventScroll: true });
     };
   }, [position.x, position.y, position.above, onClose]);
   return createPortal(<div className="action-menu" role="menu" aria-label={label} ref={menu}

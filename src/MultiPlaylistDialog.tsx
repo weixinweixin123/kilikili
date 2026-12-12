@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { LoaderCircle, Play, RefreshCcw, Search, X } from 'lucide-react';
+import { ListMusic, LoaderCircle, Play, RefreshCcw, Search, X } from 'lucide-react';
 import type { Playlist } from '../shared/library.mjs';
 import { qqMusicPlaylistId } from '../shared/qqmusic.mjs';
 import type { NeteaseMixDirectory } from './NeteasePage';
@@ -85,7 +85,7 @@ export function MultiPlaylistDialog({ playlists, cloud, qqAccount, qqItems, qqLo
   return <div className="modal-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) close(); }}>
     <section className="modal library-modal multi-playlist-modal" ref={panel} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="multi-playlist-title">
       <header className="modal-heading">
-        <h2 id="multi-playlist-title">多歌单播放</h2>
+        <h2 id="multi-playlist-title"><ListMusic size={18} aria-hidden="true" />多歌单播放</h2>
         <button className="icon-button" title="关闭" aria-label="关闭多歌单播放" onClick={close}><X size={18} /></button>
       </header>
       <div className="multi-playlist-body">

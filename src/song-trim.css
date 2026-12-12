@@ -4,7 +4,7 @@
 .song-trim-modal .modal-heading h2 svg { color: var(--pink-text); }
 .song-trim-form > #song-trim-track { display: flex; align-items: baseline; gap: 16px; justify-content: space-between; }
 .song-trim-form #song-trim-track strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
-.song-trim-form time { font-variant-numeric: tabular-nums; }
+.song-trim-form time { flex: none; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .song-trim-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .song-trim-fields label { display: grid; gap: 6px; color: var(--text-secondary); font-size: .75rem; }
 .song-trim-fields label > span { position: relative; }

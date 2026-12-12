@@ -52,7 +52,7 @@ async function writeJson(file, value) {
   finally { await fs.rm(temporary, { force: true }).catch(() => {}); }
 }
 
-function createLibrarySync({ filePath, store, cloud, settings, visibility, order, songTrimSync, listeningSync, playback,
+function createLibrarySync({ filePath, store, cloud, settings, visibility, order, songTrimSync, studyStore, listeningSync, playback,
   qqMusicPreferences = {}, onQQMusicPreference = () => {},
   onOrder = () => {}, onLibrary = () => {}, onSyncedLibrary = () => {}, onVisibility = () => {}, onStatus = () => {},
   intervalMs = 30000, now = Date.now }) {
@@ -197,6 +197,10 @@ function createLibrarySync({ filePath, store, cloud, settings, visibility, order
         bindings.mergeBindingRecords(localDocument.playlistBindings ?? [], localBindings));
     }
     let document = tools.mergeSyncDocuments(localDocument, peers);
+    if (categories.study && studyStore) {
+      const notes = await studyStore.merge(document.study);
+      if (notes.study?.length) document = { ...document, clock: Math.max(document.clock, notes.clock), study: notes.study };
+    }
     if (bindings) document = tools.retireDeletedPlaylistBindings(document);
     document = sessions.capturePlaybackSession(document, null, localPlayback, now(), true);
     const localTrims = categories.trims ? await songTrimSync?.read() : undefined;
@@ -359,6 +363,7 @@ function createLibrarySync({ filePath, store, cloud, settings, visibility, order
     playlistBindingsChanged: () => { if (state?.categories.playlists) later(1000); },
     loadSettings: () => serial(async () => (await settingsSchema).expandSettings(await settings.load())),
     songTrimsChanged: () => { if (state?.categories.trims) later(1000); },
+    studyChanged: () => { if (state?.categories.study) later(1500); },
     playbackChanged: () => { if (state?.categories.playback && !busy) later(1000); },
     saveSettings: action => serial(async () => {
       await load();

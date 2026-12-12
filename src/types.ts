@@ -384,6 +384,12 @@ export interface DesktopBridge {
   neteaseMoveTracks(input: { account: string; source: string; target: string; urls: string[] }): Promise<NeteaseMutation>;
   neteaseReorderTracks(input: { account: string; id: string; url: string; direction?: number; target?: string; after?: boolean }): Promise<NeteaseMutation>;
   neteaseLyrics(url: string, refresh?: boolean): Promise<NeteaseLyrics>;
+  japaneseReadings(lines: string[]): Promise<import('./LyricStudy').JapaneseReading[]>;
+  loadStudyPage(song: string): Promise<import('./useStudyPage').StudyPage>;
+  saveStudyEdits(edits: unknown[], importing?: boolean): Promise<void>;
+  onStudyChanged(callback: (songs: string[]) => void): () => void;
+  lookupStudyWord(word: string, language: 'ja' | 'en'): Promise<import('./StudyWordLookup').WordDefinition>;
+  readStudyWord(word: string, language: 'ja' | 'en'): Promise<ArrayBuffer>;
   copyLyrics(text: string): Promise<void>;
   neteaseComments(input: VideoCommentsRequest): Promise<VideoCommentsPage>;
   ensureVideo(): Promise<boolean>;

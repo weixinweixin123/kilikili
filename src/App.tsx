@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
-  ArrowLeft, ArrowUpRight, AudioLines, ChartNoAxesColumn, Clock3, Download, Check, HardDrive, Headphones, Heart, House, ListPlus, LoaderCircle, ListMusic, ListX, MoreHorizontal, Trash2,
+  ArrowLeft, ArrowUpRight, AudioLines, ChartNoAxesColumn, Clock3, Download, Check, HardDrive, Headphones, Heart, House, Info, ListPlus, LoaderCircle, ListMusic, ListX, MoreHorizontal, Trash2,
   Copy, Import, Link2, Maximize, MessageCircle, Mic2, Minus, Music2, PanelTop, Pause, Pencil, Play, Plus, Settings, Square,
   RectangleHorizontal, RefreshCcw, Repeat1, RotateCcw, Scissors, Search, Video,
   SkipBack, SkipForward, Sparkles, Volume2, VolumeX, X,
@@ -2474,7 +2474,10 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
       if (appMode === 'listen') setListenPage('video');
       void openSource(recognized, appMode === 'karaoke', undefined, provider);
     }} /></Suspense>}
-    {notice && <div className="toast" role="status"><span>{notice}</span><IconButton icon={X} label="关闭提示" onClick={() => setNotice('')} /></div>}
+    {notice && <div className="toast" role="status">
+      <Info size={17} aria-hidden="true" /><span>{notice}</span>
+      <IconButton icon={X} label="关闭提示" onClick={() => setNotice('')} />
+    </div>}
     {libraryDialog && (libraryDialog.type === 'cleanup' || libraryDialog.type === 'cloud-cleanup'
       ? <PlaylistCleanupDialog target={libraryDialog} onClose={closeLibraryDialog} onLocalRemove={library.removeTracks} onNotice={inform} />
       : libraryDialog.type === 'bindings' ? <PlaylistBindingsDialog playlist={libraryDialog.playlist} onClose={closeLibraryDialog} />

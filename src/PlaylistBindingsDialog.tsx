@@ -1,3 +1,4 @@
+import { FieldSelect } from './FieldSelect';
 import { useEffect, useRef, useState } from 'react';
 import { Link2, LoaderCircle, LogIn, RefreshCw, Unlink, X } from 'lucide-react';
 import type { Playlist } from '../shared/library.mjs';
@@ -154,10 +155,10 @@ export function PlaylistBindingsDialog({ playlist: initialPlaylist, onClose, onl
         : `将在线歌单或收藏夹的内容自动加入「${playlist?.name}」。`}应用运行时每 10 分钟检查新增，返回主窗口时也会检查 B 站收藏夹。</p>
       <p className="bindings-hint">远端删除或解除绑定后，已导入的内容仍保留。你主动移除的歌曲也会继续跳过。开启「歌单与收藏」同步后，绑定会随歌单同步。</p>
       {online && <div className="bindings-form">
-        <label>本地歌单<select aria-label="本地歌单" value={playlist?.id ?? ''} disabled={working}
+        <label>本地歌单<FieldSelect aria-label="本地歌单" value={playlist?.id ?? ''} disabled={working}
           onChange={event => { setTargetId(event.target.value); setError(''); }}>
           {online.playlists.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
-        </select></label>
+        </FieldSelect></label>
       </div>}
       <div className="bindings-existing" aria-label="已绑定来源">
         {bindings.map(item => <article className="binding-card" key={item.id}>
@@ -174,7 +175,7 @@ export function PlaylistBindingsDialog({ playlist: initialPlaylist, onClose, onl
             <button className="command" disabled={working || !ready} onClick={() => void run(() => bridge!.removePlaylistBinding(item.id))}><Unlink size={14} />解除绑定</button>
           </div>
         </article>)}
-        {!bindings.length && <p>此歌单还没有绑定来源。</p>}
+        {!bindings.length && <p><Unlink size={14} aria-hidden="true" />尚未绑定来源</p>}
       </div>
       {playlist && bindings.length > 0 && <button className="command" disabled={allChecking || !ready} onClick={() => void check(() => bridge!.syncPlaylistBindings(playlist.id))}>
         <RefreshCw size={15} />立即检查新增</button>}
@@ -185,17 +186,17 @@ export function PlaylistBindingsDialog({ playlist: initialPlaylist, onClose, onl
         }
       }}>
         {!online && <>
-        <label>来源平台<select aria-label="绑定来源平台" disabled={working || openingAccount} value={provider} onChange={event => {
+        <label>来源平台<FieldSelect aria-label="绑定来源平台" disabled={working || openingAccount} value={provider} onChange={event => {
           setProvider(event.target.value as BindingProvider); setSourceInput(''); setSelectedSource(undefined); setError('');
         }}>
-          {Object.entries(bindingSources).map(([id, item]) => <option value={id} key={id}>{item.name}</option>)}</select></label>
+          {Object.entries(bindingSources).map(([id, item]) => <option value={id} key={id}>{item.name}</option>)}</FieldSelect></label>
         <label>{providerOption.select}{reading && '（读取中）'}
-          <select aria-label="选择远端歌单或收藏夹" value={selectedSource?.id ?? ''} disabled={working || reading || !sources.length} onChange={event => {
+          <FieldSelect aria-label="选择远端歌单或收藏夹" value={selectedSource?.id ?? ''} disabled={working || reading || !sources.length} onChange={event => {
             setSelectedSource(sources.find(item => item.id === event.target.value)); setSourceInput('');
           }}>
             <option value="">请选择，或在下方粘贴链接</option>{sources.map(item => <option key={item.id} value={item.id}>
               {folderLabels?.get(item.id) ?? item.name}{item.count === undefined ? '' : `（${item.count} 项）`}</option>)}
-          </select></label>
+          </FieldSelect></label>
         {directoryError && <p className="form-error" role="alert">{directoryError}</p>}
         {bridge && (providerOption.accountButton || directoryError) && <div className="binding-card-actions">
           {providerOption.accountButton && <button type="button" className="command" disabled={openingAccount || working} onClick={() => void openAccount()}>

@@ -71,7 +71,7 @@ export function SongRecognition({ onClose, onSearch }: {
   }
   return <div className="modal-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}>
     <section className="modal recognition-modal" ref={panel} role="dialog" aria-modal="true" aria-labelledby="recognition-title">
-      <div className="modal-heading"><h2 id="recognition-title">听歌识曲</h2>
+      <div className="modal-heading"><h2 id="recognition-title"><AudioLines size={18} aria-hidden="true" />听歌识曲</h2>
         <button className="icon-button" title="关闭听歌识曲" aria-label="关闭听歌识曲" onClick={onClose}><X size={18} /></button></div>
       <div className="recognition-body">
         <div className="recognition-sources" role="group" aria-label="识曲音源">

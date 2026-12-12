@@ -1,3 +1,4 @@
+import { FieldSelect } from './FieldSelect';
 import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import type { MouseEvent, ReactNode, RefObject, UIEvent } from 'react';
@@ -194,7 +195,7 @@ export function PlaylistAction({ label, primary, disabled, onClick, children }: 
   const iconOnly = useContext(PlaylistIconButtons);
   return <button type="button" className={iconOnly ? 'icon-button' : primary ? 'command primary' : 'command'}
     title={label} aria-label={label} disabled={disabled} onClick={onClick}>
-    {children}{!iconOnly && label}
+    {children}{!iconOnly && <span className="playlist-action-label">{label}</span>}
   </button>;
 }
 
@@ -720,22 +721,25 @@ export const TrashView = memo(function TrashView({ entries, playlists, ready, lo
   const selected = entries.filter(entry => selection.has(entry.id)).map(entry => entry.id);
   const menuEntry = entries.find(entry => entry.id === menu?.id);
   return <section className="playlist-page trash-page" aria-label="回收站内容">
-    <header className="playlist-header">
+    <header className="playlist-header playlist-summary">
       <div className="playlist-cover trash-cover"><Trash2 size={44} strokeWidth={1.3} /></div>
       <div className="playlist-heading"><h1>回收站</h1><p>{entries.length} 首歌曲</p>
-        <div className="playlist-commands"><button className="command" disabled={!ready || !entries.length}
-          onClick={() => onRestore(entries.map(entry => entry.id))}><RotateCcw size={15} />全部恢复</button>
-          <button className="command danger" disabled={!ready || !entries.length} onClick={onEmpty}><Trash2 size={15} />清空回收站</button>
-        </div>
       </div>
     </header>
-    <div className="playlist-list-heading">
+    <div className="playlist-toolbar">
       {selected.length ? <div className="track-selection-bar" role="region" aria-label="批量操作">
         <span>已选 {selected.length} 首</span>
         <button className="icon-button" disabled={!ready} aria-label="恢复所选歌曲" title="恢复到原歌单" onClick={() => onRestore(selected)}><RotateCcw size={16} /></button>
         <button className="icon-button" aria-label="取消选择" title="取消选择" onClick={() => setSelection(new Set())}><X size={16} /></button>
-      </div> : <h2>歌曲列表 <span>{entries.length}</span></h2>}
-      <label className="playlist-filter"><Search size={14} /><input aria-label="搜索回收站" placeholder="搜索回收站" value={filter} onChange={event => setFilter(event.target.value)} maxLength={200} /></label>
+      </div> : <div className="playlist-commands">
+        <PlaylistAction label="全部恢复" disabled={!ready || !entries.length}
+          onClick={() => onRestore(entries.map(entry => entry.id))}><RotateCcw size={15} /></PlaylistAction>
+        <button className="command danger" title="清空回收站" aria-label="清空回收站" disabled={!ready || !entries.length}
+          onClick={onEmpty}><Trash2 size={15} /><span className="playlist-action-label">清空回收站</span></button>
+      </div>}
+      <div className="playlist-toolbar-controls">
+        <label className="playlist-filter"><Search size={14} /><input aria-label="搜索回收站" placeholder="搜索回收站" value={filter} onChange={event => setFilter(event.target.value)} maxLength={200} /></label>
+      </div>
     </div>
     <table className="track-table trash-table" role="grid" aria-label="回收站歌曲" aria-multiselectable="true" onKeyDown={event => {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'a') { event.preventDefault(); setSelection(new Set(visible.map(entry => entry.id))); }
@@ -816,6 +820,15 @@ export function PlaylistDialog({ dialog, playlists, onClose, onCreate, onRename,
   const cloudWrite = dialog.type.startsWith('cloud-') || collecting && destination === 'cloud';
   const targetRequired = (collecting || moving) && destination === 'cloud';
   const destructive = dialog.type === 'delete' || dialog.type === 'empty-trash' || dialog.type === 'cloud-remove' || dialog.type === 'cloud-delete';
+  function dialogIcon() {
+    if (destructive) return Trash2;
+    if (moving) return MoveRight;
+    if (collecting) return ListMusic;
+    if (dialog.type === 'link' || dialog.type === 'cloud-add') return Link2;
+    if (dialog.type === 'create' || dialog.type === 'cloud-create') return ListPlus;
+    return Pencil;
+  }
+  const DialogIcon = dialogIcon();
   const locked = saving;
   useEffect(() => {
     const revision = ++cloudRevision.current;
@@ -946,7 +959,10 @@ export function PlaylistDialog({ dialog, playlists, onClose, onCreate, onRename,
   }
   return <div className="modal-backdrop" onMouseDown={event => { if (!locked && event.target === event.currentTarget) onClose(); }}>
     <section className="modal library-modal" ref={panel} role="dialog" aria-modal="true" aria-labelledby="library-modal-title">
-      <div className="modal-heading"><h2 id="library-modal-title">{title}</h2><button className="icon-button" aria-label="关闭歌单窗口" title="关闭" disabled={locked} onClick={onClose}><X size={18} /></button></div>
+      <div className="modal-heading">
+        <h2 id="library-modal-title"><DialogIcon size={18} aria-hidden="true" />{title}</h2>
+        <button className="icon-button" aria-label="关闭歌单窗口" title="关闭" disabled={locked} onClick={onClose}><X size={18} /></button>
+      </div>
       <form onSubmit={submit} className="library-form">
         {dialog.type === 'delete' ? <p>{unfollowingQQ ? '取消关注' : '删除'}「{dialog.playlist.name}」？歌单中的歌曲将移入回收站。</p>
           : dialog.type === 'empty-trash' ? <p>确定清空回收站中的 {dialog.entries.length} 首歌曲记录？清空后无法通过回收站恢复。本地音乐文件和已下载的歌曲文件会保留。</p>
@@ -961,21 +977,21 @@ export function PlaylistDialog({ dialog, playlists, onClose, onCreate, onRename,
             {cloudError && <p className="form-error" role="alert">{cloudError}</p>}
           </>
           : dialog.type === 'collect' || dialog.type === 'collect-many' || dialog.type === 'cloud-move' ? <>
-            <p className="collect-track-title">{dialog.type === 'collect' ? dialog.track.title : `已选择 ${dialog.tracks.length} 首歌曲`}</p>
+            <p className="collect-track-title"><Music2 size={16} />{dialog.type === 'collect' ? dialog.track.title : `已选择 ${dialog.tracks.length} 首歌曲`}</p>
             {moving && <p>从「{dialog.name}」移动到目标{platform}歌单。确认加入目标后，才会从原歌单移除。</p>}
             {supportsCloud && !moving && <div className="collect-destinations" role="group" aria-label="歌单位置">
-              <button type="button" className={`command ${destination === 'local' ? 'primary' : ''}`} aria-pressed={destination === 'local'} disabled={locked}
+              <button type="button" className="command" aria-pressed={destination === 'local'} disabled={locked}
                 onClick={() => { setDestination('local'); setError(''); }}><ListMusic size={15} />本地歌单</button>
-              <button type="button" className={`command ${destination === 'cloud' ? 'primary' : ''}`} aria-pressed={destination === 'cloud'} disabled={locked}
+              <button type="button" className="command" aria-pressed={destination === 'cloud'} disabled={locked}
                 onClick={() => setDestination('cloud')}><Cloud size={15} />{platform}歌单</button>
             </div>}
-            {destination === 'local' ? <label>歌单<select aria-label="目标歌单" value={playlistId} disabled={locked} onChange={event => setPlaylistId(event.target.value)}>{playlists.map(playlist => <option key={playlist.id} value={playlist.id}>{playlist.name}</option>)}</select></label>
+            {destination === 'local' ? <label>歌单<FieldSelect aria-label="目标歌单" value={playlistId} disabled={locked} onChange={event => setPlaylistId(event.target.value)}>{playlists.map(playlist => <option key={playlist.id} value={playlist.id}>{playlist.name}</option>)}</FieldSelect></label>
               : <>
-                <label>{platform}歌单<select aria-label={`目标${platform}歌单`} value={cloudId} disabled={locked || cloudLoading || !cloudLists.length} onChange={event => setCloudId(event.target.value)}>
+                <label>{platform}歌单<FieldSelect aria-label={`目标${platform}歌单`} value={cloudId} disabled={locked || cloudLoading || !cloudLists.length} onChange={event => setCloudId(event.target.value)}>
                   {!cloudLists.length && <option value="">{cloudLoading ? '正在读取歌单' : '暂无可编辑歌单'}</option>}
                   {cloudLists.length > 0 && !cloudId && <option value="" disabled>请选择可编辑的歌单</option>}
                   {cloudLists.map(playlist => <option key={playlist.id} value={playlist.id}>{playlist.name}</option>)}
-                </select></label>
+                </FieldSelect></label>
                 <p className="collect-cloud-note">{cloudLoading ? <><LoaderCircle className="spin" size={14} />正在读取{platform}歌单</> : `仅列出自己创建的歌单，确定后会同步到${platform}。`}</p>
                 {cloudError && <div className="collect-cloud-error"><p className="form-error" role="alert">{cloudError}</p>
                   <button type="button" className="icon-button" title="重新读取" aria-label={`重新读取${platform}目标歌单`} disabled={locked} onClick={() => setCloudAttempt(value => value + 1)}><RefreshCcw size={16} /></button></div>}

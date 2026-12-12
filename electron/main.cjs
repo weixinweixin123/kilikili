@@ -26,6 +26,7 @@ const { createWebThemeController } = require('./web-theme.cjs');
 const { createLibraryStore } = require('./library-store.cjs');
 const { createLibrarySync, readJson: readLibraryJson, writeJson: writeLibraryJson } = require('./library-sync.cjs');
 const { createSettingsSyncStore } = require('./settings-sync-store.cjs');
+const { createStudyStore } = require('./study-store.cjs');
 const { createAppUpdates } = require('./app-updates.cjs');
 const { createBaiduDrive, checkedConfig: checkedBaiduConfig } = require('./baidu-drive.cjs');
 const { authorizeBaidu } = require('./baidu-oauth.cjs');
@@ -146,7 +147,8 @@ const qqMusicPreferences = {
   qqMusicVisibility: createNeteaseVisibilityStore(path.join(appDataPath, 'qqmusic-visibility.json'), 'qqmusic'),
   qqMusicOrder: createNeteaseVisibilityStore(path.join(appDataPath, 'qqmusic-order.json'), 'qqmusic'),
 };
-const librarySync = createLibrarySync({ filePath: path.join(appDataPath, 'library-sync.json'), store: libraryStore, cloud: baiduDrive,
+const studyStore = createStudyStore(path.join(appDataPath, 'lyric-study.json'), songs => send('lyrics:study-changed', songs));
+const librarySync = createLibrarySync({ filePath: path.join(appDataPath, 'library-sync.json'), store: libraryStore, cloud: baiduDrive, studyStore,
   settings: syncedSettingsStore, visibility: neteaseVisibilityStore, onVisibility: value => send('netease:visibility:changed', value),
   order: neteaseOrderStore, onOrder: value => send('netease:order:changed', value),
   qqMusicPreferences, onQQMusicPreference: value => send('qqmusic:preference-changed', value),
@@ -475,6 +477,7 @@ async function createWindow() {
   let currentPageScale = startupUi?.pageScale ?? 1;
   nativeTheme.themeSource = currentTheme;
   mainWindow = new BrowserWindow({
+    show: !(smoke && process.argv.includes('--hidden')),
     width: 1480, height: 940, minWidth: 600, minHeight: 480,
     ...restoredBounds,
     title: 'kilikili', icon: path.join(__dirname, '../assets/kilikili.png'),
@@ -1588,6 +1591,13 @@ async function createWindow() {
   handle('netease:playlist-move-tracks', input => syncNeteaseEdit(neteaseRefresh.moveTracks(input)));
   handle('netease:playlist-reorder-tracks', input => syncNeteaseEdit(neteaseRefresh.reorderTracks(input)));
   handle('netease:lyrics', (url, refresh) => netease.lyrics(url, refresh));
+  handle('lyrics:japanese-readings', lines => require('./japanese-reading.cjs').japaneseReadings(lines));
+  handle('lyrics:study-page', song => studyStore.read(song));
+  handle('lyrics:study-edit', async (edits, importing) => {
+    if (await studyStore.edit(edits, importing === true)) librarySync.studyChanged();
+  });
+  handle('lyrics:study-word', (word, language) => require('./study-dictionary.cjs').lookupStudyWord(word, language));
+  handle('lyrics:study-voice', (word, language) => require('./study-dictionary.cjs').readStudyWord(word, language));
   handle('lyrics:copy', text => {
     if (typeof text !== 'string' || !text.trim() || text.length > 600000 || text.includes('\0')) throw new Error('歌词内容无效或过长');
     clipboard.writeText(text);
@@ -2239,6 +2249,7 @@ async function createWindow() {
           ncmAudio.dispose(),
           listeningStats.flush(), equalizerDeviceStore.flush(),
           songTrimWrite.then(() => songTrimStore.flush()),
+          studyStore.flush(),
           neteaseRefresh.dispose(),
           Promise.all([playlistBindings.dispose(), qqMusicRefresh.dispose()]).finally(() => qqMusicAccount.dispose())
             .then(() => librarySync.dispose()).then(() => baiduDrive.dispose()),

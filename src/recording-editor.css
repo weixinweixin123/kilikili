@@ -88,7 +88,9 @@
 .mix-range output { font-variant-numeric: tabular-nums; color: var(--muted); }
 .mix-range > input { grid-column: 1 / -1; }
 .mix-detail { border-top: 1px solid var(--line); }
-.mix-detail summary { padding: 9px 0 2px; cursor: pointer; color: var(--text-secondary); font-size: calc(12px * var(--font-scale, 1)); }
+.mix-detail summary { display: flex; align-items: center; justify-content: space-between; padding: 10px 4px 4px 0; cursor: pointer; color: var(--text-secondary); font-size: .78rem; }
+.mix-detail summary::after { content: ""; width: 6px; height: 6px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); transition: transform .16s; }
+.mix-detail[open] summary::after { transform: rotate(225deg); color: var(--pink-text); }
 .mix-detail summary:hover, .mix-detail[open] summary { color: var(--text); }
 .mix-detail > div { display: grid; gap: 12px; padding-top: 9px; }
 .mix-sync { display: grid; grid-template-columns: minmax(0, 1fr) 65px; align-items: end; gap: 10px; }

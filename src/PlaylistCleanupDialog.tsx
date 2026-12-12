@@ -152,7 +152,7 @@ export function PlaylistCleanupDialog({ target, onClose, onLocalRemove, onNotice
   }
   return <div className="modal-backdrop" onMouseDown={event => { if (event.target === event.currentTarget && !savePending.current) onClose(); }}>
     <section className="modal library-modal cleanup-modal" ref={panel} role="dialog" aria-modal="true" aria-labelledby="cleanup-title">
-      <div className="modal-heading"><h2 id="cleanup-title">清除失效歌曲</h2>
+      <div className="modal-heading"><h2 id="cleanup-title"><ListX size={18} aria-hidden="true" />清除失效歌曲</h2>
         <button className="icon-button" title="关闭" aria-label="关闭失效歌曲检查" disabled={saving} onClick={onClose}><X size={18} /></button></div>
       <div className="library-form">
         <p className="cleanup-playlist" title={name}>{name}</p>

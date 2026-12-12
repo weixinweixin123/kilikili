@@ -180,6 +180,16 @@ contextBridge.exposeInMainWorld('shengban', {
   neteaseMoveTracks: input => ipcRenderer.invoke('netease:playlist-move-tracks', input),
   neteaseReorderTracks: input => ipcRenderer.invoke('netease:playlist-reorder-tracks', input),
   neteaseLyrics: (url, refresh) => ipcRenderer.invoke('netease:lyrics', url, refresh),
+  japaneseReadings: lines => ipcRenderer.invoke('lyrics:japanese-readings', lines),
+  loadStudyPage: song => ipcRenderer.invoke('lyrics:study-page', song),
+  saveStudyEdits: (edits, importing) => ipcRenderer.invoke('lyrics:study-edit', edits, importing),
+  onStudyChanged: callback => {
+    const listener = (_event, songs) => callback(songs);
+    ipcRenderer.on('lyrics:study-changed', listener);
+    return () => ipcRenderer.removeListener('lyrics:study-changed', listener);
+  },
+  lookupStudyWord: (word, language) => ipcRenderer.invoke('lyrics:study-word', word, language),
+  readStudyWord: (word, language) => ipcRenderer.invoke('lyrics:study-voice', word, language),
   copyLyrics: text => ipcRenderer.invoke('lyrics:copy', text),
   neteaseComments: input => ipcRenderer.invoke('netease:comments', input),
   ensureVideo: () => ipcRenderer.invoke('source:ensure-video'),

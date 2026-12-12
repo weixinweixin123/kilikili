@@ -22,6 +22,13 @@ select:where(:not([multiple], [size])):disabled {
 
   select:where(:not([multiple], [size]))::picker-icon {
     flex: none;
+    margin: -3px 3px 0 auto;
+    content: "";
+    width: 6px;
+    height: 6px;
+    border: solid currentColor;
+    border-width: 0 1.5px 1.5px 0;
+    transform: rotate(45deg);
     color: var(--muted);
   }
 
@@ -32,10 +39,10 @@ select:where(:not([multiple], [size])):disabled {
     margin-block: 4px;
     padding: 4px;
     border: 1px solid var(--select-border);
-    border-radius: 8px;
+    border-radius: 12px;
     background: var(--select-surface);
     color: var(--select-text);
-    box-shadow: 0 6px 18px var(--select-shadow);
+    box-shadow: var(--popup-shadow, 0 6px 18px var(--select-shadow));
     overscroll-behavior: contain;
     scrollbar-width: thin;
   }
@@ -44,7 +51,7 @@ select:where(:not([multiple], [size])):disabled {
     min-block-size: var(--select-option-height, 32px);
     gap: 8px;
     padding: 5px 8px;
-    border-radius: 4px;
+    border-radius: 7px;
     white-space: normal;
     overflow-wrap: anywhere;
   }

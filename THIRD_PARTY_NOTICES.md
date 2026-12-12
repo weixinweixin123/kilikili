@@ -14,6 +14,11 @@ This project uses:
 - Lucide, ISC. Source: https://github.com/lucide-icons/lucide
 - lrc-kit 1.2.1, MIT. Source: https://github.com/weirongxu/lrc-kit
   Used without source modifications to parse synchronized lyrics and timestamp offsets.
+- kuromoji 0.1.2, Apache-2.0. Source: https://github.com/takuyaa/kuromoji.js
+  Used with its bundled IPADIC dictionary to generate Japanese lyric readings locally.
+  The dependency includes its license and dictionary notices.
+- WanaKana 5.3.1, MIT. Source: https://github.com/WaniKani/WanaKana
+  Used to convert kana and romanize Japanese lyric readings.
 - Koffi, MIT. Source: https://github.com/Koromix/koffi
   Used to call Windows DWM/GDI for video-cover taskbar thumbnails.
 - NeteaseCloudMusicApi 4.32.0, MIT. Source: https://github.com/Binaryify/NeteaseCloudMusicApi

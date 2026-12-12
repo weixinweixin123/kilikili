@@ -23,6 +23,10 @@ async function mount() {
     documentRoot.style.setProperty('--page-scale', String(settings.pageScale));
   }
   root.render(<React.StrictMode><App initialSettings={settings} initialNotice={notice} /></React.StrictMode>);
+  if (window.shengban?.saveStudyEdits) {
+    void import('./useStudyPage').then(module => module.migrateStudyPages())
+      .catch(() => { /* Opening the lyrics page retries migration and reports failures. */ });
+  }
 }
 
 void mount();

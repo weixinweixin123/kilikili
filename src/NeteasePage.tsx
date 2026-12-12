@@ -873,7 +873,7 @@ export function NeteaseLogin({ onClose, onAuthorized }: { onClose(): void; onAut
   }, [attempt]);
   return <div className="modal-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}>
     <section className="modal netease-login" ref={panel} role="dialog" aria-modal="true" aria-labelledby="netease-login-title">
-      <div className="modal-heading"><h2 id="netease-login-title">登录网易云音乐</h2>
+      <div className="modal-heading"><h2 id="netease-login-title"><QrCode size={18} aria-hidden="true" />登录网易云音乐</h2>
         <button className="icon-button" aria-label="关闭网易云登录" title="关闭" onClick={onClose}><X size={18} /></button></div>
       <div className="netease-qr">{image ? <img src={image} alt="网易云登录二维码" /> : error ? <QrCode size={48} /> : <LoaderCircle className="spin" size={30} />}</div>
       <p role={error ? 'alert' : 'status'}>{error || status}</p>

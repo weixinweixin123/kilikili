@@ -1,3 +1,4 @@
+import { FieldSelect } from './FieldSelect';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { createPortal } from 'react-dom';
@@ -249,16 +250,16 @@ export function RecordingPanel({ engine, recorder, source, title, busy, ensureBa
         </span>
       </div>
       <div className="recording-select-row">
-        <select aria-label="录音麦克风" disabled={locked} value={deviceId} onChange={event => setDeviceId(event.target.value)}>
+        <FieldSelect aria-label="录音麦克风" disabled={locked} value={deviceId} onChange={event => setDeviceId(event.target.value)}>
           <option value="">默认麦克风</option>
           {devices.filter(device => device.deviceId && device.deviceId !== 'default').map((device, index) =>
             <option key={device.deviceId} value={device.deviceId}>{device.label || `麦克风 ${index + 1}`}</option>)}
-        </select>
+        </FieldSelect>
         <button className="icon-button" aria-label="刷新麦克风" title="刷新麦克风" disabled={locked} onClick={() => void refreshDevices()}><RefreshCcw size={14} /></button>
       </div>
-      <select className="recording-mode" aria-label="录音内容" disabled={locked} value={mixed ? 'mixed' : 'voice'} onChange={event => setMixed(event.target.value === 'mixed')}>
+      <FieldSelect className="recording-mode" aria-label="录音内容" disabled={locked} value={mixed ? 'mixed' : 'voice'} onChange={event => setMixed(event.target.value === 'mixed')}>
         <option value="mixed">人声＋伴奏</option><option value="voice">仅人声</option>
-      </select>
+      </FieldSelect>
       <meter className="mic-meter" aria-label="麦克风电平" min={0} max={1} low={0.05} high={0.85} optimum={0.4} value={level} />
       <div className="recording-controls">
         <button className="record-button" aria-label="开始录音" title="开始录音" disabled={!bridge || !source.available || busy || locked || Boolean(take)} onClick={() => void start()}><Circle size={17} fill="currentColor" /></button>
@@ -277,7 +278,7 @@ export function RecordingPanel({ engine, recorder, source, title, busy, ensureBa
       onSave={save} onBack={closeEditor} inform={inform} windowControls={editorWindowControls} />, editorTarget)}
     {confirmDiscard && take && <div className="modal-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) setConfirmDiscard(false); }}>
       <section className="modal" role="dialog" aria-modal="true" aria-labelledby="recording-modal-title">
-        <div className="modal-heading"><h2 id="recording-modal-title">放弃本次录音？</h2>
+        <div className="modal-heading"><h2 id="recording-modal-title"><Trash2 size={18} aria-hidden="true" />放弃本次录音？</h2>
           <button className="icon-button" title="关闭录音窗口" aria-label="关闭录音窗口" onClick={() => setConfirmDiscard(false)}><X size={18} /></button>
         </div>
         <div className="recording-preview">

@@ -8,6 +8,8 @@ import { createRequire } from 'node:module';
 import { emptyLibrary, normalizeTrack } from '../shared/library.mjs';
 import { captureLibraryEdits, emptySyncDocument } from '../shared/library-sync.mjs';
 import { captureTrimEdits, materializeSongTrims, mergeTrimRecords } from '../shared/song-trim-sync.mjs';
+import { studyEdits, studyPrefix } from '../shared/study-sync.mjs';
+import { createStudyStore } from '../electron/study-store.cjs';
 const require = createRequire(import.meta.url);
 const { createBaiduDrive, checkedConfig, boundedBody } = require('../electron/baidu-drive.cjs');
 const { createBaiduTransport, trustedUrl } = await import('../shared/baidu-transport.mjs');
@@ -80,17 +82,44 @@ async function fixture(t) {
     await Promise.all(providers.map(item => item.dispose()));
     await fs.rm(directory, { recursive: true, force: true });
   });
-  async function device(name, songTrimSync) {
+  async function device(name, songTrimSync, studyStore) {
     const filePath = path.join(directory, name, 'baidu-drive.json');
     const provider = createBaiduDrive({ filePath, encryption, fetch: remote.fetch }); providers.push(provider);
     await provider.configure(config); await provider.login(auth(1));
     const store = createLibraryStore(path.join(directory, name, 'library.json'));
     const sync = createLibrarySync({ filePath: path.join(directory, name, 'library-sync.json'), store,
-      cloud: provider, songTrimSync, intervalMs: 0 }); controllers.push(sync);
+      cloud: provider, songTrimSync, studyStore, intervalMs: 0 }); controllers.push(sync);
     return { provider, sync, store, filePath };
   }
   return { directory, remote, device };
 }
+
+test('Baidu upload and download preserve study ink, corrected words and offline deletions after retry', async t => {
+  const { directory, device, remote } = await fixture(t);
+  const sender = createStudyStore(path.join(directory, 'study-a.json'));
+  const receiver = createStudyStore(path.join(directory, 'study-b.json'));
+  const a = await device('first', undefined, sender);
+  const b = await device('second', undefined, receiver);
+  await a.sync.configureCloud();
+  await b.sync.configureCloud();
+  const song = studyPrefix + 'kilikili-netease:42', line = '[12000,"時代"]';
+  const page = {
+    entries: { [line]: { words: { '0:時代': { hiragana: 'とき', notes: [{ kind: '拖音', text: '两拍' }] } } } },
+    marks: [{ id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', kind: 'marker', color: '#f4b526', size: 12,
+      path: 'M-20.0 0.0L20.0 0.0', anchor: { line, x: .5, y: .3 } }],
+  };
+  await sender.edit(studyEdits(song, {}, page));
+  await a.sync.sync();
+  await b.sync.sync();
+  assert.deepEqual(await receiver.read(song), page);
+  await receiver.edit(studyEdits(song, page, {}));
+  remote.fail(() => { throw new Error('offline'); });
+  await assert.rejects(b.sync.sync());
+  remote.fail(null);
+  await b.sync.sync();
+  await a.sync.sync();
+  assert.deepEqual(await sender.read(song), { entries: {}, marks: [] });
+});
 
 test('desktop and a trim-only client exchange edits and restorations without replacing each other’s snapshots', async t => {
   const { remote, device } = await fixture(t);

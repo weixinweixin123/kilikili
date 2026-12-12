@@ -1,3 +1,4 @@
+import { FieldSelect } from './FieldSelect';
 import { useState } from 'react';
 import { RotateCcw } from 'lucide-react';
 import { equalizerBands, equalizerLimitDb, type EqualizerSettings as EqualizerValue } from '../shared/equalizer.mjs';
@@ -41,14 +42,14 @@ export function EqualizerSettings({ value: fallback, disabled, onChange: onFallb
       {(outputs || profiles.length > 0) && <div className="equalizer-output">
         <label className="equalizer-output-picker">
           <span>编辑配置</span>
-          <select aria-label="均衡器配置" value={device?.id ?? ''} disabled={disabled || !profilesReady}
+          <FieldSelect aria-label="均衡器配置" value={device?.id ?? ''} disabled={disabled || !profilesReady}
             onChange={event => setChosenDevice(event.currentTarget.value)}>
             <option value="">通用配置</option>
             {devices.map(device => <option key={device.id} value={device.id}>
               {device.name}{device.id === outputs?.currentId ? '（当前输出）' : ''}
             </option>)}
             {disconnected.map(profile => <option key={profile.id} value={profile.id}>{profile.name}（未连接）</option>)}
-          </select>
+          </FieldSelect>
         </label>
         {device && <button className="equalizer-bind" type="button" disabled={disabled || !profilesReady}
           onClick={() => onDeviceChange(device.id, profile ? null : fallback)}>

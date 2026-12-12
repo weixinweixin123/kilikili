@@ -3,6 +3,7 @@ import { applyTrackEdits, canonicalTrackUrl, emptyLibrary, MAX_PLAYLISTS, MAX_PL
 import { checkedSettingsRecords, mergeSettingsRecords } from './settings-sync.mjs';
 import { checkedVisibilityRecords, mergeVisibilityRecords, validQQMusicId } from './netease-visibility-sync.mjs';
 import { checkedTrimRecords, mergeTrimRecords } from './song-trim-sync.mjs';
+import { checkedStudyRecords, mergeStudyRecords } from './study-sync.mjs';
 import { checkedPlaybackSession, latestPlaybackSession } from './playback-sync.mjs';
 import { checkedListeningSnapshot } from './listening-sync.mjs';
 import { checkedBindingRecords, mergeBindingRecords, withBindingRecords } from './binding-sync.mjs';
@@ -216,6 +217,7 @@ export function checkedSyncDocument(value) {
     ...(playback === undefined ? {} : { playbackSession: checkedPlaybackSession(playback, value.clock, uuid) }),
     ...(value.neteaseVisibility === undefined ? {} : { neteaseVisibility: checkedVisibilityRecords(value.neteaseVisibility, value.clock, uuid) }),
     ...(trims === undefined ? {} : { songTrims: checkedTrimRecords(trims, value.clock, uuid) }),
+    ...(value.study === undefined ? {} : { study: checkedStudyRecords(value.study, value.clock) }),
     ...(listening === undefined ? {} : { listening: checkedListeningSnapshot(listening) }) };
 }
 
@@ -308,6 +310,7 @@ export function mergeSyncDocuments(local, documents) {
     ...(peers.some(document => document.neteaseVisibility) ? { neteaseVisibility: mergeVisibilityRecords(peers) } : {}),
     ...(peers.some(document => document.qqMusicVisibility) ? { qqMusicVisibility: mergeVisibilityRecords(peers, 'qqMusicVisibility') } : {}),
     ...(peers.some(document => document.qqMusicOrder) ? { qqMusicOrder: mergeVisibilityRecords(peers, 'qqMusicOrder') } : {}),
+    ...(peers.some(document => document.study) ? { study: mergeStudyRecords(peers) } : {}),
     ...(peers.some(document => document.songTrims) ? { songTrims: mergeTrimRecords(peers) } : {}) };
 }
 

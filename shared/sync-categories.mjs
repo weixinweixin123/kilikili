@@ -3,6 +3,7 @@ export const syncCategories = /** @type {const} */ ([
   { id: 'settings', label: '应用设置', description: '主题、显示、操作和播放偏好' },
   { id: 'netease', label: '在线歌单管理', description: '网易云和 QQ 音乐的侧栏显示名单与手动排序' },
   { id: 'trims', label: '歌曲裁剪', description: '每首歌曲的开头和结尾裁剪' },
+  { id: 'study', label: '学唱批注', description: '手写笔迹、荧光标记、文字、断句、读音修正和词句注释' },
   { id: 'listening', label: '历史与统计', description: '播放记录、听歌时长、歌曲和歌单播放次数' },
   { id: 'playback', label: '播放状态', description: '在线播放队列、暂停位置、播放模式和倍速' },
 ]);
@@ -18,6 +19,7 @@ export function normalizeSyncCategories(value, legacySettingsEnabled = true) {
     settings: typeof value?.settings === 'boolean' ? value.settings : legacySettingsEnabled,
     netease: typeof value?.netease === 'boolean' ? value.netease : legacySettingsEnabled,
     trims: enabled('trims'),
+    study: enabled('study'),
     listening: enabled('listening'),
     playback: enabled('playback'),
   };
@@ -44,6 +46,7 @@ export function filterSyncDocument(document, categories, existing) {
     for (const field of ['neteaseVisibility', 'neteaseOrder', 'qqMusicVisibility', 'qqMusicOrder']) retain(field);
   }
   if (!categories.trims) retain('songTrims');
+  if (!categories.study) retain('study');
   if (!categories.listening) retain('listening');
   if (!categories.playback) retain('playbackSession');
   return result;

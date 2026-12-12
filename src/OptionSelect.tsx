@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { Check, ChevronDown, type LucideIcon } from 'lucide-react';
 
 export function OptionSelect<Value extends string>({ label, value, options, className, disabled, showIcon, iconOnly, onChange, onOpenChange }: {
@@ -14,11 +14,38 @@ export function OptionSelect<Value extends string>({ label, value, options, clas
 }) {
   const id = useId();
   const root = useRef<HTMLDivElement>(null);
+  const menu = useRef<HTMLUListElement>(null);
   const [expanded, setOpen] = useState(false);
   const [active, setActive] = useState(0);
   const open = expanded && !disabled;
   const selected = options.findIndex(item => item.value === value);
   const { icon: SelectedIcon, label: selectedLabel } = options[selected];
+  useLayoutEffect(() => {
+    const list = menu.current, trigger = root.current;
+    if (!open || !list || !trigger) return;
+    function fitMenu() {
+      if (!list || !trigger) return;
+      const anchor = trigger.getBoundingClientRect();
+      list.style.removeProperty('translate');
+      list.style.removeProperty('max-height');
+      const box = list.getBoundingClientRect();
+      const above = anchor.top - 14;
+      const below = innerHeight - anchor.bottom - 14;
+      const prefersTop = box.bottom <= anchor.top;
+      const placeTop = prefersTop ? above >= box.height || above > below : below < box.height && above > below;
+      list.style.maxHeight = Math.max(0, placeTop ? above : below) + 'px';
+      const dx = Math.max(8 - box.left, Math.min(0, innerWidth - 8 - box.right));
+      const dy = placeTop === prefersTop ? 0 : (anchor.height + list.offsetHeight + 14) * (placeTop ? -1 : 1);
+      list.style.translate = dx + 'px ' + dy + 'px';
+    }
+    fitMenu();
+    window.addEventListener('resize', fitMenu);
+    return () => window.removeEventListener('resize', fitMenu);
+  }, [open]);
+  useLayoutEffect(() => {
+    const item = menu.current?.children[active];
+    if (open && item instanceof HTMLElement) item.scrollIntoView({ block: 'nearest' });
+  }, [active, open]);
   useEffect(() => {
     onOpenChange?.(open);
     return () => onOpenChange?.(false);
@@ -61,7 +88,7 @@ export function OptionSelect<Value extends string>({ label, value, options, clas
       {(showIcon || iconOnly) && <SelectedIcon size={16} strokeWidth={1.7} aria-hidden="true" />}
       {!iconOnly && <><span>{selectedLabel}</span><ChevronDown className="option-select-chevron" size={13} aria-hidden="true" /></>}
     </button>
-    {open && <ul id={id} role="listbox" aria-label={label} className="option-select-menu">
+    {open && <ul ref={menu} id={id} role="listbox" aria-label={label} className="option-select-menu">
       {options.map(({ value: option, label: text, icon: Icon }, index) =>
         <li key={option} id={`${id}-${index}`} role="option" aria-selected={value === option} data-value={option}
           className={active === index ? 'highlighted' : ''} onPointerMove={() => setActive(index)}

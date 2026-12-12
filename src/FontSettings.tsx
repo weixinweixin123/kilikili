@@ -88,7 +88,7 @@ export function FontSettings({ value, saving, onChange }: {
     }}>
       <section ref={panel} className="modal font-modal" role="dialog" aria-modal="true" aria-labelledby="font-modal-title">
         <div className="modal-heading">
-          <h2 id="font-modal-title">选择字体</h2>
+          <h2 id="font-modal-title"><Type size={18} aria-hidden="true" />选择字体</h2>
           <button className="icon-button" title="关闭" aria-label="关闭字体选择" disabled={saving} onClick={close}><X size={18} /></button>
         </div>
         <div className="font-search">
