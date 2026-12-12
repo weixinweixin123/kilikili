@@ -1,9 +1,8 @@
-const { app, BrowserWindow, WebContentsView, session, protocol, ipcMain, dialog, nativeTheme, nativeImage, screen, shell, safeStorage, clipboard, globalShortcut, desktopCapturer, powerMonitor } = require('electron');
+const { app, BrowserWindow, WebContentsView, session, protocol, ipcMain, dialog, nativeTheme, nativeImage, screen, safeStorage, powerMonitor } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs/promises');
 const { createHash, randomUUID } = require('node:crypto');
 const { pathToFileURL } = require('node:url');
-// Load the shared QQ Music helpers before the stores begin importing the library schema.
 const qqMusicLinks = require('../shared/qqmusic.mjs');
 const { readMedia, controlMedia, configureSongTrim, requestPlayerFullscreen } = require('./media.cjs');
 const { normalizePlaybackRate } = require('../shared/playback-rate.mjs');
@@ -19,43 +18,26 @@ const { createEqualizerDeviceStore } = require('./equalizer-device-store.cjs');
 const { createAppearanceStore } = require('./appearance-store.cjs');
 const { createUiSettingsStore } = require('./ui-settings-store.cjs');
 const { registerSettingsIpc } = require('./settings-ipc.cjs');
-const { allowLocalFonts } = require('./font-access.cjs');
-const { createGlobalShortcutController } = require('./global-shortcuts.cjs');
 const { createLoginStartup } = require('./login-startup.cjs');
 const { createWebThemeController } = require('./web-theme.cjs');
 const { createLibraryStore } = require('./library-store.cjs');
-const { createLibrarySync, readJson: readLibraryJson, writeJson: writeLibraryJson } = require('./library-sync.cjs');
+const { createLibrarySync } = require('./library-sync.cjs');
 const { createSettingsSyncStore } = require('./settings-sync-store.cjs');
 const { createStudyStore } = require('./study-store.cjs');
 const { createAppUpdates } = require('./app-updates.cjs');
-const { createBaiduDrive, checkedConfig: checkedBaiduConfig } = require('./baidu-drive.cjs');
-const { authorizeBaidu } = require('./baidu-oauth.cjs');
+const { createBaiduDrive } = require('./baidu-drive.cjs');
 const { getProfilePath } = require('./profile-path.cjs');
-const { exportRecording, allowMicrophone } = require('./recording.cjs');
-const { createTaskbarController } = require('./taskbar.cjs');
 const { createTaskbarPreview } = require('./taskbar-preview.cjs');
-const { createTaskbarPopup, normalizePopupLayout, popupPartition } = require('./taskbar-popup.cjs');
-const { createTaskbarHoverProbe } = require('./taskbar-hover-native.cjs');
-const { createPopupOrderApi } = require('./taskbar-popup-order.cjs');
+const { normalizePopupLayout } = require('./taskbar-popup.cjs');
 const { getTaskbarTheme, resolvePopupTheme } = require('./windows-theme.cjs');
-const { createVideoMetadataService, createVideoAvailabilityService } = require('./video-metadata.cjs');
-const { createVideoCommentsService } = require('./video-comments.cjs');
 const { createAudioTransfer } = require('./audio-download.cjs');
-const { createDouyinPlayer, expandedPlayerCSS } = require('./douyin-player.cjs');
-const { extractDouyinAudio } = require('./douyin-audio.cjs');
-const { createDouyinCollections } = require('./douyin-collections.cjs');
-const { createDouyinComments } = require('./douyin-comments.cjs');
-const { createSongDownloads } = require('./song-downloads.cjs');
-const { createAudioCache } = require('./audio-cache.cjs');
+const { expandedPlayerCSS } = require('./douyin-player.cjs');
 const { createListeningBrowser } = require('./listening-browser.cjs');
 const { createWorkspaceStore, normalizeWindowState, fitWindowBounds } = require('./workspace-store.cjs');
 const { createListeningStats } = require('./listening-stats.cjs');
 const { createNeteaseService } = require('./netease.cjs');
-const { createBilibiliCollections } = require('./bilibili-collections.cjs');
-const { createPlaylistBindings } = require('./playlist-bindings.cjs');
 const { createSongRecognition } = require('./song-recognition.cjs');
 const { createNeteaseRefresh } = require('./netease-refresh.cjs');
-const { createBilibiliAccount } = require('./bilibili-account.cjs');
 const { createNeteaseAuthStore } = require('./netease-auth-store.cjs');
 const { createNeteaseOrderStore } = require('./netease-order-store.cjs');
 const { createNeteaseVisibilityStore } = require('./netease-visibility-store.cjs');
@@ -63,7 +45,18 @@ const { createNeteaseLocalLibrary, defaultLocalMusicDirectories } = require('./n
 const { SCHEME: ncmScheme, createNcmAudioSource } = require('./netease-ncm.cjs');
 const { SCHEME: qqMusicScheme, createQQMusic } = require('./qqmusic.cjs');
 const { SCHEME: bilibiliAudioScheme, createBilibiliAudioSource } = require('./bilibili-audio.cjs');
-const { createQQMusicAccount, qqMusicIdentity } = require('./qqmusic-account.cjs');
+const { qqMusicIdentity } = require('./qqmusic-account.cjs');
+
+const { registerNeteaseIpc } = require('./netease-ipc.cjs');
+const { registerLyricsIpc } = require('./lyrics-ipc.cjs');
+const { registerLibraryIpc } = require('./library-ipc.cjs');
+const { setupTaskbar } = require('./taskbar-integration.cjs');
+const { registerRecordingIpc } = require('./recording-ipc.cjs');
+const { registerVideoIpc } = require('./video-ipc.cjs');
+const { setupAudioStorage } = require('./audio-storage.cjs');
+const { setupDouyin } = require('./douyin-integration.cjs');
+const { setupQQMusic } = require('./qqmusic-integration.cjs');
+const { setupPlaylistBindings } = require('./playlist-bindings-ipc.cjs');
 
 protocol.registerSchemesAsPrivileged([ncmScheme, qqMusicScheme, bilibiliAudioScheme].map(scheme => ({ scheme,
   privileges: { standard: true, secure: true, stream: true, supportFetchAPI: true, corsEnabled: true } })));
@@ -73,13 +66,9 @@ const bilibiliAudio = createBilibiliAudioSource((url, options) => session.defaul
 let mainWindow, sourceView, mediaFrame, timer;
 let taskbar, taskbarPopup, shortcuts;
 const sourceStateGate = createSourceStateGate();
-let armedUntil = 0;
 let polling = false;
 let closing = false;
 let presentationRequest = 0;
-let microphoneArmedUntil = 0;
-let recordingDirty = false;
-let savingRecording = false;
 let sourceRevision = 0;
 let sourceOpenSequence = 0;
 let resolvingListeningSequence = -1;
@@ -105,7 +94,6 @@ const remoteAudioPage = pathToFileURL(path.join(__dirname, 'remote-audio.html'))
 let tools, douyin, qqMusic, libraryTools, workspaceStore, normalizeWorkspace, syncDocuments, trimSyncTools, workspace;
 const playbackSyncTools = import('../shared/playback-sync.mjs');
 let workspaceRendererReady = false;
-let videoMetadata;
 let currentTheme;
 let appMode = 'karaoke';
 let songTrims;
@@ -115,6 +103,13 @@ let listeningSampleRevision = 0;
 const localAudioFiles = new Map();
 function localAudioId(filePath) {
   return createHash('sha256').update(path.resolve(filePath).toLowerCase()).digest('hex').slice(0, 32);
+}
+function indexLocalAudio(library) {
+  for (const playlist of library?.playlists ?? []) {
+    for (const track of playlist.tracks) {
+      if (track.kind === 'local') localAudioFiles.set(track.url, track.localPath);
+    }
+  }
 }
 
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
@@ -192,9 +187,7 @@ const librarySync = createLibrarySync({ filePath: path.join(appDataPath, 'librar
     }),
   },
   onLibrary: snapshot => {
-    for (const track of snapshot.library.playlists.flatMap(item => item.tracks)) {
-      if (track.kind === 'local') localAudioFiles.set(track.url, track.localPath);
-    }
+    indexLocalAudio(snapshot.library);
     send('library:changed', snapshot);
   }, onSyncedLibrary(before, after) {
     void qqMusicRefresh?.refreshReceived(before, after);
@@ -515,106 +508,24 @@ async function createWindow() {
     onThumbnailRequested: () => taskbarPopup?.thumbnailRequested() });
   let popupThemePreference = startupUi?.taskbarPopupTheme ?? 'system';
   const popupTheme = (systemTheme = getTaskbarTheme(nativeTheme)) => resolvePopupTheme(popupThemePreference, currentTheme, systemTheme);
-  taskbarPopup = createTaskbarPopup({
-    host: mainWindow, BrowserWindow, screen, preview,
-    createProbe: createTaskbarHoverProbe, createOrder: createPopupOrderApi,
-    url: `${appUrl}#taskbar-popup`, preload: path.join(__dirname, 'taskbar-popup-preload.cjs'),
-    theme: popupTheme(taskbarTheme), timing: startupUi?.popupTiming,
-    fontFamily: startupUi?.fontFamily, wheelControls: startupUi?.wheelControls,
-    hiddenPlaylists: startupUi?.taskbarHiddenPlaylists, layout: popupLayout,
-    saveLayout: popupLayoutStore.save,
-    dispatch: request => send('taskbar:request', request),
-    onPlaylistWidget: open => send('taskbar:playlist-widget', open),
-    loadLyrics: songId => songId.startsWith('qqmusic:') ? qqMusic.lyrics('https://y.qq.com/n/ryqq/songDetail/' + songId.slice(8))
-      : netease.lyrics(`kilikili-netease:${songId}`),
+  ({ taskbar, taskbarPopup, shortcuts } = await setupTaskbar({
+    send, mainWindow, sourceStateGate, appUrl, qqMusic, uiSettingsStore, popupLayoutStore, netease, trusted,
+    startupUi, popupLayout, taskbarTheme, preview, popupTheme,
     getAudioFrame: () => {
       const contents = sourceView?.webContents;
       if (mediaFrame && contents && !contents.isDestroyed() && playbackIdentity(contents.getURL())) return contents.mainFrame;
     },
-  });
-  session.fromPartition(popupPartition).setDisplayMediaRequestHandler((request, callback) =>
-    taskbarPopup.grantSpectrum(request, callback));
-  taskbarPopup.prepare();
-  taskbar = createTaskbarController(mainWindow, {
-    preview,
-    icons: Object.fromEntries(['light', 'dark'].map(theme => [theme, Object.fromEntries(
-      ['previous', 'play', 'pause', 'next'].map(name =>
-        [name, nativeImage.createFromPath(path.join(__dirname, `../assets/taskbar/${theme}/${name}.png`))]),
-    )])),
-    dispatch: action => send('taskbar:action', action),
-    dark: taskbarTheme === 'dark',
-  });
-  shortcuts = createGlobalShortcutController({
-    api: globalShortcut,
-    load: () => uiSettingsStore.loadGlobalShortcuts(),
-    save: value => uiSettingsStore.saveGlobalShortcuts(value),
-    dispatch: action => send('global-shortcuts:action', action),
-  });
-  await shortcuts.initialize();
-  mainWindow.on('blur', () => { void shortcuts.setRecording(false).catch(() => {}); });
-  mainWindow.webContents.on('did-start-loading', () => { void shortcuts.setRecording(false).catch(() => {}); });
-  mainWindow.webContents.on('render-process-gone', () => { void shortcuts.setRecording(false).catch(() => {}); });
-  mainWindow.on('closed', () => shortcuts.dispose());
-  const updateTaskbarTheme = () => {
-    const theme = getTaskbarTheme(nativeTheme);
-    taskbar?.setSystemTheme(theme);
-    taskbarPopup.setTheme(popupTheme(theme));
-  };
-  nativeTheme.on('updated', updateTaskbarTheme);
-  mainWindow.on('closed', () => nativeTheme.removeListener('updated', updateTaskbarTheme));
+  }));
   mainWindow.on('closed', () => {
     session.defaultSession.unregisterPreloadScript(themePreloadId);
     ipcMain.removeListener('web-theme:initial', initialWebTheme);
   });
   mainWindow.on('page-title-updated', event => event.preventDefault());
-  const resetTaskbar = () => { sourceStateGate.reset(); taskbar.reset(); taskbarPopup.reset(); };
-  mainWindow.webContents.on('did-start-loading', resetTaskbar);
-  mainWindow.webContents.on('render-process-gone', resetTaskbar);
-  mainWindow.on('closed', () => { taskbar.dispose(); taskbarPopup.dispose(); });
   ipcMain.on('source:subscribe', event => {
     if (trusted(event)) {
       sourceStateGate.reset();
       send('taskbar:playlist-widget', taskbarPopup.isPlaylistWidgetOpen());
     }
-  });
-  ipcMain.on('taskbar:state', (event, state) => {
-    if (trusted(event)) { taskbar.update(state); taskbarPopup.update(state); }
-  });
-  ipcMain.on('taskbar:time', (event, sourceKey, time) => {
-    if (trusted(event)) taskbarPopup.updateTime(sourceKey, time);
-  });
-  ipcMain.on('taskbar:acknowledge', (event, id, success) => {
-    if (trusted(event) && typeof id === 'string') taskbarPopup.acknowledge(id, success);
-  });
-  ipcMain.handle('taskbar-popup:snapshot', event => {
-    if (!taskbarPopup.isTrusted(event)) throw new Error('不允许的页面请求');
-    return taskbarPopup.snapshot();
-  });
-  const openMainFromPopup = () => {
-    if (mainWindow.isDestroyed()) return;
-    if (!taskbarPopup.isDetached()) taskbarPopup.hide();
-    if (mainWindow.isMinimized()) mainWindow.restore();
-    mainWindow.show(); mainWindow.focus();
-  };
-  ipcMain.handle('taskbar-popup:request', async (event, input) => {
-    if (!taskbarPopup.isTrusted(event)) return false;
-    const success = await taskbarPopup.request(input);
-    if (success && input.action === 'collect') openMainFromPopup();
-    return success;
-  });
-  ipcMain.handle('taskbar-popup:detach', (event, value) =>
-    taskbarPopup.isTrusted(event) && taskbarPopup.setDetached(value));
-  ipcMain.handle('taskbar-popup:widget', (event, value) =>
-    taskbarPopup.isTrusted(event) && taskbarPopup.setWidget(value));
-  ipcMain.handle('taskbar-popup:lyrics', (event, sourceKey, songId) => taskbarPopup.requestLyrics(event, sourceKey, songId));
-  ipcMain.handle('taskbar-popup:spectrum', (event, sourceKey, id) => taskbarPopup.startSpectrum(event, sourceKey, id));
-  ipcMain.on('taskbar-popup:interacting', (event, value) => {
-    if (taskbarPopup.isTrusted(event)) taskbarPopup.setInteracting(value);
-  });
-  ipcMain.on('taskbar-popup:hide', event => { if (taskbarPopup.isTrusted(event)) taskbarPopup.hide(); });
-  ipcMain.on('taskbar-popup:close-app', event => { taskbarPopup.closeApp(event); });
-  ipcMain.on('taskbar-popup:open-main', event => {
-    if (taskbarPopup.isTrusted(event)) openMainFromPopup();
   });
   let sourceLayout;
   const browser = createListeningBrowser({
@@ -799,7 +710,7 @@ async function createWindow() {
         presentationRequest++;
         restoringStage = false;
         sourceLayout.exit();
-        armedUntil = 0;
+      capture.disarm();
         mediaFrame = undefined;
         if (!videoHandoffActive()) send('source:reset', { loading: true });
       }
@@ -827,305 +738,28 @@ async function createWindow() {
   };
   mainWindow.webContents.on('before-input-event', exitOnEscape);
   const ses = session.defaultSession;
-  const douyinPlayer = createDouyinPlayer({ BrowserWindow, session: ses, douyin });
-  let douyinWindow, managingDouyinAccount = false;
-  const isDouyinAuthCookie = cookie => /(?:^|\.)douyin\.com$/.test(cookie.domain || '') &&
-    /^(?:sessionid(?:_ss)?|sid_guard|sid_tt|uid_tt(?:_ss)?|sid_ucp_v1|ssid_ucp_v1|passport_auth_status(?:_ss)?)$/.test(cookie.name);
-  const douyinCookies = async () => (await ses.cookies.get({ domain: 'douyin.com' })).filter(isDouyinAuthCookie);
-  const douyinCollections = createDouyinCollections({ BrowserWindow, session: ses, cookies: douyinCookies });
-  const douyinComments = createDouyinComments({ BrowserWindow, session: ses, douyin,
-    fetchEmotes: (url, options) => ses.fetch(url, options) });
-  handle('douyin:read-comments', input => douyinComments.get(input));
   let playlistBindings;
-  const readDouyinAccountId = () => douyinCollections.accountId().catch(() => '');
-  let douyinAccountId = await readDouyinAccountId();
-  let douyinAccountTimer, douyinAccountRevision = 0, douyinRecheckBindings = false;
-  function refreshDouyinAccount(recheckBindings = false) {
-    if (recheckBindings) douyinCollections.invalidateDirectory();
-    douyinRecheckBindings ||= recheckBindings;
-    const revision = ++douyinAccountRevision;
-    clearTimeout(douyinAccountTimer);
-    douyinAccountTimer = setTimeout(async () => {
-      const id = await readDouyinAccountId();
-      if (closing || revision !== douyinAccountRevision) return;
-      const recheck = douyinRecheckBindings;
-      douyinRecheckBindings = false;
-      if (id === douyinAccountId && !recheck) return;
-      douyinAccountId = id;
-      send('douyin:account-changed');
-      if (id) playlistBindings?.requestProviderRefresh('douyin');
-    }, 350);
-  }
-  const douyinAccountChanged = (_event, cookie, _cause, removed) => {
-    if (!isDouyinAuthCookie(cookie) || !/^(?:sessionid|uid_tt)(?:_ss)?$/.test(cookie.name)) return;
-    refreshDouyinAccount();
-    const usingDouyin = (douyinWindow && !douyinWindow.isDestroyed() && douyinWindow.isVisible()) ||
-      [sourceView, browser.active ? browser.view : undefined].some(view => {
-        const contents = view?.webContents;
-        return contents && !contents.isDestroyed() && douyin.isDouyinUrl(contents.getURL());
-      });
-    if (usingDouyin && !removed && douyinAccountId && /^sessionid(?:_ss)?$/.test(cookie.name)) {
-      playlistBindings?.retryFailedBindings('douyin');
-    }
-  };
-  ses.cookies.on('changed', douyinAccountChanged);
-  const douyinAccount = douyinCollections.account;
-  async function openDouyinPage(url, manageAccount = false) {
-    if (!douyin.isDouyinUrl(url)) throw new Error('无效的抖音页面');
-    if (!douyinWindow || douyinWindow.isDestroyed()) {
-      douyinWindow = new BrowserWindow({ parent: mainWindow, title: '抖音', width: 1140, height: 790, show: false,
-        autoHideMenuBar: true, webPreferences: { session: ses, contextIsolation: true, sandbox: true, nodeIntegration: false } });
-      webTheme.attach(douyinWindow);
-      const wc = douyinWindow.webContents;
-      douyinWindow.once('closed', () => {
-        if (managingDouyinAccount) douyinCollections.invalidateSession();
-        managingDouyinAccount = false;
-        if (!closing) refreshDouyinAccount(true);
-      });
-      wc.setAudioMuted(true);
-      wc.setUserAgent(wc.getUserAgent().replace(/\s(?:Electron|shengban|kilikili)\/\S+/gi, ''));
-      const intercept = (event, next) => { if (!douyin.isDouyinUrl(event.url || next)) event.preventDefault(); };
-      wc.on('will-navigate', intercept);
-      wc.on('will-redirect', intercept);
-      wc.setWindowOpenHandler(({ url: next }) => {
-        if (douyin.isDouyinUrl(next)) void wc.loadURL(next).catch(() => {});
-        return { action: 'deny' };
-      });
-    }
-    managingDouyinAccount ||= manageAccount;
-    const window = douyinWindow;
-    await window.loadURL(url);
-    if (!window.isDestroyed()) { window.show(); window.focus(); }
-  }
-  async function openDouyinVideo(input) {
-    const url = douyin.canonicalDouyinUrl(input);
-    if (!url) throw new Error('无效的抖音视频');
-    await openDouyinPage(url);
-    return url;
-  }
-  handle('douyin:open-video', async input => { await openDouyinVideo(input); });
-  handle('douyin:comments', async input => {
-    const url = await openDouyinVideo(input);
-    const wc = douyinWindow?.webContents;
-    if (!wc || wc.isDestroyed() || douyin.canonicalDouyinUrl(wc.getURL()) !== url) return;
-    await wc.executeJavaScript(`(async () => {
-      const original = location.href;
-      for (let attempt = 0; attempt < 24 && location.href === original; attempt++) {
-        const heading = [...document.querySelectorAll('div,span,h2,h3')].find(element =>
-          element.childElementCount === 0 && element.textContent.trim().startsWith('全部评论'));
-        if (heading) { heading.scrollIntoView({ block: 'start' }); return; }
-        await new Promise(resolve => setTimeout(resolve, 250));
-      }
-    })()`).catch(() => {});
+  const douyinIntegration = await setupDouyin({
+    handle, send, mainWindow, douyin, webTheme, browser, ses, getBindings: () => playlistBindings,
+    isClosing: () => closing, getSourceView: () => sourceView,
   });
-  handle('douyin:account', douyinAccount);
-  handle('douyin:login', async () => { await openDouyinPage('https://www.douyin.com/user/self?showTab=favorite_collection', true); return douyinAccount(); });
-  handle('douyin:logout', async () => {
-    const answer = await dialog.showMessageBox(mainWindow, { type: 'question', title: '退出抖音账号',
-      message: '确定退出本应用中的抖音账号？', buttons: ['取消', '退出登录'], defaultId: 0, cancelId: 0, noLink: true });
-    if (answer.response !== 1) return null;
-    douyinWindow?.close();
-    for (const cookie of await douyinCookies()) {
-      await ses.cookies.remove(`https://${cookie.domain.replace(/^\./, '')}${cookie.path || '/'}`, cookie.name);
-    }
-    await ses.cookies.flushStore();
-    return douyinAccount();
+  const { douyinPlayer, douyinCollections, refreshDouyinAccount } = douyinIntegration;
+  const qqIntegration = await setupQQMusic({
+    handle, send, mainWindow, qqMusic, libraryTools, appDataPath, qqMusicPreferences, librarySync,
+    neteaseLocal, isClosing: () => closing, getBindings: () => playlistBindings,
   });
-  const bilibiliAccount = createBilibiliAccount({ session: ses, BrowserWindow, parent: mainWindow,
-    onChange: () => send('bilibili-account:changed') });
-  async function checkQQMusicTracks(urls, tracks) {
-    const results = await qqMusic.checkTracks(urls);
-    const tracksByUrl = new Map(tracks.map(track => [track.url, track]));
-    return Promise.all(results.map(async result => {
-      const track = tracksByUrl.get(result.url);
-      if (!track || result.status === 'valid') return result;
-      const local = await neteaseLocal.find(track).catch(() => null);
-      return local ? { ...result, status: 'valid', reason: 'available' } : result;
-    }));
-  }
-  const qqMusicAccount = createQQMusicAccount({ session: session.fromPartition('persist:qqmusic'), BrowserWindow, parent: mainWindow,
-    cacheFilePath: path.join(appDataPath, 'qqmusic-playlists-cache.json'),
-    lookupPlaylist: qqMusic.lookupPlaylist,
-    lookupTrackReference: input => qqMusic.trackReference(input),
-    checkTracks: checkQQMusicTracks,
-    onDirectory: value => send('qqmusic:directory-changed', value),
-    onPlaylist: value => send('qqmusic:playlist-changed', value),
-    onBrowseClosed: () => {
-      if (closing) return;
-      qqMusicRefresh?.requestRefresh();
-      playlistBindings?.requestProviderRefresh('qqmusic');
-    },
-    onChange: () => {
-      send('qqmusic:account-changed');
-      qqMusicRefresh?.requestRefresh();
-      void qqMusicAccount.account().then(({ profile }) => {
-        if (!profile) return;
-        playlistBindings?.requestProviderRefresh('qqmusic');
-        return qqMusicAccount.collections(true);
-      }).catch(() => {});
-    } });
-  handle('qqmusic:account', qqMusicAccount.account);
-  handle('qqmusic:login', qqMusicAccount.login);
-  handle('qqmusic:directory', force => qqMusicAccount.collections(force === true));
-  handle('qqmusic:sync-account-playlists', () =>
-    qqMusicRefresh.syncAll((collections, deferredIds) => playlistBindings.syncProvider('qqmusic', collections, deferredIds)));
-  handle('qqmusic:preferences', async account => {
-    if ((await qqMusicAccount.account()).profile?.id !== account || typeof account !== 'string') throw new Error('QQ 音乐账号已变化');
-    const [selected, order] = await Promise.all([
-      qqMusicPreferences.qqMusicVisibility.load(account), qqMusicPreferences.qqMusicOrder.load(account),
-    ]);
-    return { selected, order: order ?? [] };
+  const { qqMusicAccount, readQQMusicSourcePlaylist } = qqIntegration;
+  qqMusicRefresh = qqIntegration.qqMusicRefresh;
+  const bindingIntegration = setupPlaylistBindings({
+    handle, send, mainWindow, qqMusic, appDataPath, librarySync, netease, neteaseRefresh, ses,
+    douyinCollections, qqMusicAccount, readQQMusicSourcePlaylist,
   });
-  handle('qqmusic:save-preference', async (field, account, values) => {
-    if (!Object.hasOwn(qqMusicPreferences, field) || typeof account !== 'string' ||
-        (await qqMusicAccount.account()).profile?.id !== account) throw new Error('QQ 音乐账号或设置已变化');
-    return librarySync.saveQQMusicPreference(field, account, values);
+  playlistBindings = bindingIntegration.playlistBindings;
+  const { bilibiliAccount } = bindingIntegration;
+  const { audioDownloader, audioCache, cacheEnabled } = setupAudioStorage({
+    handle, send, mainWindow, smoke, devUrl, libraryTools, appDataPath, uiSettingsStore, startupUi, ses,
+    douyinPlayer, isListening: () => appMode === 'listen',
   });
-  function publishQQMusicBindingSource(id, result) {
-    const { isCurrent = qqMusicAccount.guardSourceSnapshot(), ...playlist } = result;
-    playlistBindings.requestProviderRefresh('qqmusic', [id], { ...playlist, id }, isCurrent);
-  }
-  handle('qqmusic:account-playlist', async (account, id, force) => {
-    if (force !== true) return qqMusicAccount.playlist(account, id);
-    return qqMusicRefresh.syncAccountPlaylist(id, shouldContinue => qqMusicAccount.playlist(account, id, true, shouldContinue));
-  });
-  const syncQQMusicEdit = async (ids, edit) => {
-    const remaining = new Set(ids.filter(Boolean));
-    const bindings = await playlistBindings.snapshot().catch(() => []);
-    const bound = new Set(bindings.filter(item => !item.removed && item.provider === 'qqmusic' && remaining.has(item.sourceId))
-      .map(item => item.sourceId));
-    const result = await qqMusicRefresh.syncAccount(
-      (onPlaylist, followedIds) => edit(followedIds.length || bound.size ? playlist => {
-        onPlaylist(playlist);
-        const id = qqMusicLinks.qqMusicPlaylistId(playlist.id);
-        if (!bound.has(id) || playlist.partial) return;
-        publishQQMusicBindingSource(id, playlist);
-        remaining.delete(id);
-      } : undefined),
-      { ids, verifiedEdit: true, onCopyError: () => console.error('QQ 音乐关注歌单的本地副本更新失败') });
-    if (remaining.size) playlistBindings.requestProviderRefresh('qqmusic', [...remaining]);
-    return result;
-  };
-  handle('qqmusic:manage-playlist', async input => {
-    if (input?.operation === 'rename') {
-      return syncQQMusicEdit([input.id], onPlaylist => qqMusicAccount.managePlaylist(input, onPlaylist));
-    }
-    const result = await qqMusicAccount.managePlaylist(input);
-    const playlistId = input.operation === 'create' ? result.createdId : input.id;
-    if (playlistId) {
-      try { await librarySync.updateQQMusicVisibility(input.account, playlistId, input.operation === 'create'); }
-      catch { return { ...result, visibilityWarning: true }; }
-    }
-    return result;
-  });
-  handle('qqmusic:change-tracks', input => syncQQMusicEdit([input?.id, input?.target],
-    onPlaylist => qqMusicAccount.changeTracks(input, false, onPlaylist)));
-  handle('qqmusic:reorder-tracks', input => syncQQMusicEdit([input?.id],
-    onPlaylist => qqMusicAccount.reorderTracks(input, onPlaylist)));
-  handle('qqmusic:cleanup-tracks', input => syncQQMusicEdit([input?.id],
-    onPlaylist => qqMusicAccount.changeTracks({ ...input, operation: 'del' }, true, onPlaylist)));
-  handle('qqmusic:check-tracks', tracks => {
-    if (!Array.isArray(tracks) || !tracks.length || tracks.length > 50) throw new Error('请选择 1–50 首 QQ 音乐歌曲');
-    const checked = tracks.map(libraryTools.normalizeTrack);
-    if (checked.some(track => track?.kind !== 'qqmusic')) throw new Error('请选择有效的 QQ 音乐歌曲');
-    return checkQQMusicTracks(checked.map(track => track.url), checked);
-  });
-  handle('qqmusic:logout', async () => {
-    const answer = await dialog.showMessageBox(mainWindow, { type: 'question', title: '退出 QQ 音乐账号',
-      message: '确定退出本应用中的 QQ 音乐账号？', buttons: ['取消', '退出登录'], defaultId: 0, cancelId: 0, noLink: true });
-    return answer.response === 1 ? qqMusicAccount.logout() : null;
-  });
-  async function readQQMusicSourcePlaylist(id, shouldContinue, guardBinding = false) {
-    const result = await qqMusicAccount.readSourcePlaylist(id, shouldContinue, { confirmDirectory: true, guardBinding });
-    if (!result || result.id !== 'qqmusic-' + id) throw new Error('无法读取 QQ 音乐歌单');
-    return result;
-  }
-  playlistBindings = createPlaylistBindings({ filePath: path.join(appDataPath, 'playlist-bindings.json'), librarySync,
-    onChange: state => send('playlist-bindings:changed', state),
-    providers: {
-      netease: {
-        list: async force => {
-          const { loadNeteaseDirectory } = await import('../shared/netease-directory.mjs');
-          return loadNeteaseDirectory(page => neteaseRefresh.playlists(page, force));
-        },
-        read: id => netease.playlist(id, 1, true),
-      },
-      qqmusic: {
-        list: async force => {
-          const directory = await qqMusicAccount.collections(force).catch(() => qqMusicAccount.cachedDirectory());
-          const lists = new Map(directory.items.map(item => [item.id, { ...item, accountId: directory.accountId || undefined }]));
-          for (const list of (await librarySync.loadLibrary()).library?.playlists ?? []) {
-            const id = qqMusicLinks.qqMusicPlaylistId(list.id);
-            if (id && !lists.has(id)) lists.set(id, { id, name: list.name, count: list.tracks.length });
-          }
-          return { items: [...lists.values()], error: directory.error };
-        },
-        read: async id => {
-          const result = await readQQMusicSourcePlaylist(id, undefined, true);
-          return { ...result, id };
-        },
-      },
-      bilibili: createBilibiliCollections({ fetch: (url, options) => ses.fetch(url, options), account: () => bilibiliAccount.account() }),
-      douyin: douyinCollections,
-    } });
-  librarySync.attachPlaylistBindingStore(playlistBindings);
-  handle('playlist-bindings:status', () => playlistBindings.status());
-  handle('playlist-bindings:list', (provider, force) => playlistBindings.list(provider, force));
-  handle('playlist-bindings:bind', async input => {
-    if (input?.provider === 'qqmusic' && qqMusicLinks.qqMusicLink(input.source)?.type === 'short') {
-      const link = await qqMusic.resolveLink(input.source);
-      input = { ...input, source: link?.type === 'playlist' ? link.id : '' };
-    }
-    if (input?.provider === 'douyin') {
-      const { bindingSourceId } = await import('../shared/playlist-bindings.mjs');
-      const assertSourceCurrent = input.expectedDouyinAccount === undefined
-        ? undefined : await douyinCollections.guardDirectoryAccount(input.expectedDouyinAccount);
-      const source = await douyinCollections.resolve(bindingSourceId('douyin', input.source));
-      return playlistBindings.bind({ ...input, source }, assertSourceCurrent);
-    }
-    if (input?.provider === 'qqmusic' && input.expectedQQAccount !== undefined) {
-      const expected = input.expectedQQAccount;
-      const { profile } = await qqMusicAccount.account();
-      if (!profile || profile.id !== expected) throw new Error('QQ 音乐账号已变化，请重新打开歌单');
-      const isCurrent = qqMusicAccount.guardSourceSnapshot();
-      return playlistBindings.bind(input, () => {
-        if (!isCurrent()) throw new Error('QQ 音乐账号已变化，请重新打开歌单');
-      });
-    }
-    return playlistBindings.bind(input);
-  });
-  handle('playlist-bindings:remove', id => playlistBindings.remove(id));
-  handle('playlist-bindings:sync', id => playlistBindings.sync(id));
-  handle('playlist-bindings:playlist-opened', id => playlistBindings.refreshOpenedPlaylist(id));
-  handle('playlist-bindings:sync-source', id => playlistBindings.syncBinding(id));
-  handle('bilibili-account:status', () => bilibiliAccount.account());
-  handle('bilibili-account:login', () => bilibiliAccount.login());
-  handle('bilibili-account:logout', async () => {
-    const answer = await dialog.showMessageBox(mainWindow, { type: 'question', title: '退出 B站账号',
-      message: '确定退出本应用中的 B站账号？', buttons: ['取消', '退出登录'], defaultId: 0, cancelId: 0, noLink: true });
-    return answer.response === 1 ? bilibiliAccount.logout() : null;
-  });
-  const audioDownloader = createSongDownloads({
-    directory: startupUi?.downloadsDirectory ||
-      path.join(smoke || devUrl ? appDataPath : app.getPath('music'), 'kilikili'),
-    saveDirectory: value => uiSettingsStore.saveDownloadsDirectory(value),
-    canonicalVideoUrl: libraryTools.canonicalWebVideoUrl,
-    acceptsLegacyVideo: libraryTools.isDouyinTrack,
-    transfer: createAudioTransfer({ fetch: (url, options) => ses.fetch(url, options), resolveDouyin: douyinPlayer.resolve, extractDouyinAudio }),
-    onProgress: state => send('audio-download:progress', state),
-    onChange: () => {
-      send('audio-download:changed');
-      void audioDownloader.list().then(urls => audioCache.exclude(urls)).catch(() => {});
-    },
-  });
-  const audioCache = createAudioCache({
-    directory: path.join(appDataPath, 'audio-cache'),
-    canonicalVideoUrl: libraryTools.canonicalWebVideoUrl,
-    acceptsLegacyVideo: libraryTools.isDouyinTrack,
-    transfer: createAudioTransfer({ fetch: (url, options) => ses.fetch(url, options), resolveDouyin: douyinPlayer.resolve, extractDouyinAudio }),
-    shouldSkip: url => audioDownloader.find(url).then(Boolean).catch(() => false),
-  });
-  const cacheEnabled = !smoke || process.argv.includes('--test-audio-cache');
   let cookieFlushTimer;
   const persistCookies = () => {
     clearTimeout(cookieFlushTimer);
@@ -1134,47 +768,9 @@ async function createWindow() {
     }, 1000);
   };
   ses.cookies.on('changed', persistCookies);
-  const canGrant = (contents, permission, details) =>
-    (permission === 'display-capture' && details?.isMainFrame === true && isAppPage(contents, details.requestingUrl)) ||
-    (contents === sourceView?.webContents && permission === 'fullscreen' && allowedSource(contents.getURL()));
-  const microphoneArmed = () => Date.now() < microphoneArmedUntil || songRecognition.microphoneAllowed();
-  ses.setPermissionRequestHandler((contents, permission, callback, details) => {
-    callback(canGrant(contents, permission, details) || (permission === 'local-fonts' &&
-      allowLocalFonts(contents, mainWindow.webContents, details, appUrl)) || (permission === 'media' &&
-      isAppPage(contents, details?.requestingUrl) && allowMicrophone(contents, mainWindow.webContents, details, microphoneArmed())));
-  });
-  ses.setPermissionCheckHandler((contents, permission, _origin, details) => canGrant(contents, permission, details) ||
-    (permission === 'local-fonts' && allowLocalFonts(contents, mainWindow.webContents, details, appUrl)) ||
-    (permission === 'media' && isAppPage(contents, details?.requestingUrl) &&
-      allowMicrophone(contents, mainWindow.webContents, details, microphoneArmed(), true)));
-  ses.setDisplayMediaRequestHandler((request, callback) => {
-    const fromApp = () => {
-      if (!mainWindow || mainWindow.isDestroyed()) return false;
-      const contents = mainWindow.webContents;
-      return request.frame === contents.mainFrame && isAppPage(contents, request.frame.url);
-    };
-    if (!fromApp() || !request.audioRequested) { callback(null); return; }
-    const recognitionId = songRecognition.takeSystemCapture();
-    if (recognitionId) {
-      void desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 0, height: 0 } }).then(sources => {
-        if (!fromApp() || !songRecognition.current(recognitionId) || !sources[0]) { callback(null); return; }
-        // Windows loopback is used only for explicitly requested recognition.
-        callback({ video: sources[0], audio: 'loopback' });
-      }).catch(() => callback(null));
-      return;
-    }
-    if (!sourceView || sourceView.webContents.isDestroyed() ||
-        Date.now() > armedUntil || !mediaFrame) {
-      callback(null);
-      return;
-    }
-    armedUntil = 0;
-    try {
-      // Capture only the current video WebContents.
-      callback({ video: request.frame, audio: sourceView.webContents.mainFrame, enableLocalEcho: false });
-    } catch {
-      callback(null);
-    }
+  const capture = registerRecordingIpc({
+    handle, mainWindow, appUrl, songRecognition, isAppPage, trusted, allowedSource, readSource, ses,
+    getSourceView: () => sourceView, hasMediaFrame: () => Boolean(mediaFrame),
   });
 
   mainWindow.webContents.on('will-navigate', (event) => event.preventDefault());
@@ -1528,172 +1124,12 @@ async function createWindow() {
     return handoff.promise;
   };
   handle('source:ensure-video', ensureOnlineVideo);
-  let neteaseAccountId;
-  const publishNeteaseAccount = state => {
-    neteaseAccountId = state.profile?.id || null;
-    send('netease:account-changed', state);
-  };
-  handle('netease:account', async force => {
-    void neteaseLocal.warm();
-    const state = await neteaseRefresh.account(force === true);
-    const nextId = state.profile?.id || null;
-    if (neteaseAccountId !== undefined && neteaseAccountId !== nextId) publishNeteaseAccount(state);
-    else neteaseAccountId = nextId;
-    return state;
+  registerNeteaseIpc({
+    handle, send, mainWindow, libraryTools, neteaseVisibilityStore, neteaseOrderStore, librarySync, netease,
+    neteaseRefresh, neteaseLocal, playlistBindings,
   });
-  handle('netease:login-start', () => netease.startLogin());
-  handle('netease:login-check', async () => {
-    const state = await netease.checkLogin();
-    if (state.status === 'authorized') {
-      await neteaseRefresh.acceptAccount({ profile: state.profile });
-      publishNeteaseAccount({ profile: state.profile });
-    }
-    return state;
-  });
-  handle('netease:login-cancel', () => netease.cancelLogin());
-  handle('netease:logout', async () => {
-    await neteaseRefresh.invalidateAccount();
-    const state = await netease.logout();
-    publishNeteaseAccount(state);
-    return state;
-  });
-  handle('netease:logout-confirm', async () => {
-    const answer = await dialog.showMessageBox(mainWindow, { type: 'question', title: '退出网易云音乐账号',
-      message: '确定退出本应用中的网易云音乐账号？', buttons: ['取消', '退出登录'], defaultId: 0, cancelId: 0, noLink: true });
-    if (answer.response !== 1) return null;
-    await neteaseRefresh.invalidateAccount();
-    const state = await netease.logout();
-    publishNeteaseAccount(state);
-    return state;
-  });
-  handle('netease:playlists', (page, force) => neteaseRefresh.playlists(page, force === true));
-  handle('netease:order:load', accountId => neteaseOrderStore.load(accountId));
-  handle('netease:order:save', (accountId, order) => librarySync.saveNeteaseOrder(accountId, order));
-  handle('netease:visibility:load', accountId => neteaseVisibilityStore.load(accountId));
-  handle('netease:visibility:save', (accountId, selected) => librarySync.saveNeteaseVisibility(accountId, selected));
-  handle('netease:search', (query, page) => netease.search(query, page));
-  handle('netease:playlist', (input, page, all, force) => neteaseRefresh.playlist(input, page, all === true, force === true));
-  handle('netease:cleanup-playlist', input => netease.cleanupPlaylist(input));
-  handle('netease:check-tracks', async tracks => {
-    if (!Array.isArray(tracks) || !tracks.length || tracks.length > 200) throw new Error('请选择 1–200 首网易云歌曲');
-    const results = await netease.checkTracks(tracks.map(track => track?.url));
-    return Promise.all(results.map(async (result, index) => {
-      if (result.status !== 'invalid') return result;
-      const track = result.track ?? libraryTools.normalizeTrack(tracks[index]);
-      const local = track && await neteaseLocal.find(track).catch(() => null);
-      return local ? { ...result, status: 'valid', reason: 'available' } : result;
-    }));
-  });
-  const syncNeteaseEdit = async edit => {
-    const result = await edit;
-    if (!result.deleted && !result.created) playlistBindings.requestProviderRefresh('netease', result.ids ?? [result.id]);
-    return result;
-  };
-  handle('netease:playlist-tracks', input => syncNeteaseEdit(neteaseRefresh.changeTracks(input)));
-  handle('netease:playlist-manage', input => syncNeteaseEdit(neteaseRefresh.managePlaylist(input)));
-  handle('netease:playlist-move-tracks', input => syncNeteaseEdit(neteaseRefresh.moveTracks(input)));
-  handle('netease:playlist-reorder-tracks', input => syncNeteaseEdit(neteaseRefresh.reorderTracks(input)));
-  handle('netease:lyrics', (url, refresh) => netease.lyrics(url, refresh));
-  handle('lyrics:japanese-readings', lines => require('./japanese-reading.cjs').japaneseReadings(lines));
-  handle('lyrics:study-page', song => studyStore.read(song));
-  handle('lyrics:study-edit', async (edits, importing) => {
-    if (await studyStore.edit(edits, importing === true)) librarySync.studyChanged();
-  });
-  handle('lyrics:study-word', (word, language) => require('./study-dictionary.cjs').lookupStudyWord(word, language));
-  handle('lyrics:study-voice', (word, language) => require('./study-dictionary.cjs').readStudyWord(word, language));
-  handle('lyrics:copy', text => {
-    if (typeof text !== 'string' || !text.trim() || text.length > 600000 || text.includes('\0')) throw new Error('歌词内容无效或过长');
-    clipboard.writeText(text);
-  });
-  handle('netease:comments', input => netease.comments(input));
-  handle('netease:local:status', () => neteaseLocal.warm());
-  handle('netease:local:enabled', enabled => neteaseLocal.setEnabled(enabled));
-  handle('netease:local:scan', () => neteaseLocal.scan());
-  handle('netease:local:add-directory', async () => {
-    const result = await dialog.showOpenDialog(mainWindow, { title: '选择本地音乐文件夹', properties: ['openDirectory'] });
-    return result.canceled ? neteaseLocal.status() : neteaseLocal.addDirectory(result.filePaths[0]);
-  });
-  handle('netease:local:remove-directory', directory => neteaseLocal.removeDirectory(directory));
-  handle('netease:local:open-directory', async directory => {
-    const status = await neteaseLocal.status();
-    if (typeof directory !== 'string' || !status.directories.includes(directory)) throw new Error('音乐文件夹不在索引中');
-    const error = await shell.openPath(directory);
-    if (error) throw new Error('无法打开音乐文件夹');
-  });
-  handle('qqmusic:resolve-link', async input => {
-    const link = await qqMusic.resolveLink(input);
-    if (link?.type === 'playlist') return qqMusicLinks.qqMusicPlaylistUrl('qqmusic-' + link.id);
-    if (link?.type === 'song') return qqMusicLinks.qqMusicSongUrl(link.id);
-    throw new Error('无法解析 QQ 音乐分享链接');
-  });
-  handle('qqmusic:follow-playlist', async (input, expectedAccount) => {
-    const link = await qqMusic.resolveLink(input);
-    if (link?.type !== 'playlist') throw new Error('请粘贴 QQ 音乐歌单链接');
-    const snapshot = await qqMusicAccount.followPlaylist(link.id, expectedAccount, change => librarySync.updateLibrary(change));
-    return { id: 'qqmusic-' + link.id, snapshot };
-  });
-  handle('qqmusic:lookup', (query, page, playlistAction) => qqMusic.lookup(query, page,
-    playlistAction === 'refresh' ? async id => {
-      const result = await readQQMusicSourcePlaylist(id, undefined, true);
-      const { isCurrent, ...playlist } = result;
-      if (!isCurrent()) throw new Error('QQ 音乐账号已变化，请重新刷新');
-      if (!playlist.partial) publishQQMusicBindingSource(id, result);
-      return playlist;
-    } : playlistAction === true ? async id => {
-      const [{ library }, directory] = await Promise.all([
-        librarySync.loadLibrary(), qqMusicAccount.collections().catch(() => null),
-      ]);
-      const followed = library?.playlists.find(list => list.id === 'qqmusic-' + id);
-      if (directory?.items.some(item => item.id === id)) {
-        const selected = followed ? await qqMusicPreferences.qqMusicVisibility.load(directory.accountId) : null;
-        if (!selected || selected.includes(id)) {
-          const result = await qqMusicAccount.playlist(directory.accountId, id);
-          return { ...result, accountPlaylist: { accountId: directory.accountId, playlistId: id } };
-        }
-      }
-      if (followed) return { ...followed, followedPlaylist: true };
-      const result = await qqMusicAccount.readSourcePlaylist(id, undefined, { identifyAccount: true });
-      if (!result || result.id !== 'qqmusic-' + id) throw new Error('无法读取 QQ 音乐歌单');
-      return result;
-    } : undefined));
-  const { createQQMusicPreviewRefresh, createQQMusicRefresh } = await import('../shared/qqmusic-refresh.mjs');
-  const qqMusicPreview = createQQMusicPreviewRefresh(
-    (id, shouldContinue) => readQQMusicSourcePlaylist(id, shouldContinue, true),
-    (result, playlistId) => {
-      const { isCurrent, ...playlist } = result;
-      send('qqmusic:playlist-changed', { accountId: '', playlistId, result: playlist });
-      publishQQMusicBindingSource(playlistId, result);
-    },
-    playlistId => send('qqmusic:playlist-changed', {
-      accountId: '', playlistId, error: 'QQ 音乐歌单更新失败，请稍后重试',
-    }));
-  handle('qqmusic:visible-playlist', (account, id, previewFailed) => {
-    qqMusicAccount.setVisiblePlaylist(account, id);
-    qqMusicPreview.select(account === '' ? id : undefined);
-    if (account === '' && previewFailed === true && typeof id === 'string' && qqMusicLinks.qqMusicPlaylistId('qqmusic-' + id)) {
-      qqMusicRefresh.retryVisiblePreview();
-    }
-    if (typeof account === 'string' && typeof id === 'string' &&
-        qqMusicLinks.qqMusicPlaylistId('qqmusic-' + account) && qqMusicLinks.qqMusicPlaylistId('qqmusic-' + id)) {
-      void qqMusicRefresh.refreshVisibleAccountPlaylist(id, shouldContinue =>
-        qqMusicAccount.playlist(account, id, true, shouldContinue))?.catch(() => {});
-    }
-  });
-  qqMusicRefresh = createQQMusicRefresh({
-    lookup: (url, shouldContinue) => {
-      const link = qqMusicLinks.qqMusicLink(url);
-      return readQQMusicSourcePlaylist(link?.type === 'playlist' ? link.id : '', shouldContinue, true);
-    },
-    loadLibrary: async () => (await librarySync.loadLibrary()).library,
-    updateLibrary: change => librarySync.updateLibrary(change),
-    refreshAccount: qqMusicAccount.refresh,
-    isAccountPlaylist: qqMusicAccount.isAccountPlaylist,
-    guardSourceSnapshot: qqMusicAccount.guardSourceSnapshot,
-    refreshPreview: qqMusicPreview.refresh,
-    onSourceRefreshed: publishQQMusicBindingSource,
-    onFollowedRefresh: (id, failed) => send('qqmusic:followed-refresh', { id, failed }),
-    loadBoundSourceIds: async () => (await playlistBindings.snapshot())
-      .filter(binding => !binding.removed && binding.provider === 'qqmusic').map(binding => binding.sourceId),
+  registerLyricsIpc({
+    handle, studyStore, librarySync,
   });
   const refreshOnlineSourcesIfDue = () => {
     qqMusicRefresh.refreshIfDue();
@@ -1706,14 +1142,11 @@ async function createWindow() {
   });
   powerMonitor.on('resume', refreshOnlineSourcesIfDue);
   mainWindow.once('closed', () => powerMonitor.removeListener('resume', refreshOnlineSourcesIfDue));
-  handle('qqmusic:refresh-playlist', (id, visible) => visible === true ? qqMusicRefresh.refreshVisible(id) : qqMusicRefresh.refresh(id));
   handle('online-sources:reconnected', failedQQRead => {
     qqMusicRefresh.retryAfterReconnect(['account', 'preview', 'both'].includes(failedQQRead) ? failedQQRead : undefined);
     playlistBindings.retryFailedBindings();
     librarySync.retryAfterReconnect();
   });
-  handle('qqmusic:lyrics', (url, refresh) => qqMusic.lyrics(url, refresh));
-  handle('qqmusic:comments', input => qqMusic.comments(input));
   const openRemoteAudio = kind => async (input, requestId, origin) => {
     const track = libraryTools.normalizeTrack(input);
     const isQQMusic = kind === 'qqmusic';
@@ -1778,88 +1211,8 @@ async function createWindow() {
   };
   handle('source:open-netease', openRemoteAudio('netease'));
   handle('source:open-qqmusic', openRemoteAudio('qqmusic'));
-  handle('library:load', async () => {
-    const { library } = await librarySync.loadLibrary();
-    for (const track of library?.playlists.flatMap(item => item.tracks) || []) {
-      if (track.kind === 'local') localAudioFiles.set(track.url, track.localPath);
-    }
-    return library;
-  });
-  handle('library:state:load', async () => {
-    const snapshot = await librarySync.loadLibrary();
-    for (const track of snapshot.library?.playlists.flatMap(item => item.tracks) || []) {
-      if (track.kind === 'local') localAudioFiles.set(track.url, track.localPath);
-    }
-    return snapshot;
-  });
-  handle('library:state:save', (library, base) => librarySync.saveLibrary(library, base));
-  handle('library:append-tracks', (id, tracks) => librarySync.appendTracks(id, tracks));
-  handle('library-sync:status', () => librarySync.status());
-  handle('baidu-drive:status', () => baiduDrive.status());
-  handle('baidu-drive:configure', async input => {
-    const config = checkedBaiduConfig(input), current = await baiduDrive.status();
-    if ((config.clientId !== current.clientId || config.appName !== current.appName) &&
-        (await librarySync.status()).backend === 'baidu') await librarySync.setEnabled(false);
-    return baiduDrive.configure(config);
-  });
-  handle('baidu-drive:login', async () => {
-    await baiduDrive.login(clientId => authorizeBaidu({ BrowserWindow, session, parent: mainWindow, clientId }));
-    await librarySync.configureCloud();
-    return baiduDrive.status();
-  });
-  handle('baidu-drive:enable', () => librarySync.configureCloud());
-  handle('baidu-drive:logout', async () => {
-    if ((await librarySync.status()).backend === 'baidu') await librarySync.setEnabled(false);
-    const result = await baiduDrive.logout();
-    await session.fromPartition('persist:kilikili-baidu-oauth').clearStorageData();
-    return result;
-  });
-  handle('library-sync:choose', async () => {
-    const result = await dialog.showOpenDialog(mainWindow, { title: '选择网盘自动同步的本机文件夹',
-      buttonLabel: '启用并合并歌单', defaultPath: (await librarySync.status()).directory || undefined,
-      properties: ['openDirectory', 'createDirectory'] });
-    return result.canceled ? null : librarySync.configure(result.filePaths[0]);
-  });
-  handle('library-sync:enabled', enabled => librarySync.setEnabled(enabled));
-  handle('library-sync:settings-enabled', enabled => librarySync.setSettingsEnabled(enabled));
-  handle('library-sync:category', (category, enabled) => librarySync.setCategory(category, enabled));
-  handle('library-sync:run', () => librarySync.sync());
-  handle('library-sync:open', async () => {
-    const directory = (await librarySync.status()).directory;
-    if (!directory) throw new Error('请先选择同步文件夹');
-    const error = await shell.openPath(directory);
-    if (error) throw new Error('无法打开同步文件夹');
-  });
-  handle('library:export', async () => {
-    const data = await librarySync.exportLibrary();
-    const result = await dialog.showSaveDialog(mainWindow, { title: '导出歌单到百度网盘或本机',
-      defaultPath: 'kilikili歌单.json', filters: [{ name: 'kilikili 歌单', extensions: ['json'] }] });
-    if (result.canceled || !result.filePath) return false;
-    if (path.extname(result.filePath).toLowerCase() !== '.json') throw new Error('请使用 .json 扩展名保存歌单');
-    await writeLibraryJson(result.filePath, data);
-    return true;
-  });
-  handle('library:import', async () => {
-    const result = await dialog.showOpenDialog(mainWindow, { title: '导入从百度网盘下载的歌单文件',
-      properties: ['openFile'], filters: [{ name: 'kilikili 歌单', extensions: ['json'] }] });
-    if (result.canceled) return false;
-    await librarySync.importLibrary(await readLibraryJson(result.filePaths[0]));
-    return true;
-  });
-  handle('library:import-audio', async () => {
-    const result = await dialog.showOpenDialog(mainWindow, {
-      title: '导入本地歌曲',
-      properties: ['openFile', 'multiSelections'],
-      filters: [{ name: '音频文件', extensions: ['mp3', 'wav', 'm4a', 'aac', 'ogg', 'opus', 'flac'] }],
-    });
-    if (result.canceled) return [];
-    return result.filePaths.map(filePath => {
-      const id = localAudioId(filePath);
-      const track = { url: `kilikili-local:${id}`, kind: 'local', localPath: filePath,
-        title: path.basename(filePath, path.extname(filePath)).slice(0, 300), artist: '', duration: 0, cover: '' };
-      localAudioFiles.set(track.url, filePath);
-      return track;
-    });
+  registerLibraryIpc({
+    handle, mainWindow, localAudioFiles, localAudioId, baiduDrive, librarySync, indexLocalAudio,
   });
   handle('source:open-local', async (filePath, title, identity, requestId, origin) => {
     const resolvedPath = path.resolve(String(filePath || ''));
@@ -2029,7 +1382,7 @@ async function createWindow() {
   handle('app-update:check', updates.check);
   handle('app-update:download', updates.download);
   handle('app-update:install', () => {
-    if (recordingDirty || savingRecording) throw new Error('请先结束并保存录音，再安装更新。');
+    if (capture.isDirty() || capture.isSaving()) throw new Error('请先结束并保存录音，再安装更新。');
     if (closing || mainWindow.isDestroyed()) throw new Error('应用正在关闭，请重新打开后安装。');
     const status = updates.prepareInstall();
     mainWindow.close();
@@ -2055,13 +1408,6 @@ async function createWindow() {
         return popupThemePreference;
       },
     },
-  });
-  handle('library:save', async (library) => {
-    const saved = (await librarySync.saveLibrary(library)).library;
-    for (const track of saved.playlists.flatMap(item => item.tracks)) {
-      if (track.kind === 'local') localAudioFiles.set(track.url, track.localPath);
-    }
-    return saved;
   });
   handle('workspace:load', async () => (workspace = await workspaceStore.load()));
   handle('song-trims:load', () => {
@@ -2105,26 +1451,9 @@ async function createWindow() {
     workspaceRendererReady = true;
     return saved;
   });
-  videoMetadata = createVideoMetadataService({ ...libraryTools, fetch: (url, options) => ses.fetch(url, options) });
-  const { createMetadataPageCache } = await import('../shared/metadata-page-cache.mjs');
-  const douyinMetadata = createMetadataPageCache({ maxPages: 100 });
-  handle('library:metadata', async url => {
-    const canonical = douyin.canonicalDouyinUrl(url);
-    if (!canonical) return videoMetadata.get(url);
-    const cached = douyinMetadata.peek(canonical);
-    if (cached?.fresh) return cached.value;
-    return douyinMetadata.load(canonical, async () => {
-      const metadata = await douyinPlayer.readMetadata(canonical, AbortSignal.timeout(10000)).catch(() => null);
-      return metadata && libraryTools.normalizeTrack({ ...metadata, url: canonical });
-    });
+  await registerVideoIpc({
+    handle, libraryTools, douyin, ses, douyinPlayer,
   });
-  const videoAvailability = createVideoAvailabilityService({ ...libraryTools, fetch: (url, options) => ses.fetch(url, options) });
-  handle('library:check-video', url => {
-    const canonical = douyin.canonicalDouyinUrl(url);
-    return canonical ? douyinPlayer.check(canonical) : videoAvailability.check(url);
-  });
-  const videoComments = createVideoCommentsService({ ...libraryTools, fetch: (url, options) => ses.fetch(url, options) });
-  handle('video:comments', input => videoComments.get(input));
   handle('source:control', async (action, value, requestId) => {
     if (!['toggle', 'play', 'restart', 'pause', 'seek', 'volume', 'loop', 'rate'].includes(action)) return false;
     if (typeof requestId === 'string' && sourceRequestId !== requestId) return false;
@@ -2151,76 +1480,12 @@ async function createWindow() {
     if (result && ['seek', 'pause', 'restart', 'play', 'toggle'].includes(action)) void readSource();
     return result;
   });
-  handle('capture:arm', async () => {
-    await readSource();
-    if (!mediaFrame) throw new Error('请先在视频页面选择并播放伴奏');
-    armedUntil = Date.now() + 5000;
-    return true;
-  });
-  handle('capture:disarm', () => { armedUntil = 0; });
-  handle('microphone:arm', () => { microphoneArmedUntil = Date.now() + 60000; });
-  handle('microphone:disarm', () => { microphoneArmedUntil = 0; });
-  handle('recognition:begin', mode => {
-    if (recordingDirty) throw new Error('请先结束当前录音');
-    return songRecognition.begin(mode);
-  });
-  handle('recognition:cancel', id => songRecognition.cancel(id));
-  handle('recognition:match', (id, samples) => songRecognition.recognize(id, samples));
-  mainWindow.webContents.on('did-start-loading', () => songRecognition.dispose());
-  mainWindow.webContents.on('render-process-gone', () => songRecognition.dispose());
-  mainWindow.on('closed', () => songRecognition.dispose());
-  ipcMain.on('recording:guard', (event, dirty) => {
-    if (trusted(event)) recordingDirty = dirty === true;
-  });
-  handle('recording:save', async (bytes, title) => {
-    if (savingRecording) throw new Error('正在保存录音，请稍候');
-    savingRecording = true;
-    try {
-      return await exportRecording({
-        bytes, title,
-        choosePath: (filename) => dialog.showSaveDialog(mainWindow, {
-          title: '保存录音', defaultPath: path.join(app.getPath('music'), filename),
-          filters: [{ name: 'WAV 音频', extensions: ['wav'] }],
-          properties: ['showOverwriteConfirmation'],
-        }),
-        writeFile: fs.writeFile,
-      });
-    } finally { savingRecording = false; }
-  });
-  handle('audio-download:start', input => audioDownloader.download(input));
-  handle('audio-download:list', details => audioDownloader.list(details === true));
-  handle('audio-download:directory', () => audioDownloader.directory);
-  handle('audio-download:choose-directory', async () => {
-    const choice = await dialog.showOpenDialog(mainWindow, {
-      title: '选择歌曲下载文件夹', defaultPath: audioDownloader.directory,
-      properties: ['openDirectory', 'createDirectory'],
-    });
-    if (choice.canceled || !choice.filePaths[0]) return null;
-    return audioDownloader.setDirectory(choice.filePaths[0]);
-  });
-  handle('audio-download:open-folder', async () => {
-    await fs.mkdir(audioDownloader.directory, { recursive: true });
-    const error = await shell.openPath(audioDownloader.directory);
-    if (error) throw new Error('无法打开下载文件夹');
-  });
-  handle('audio-cache:plan', urls => {
-    if (cacheEnabled && appMode === 'listen') audioCache.plan(urls);
-  });
-  handle('audio-cache:stats', () => audioCache.stats());
-  handle('audio-cache:limit', value => audioCache.setLimitMb(value));
-  handle('audio-cache:clear', () => audioCache.clear());
-  handle('audio-download:cancel', id => {
-    if (typeof id === 'string' && /^[a-zA-Z0-9_-]{1,80}$/.test(id)) audioDownloader.cancel(id);
-  });
-  mainWindow.webContents.on('did-start-loading', () => audioDownloader.cancel());
-  mainWindow.webContents.on('render-process-gone', () => audioDownloader.cancel());
-  mainWindow.on('closed', () => audioDownloader.cancel());
 
   mainWindow.on('close', (event) => {
     if (closing) return;
     event.preventDefault();
-    if (savingRecording) return;
-    if (recordingDirty && dialog.showMessageBoxSync(mainWindow, {
+    if (capture.isSaving()) return;
+    if (capture.isDirty() && dialog.showMessageBoxSync(mainWindow, {
       type: 'warning', title: '录音尚未保存',
       message: '当前录音尚未保存，关闭将丢失这段录音。',
       buttons: ['返回保存', '放弃并关闭'], defaultId: 0, cancelId: 0, noLink: true,
@@ -2232,11 +1497,8 @@ async function createWindow() {
     void taskbarPopup.flushLayout();
     clearInterval(timer);
     clearTimeout(cookieFlushTimer);
-    clearTimeout(douyinAccountTimer);
+    douyinIntegration.dispose();
     bilibiliAccount.dispose();
-    douyinCollections.dispose();
-    douyinComments.dispose();
-    ses.cookies.removeListener('changed', douyinAccountChanged);
     ses.cookies.removeListener('changed', persistCookies);
     void (async () => {
       try {

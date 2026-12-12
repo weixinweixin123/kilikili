@@ -7,7 +7,6 @@ import { isReadableQQMusicDirectory, qqMusicCollection, qqMusicLink, qqMusicMeta
 import { listDouyinCollections, readDouyinCollection, readDouyinCollectionsAccount } from './douyin-collections';
 
 export type Source = 'bilibili' | 'douyin' | 'netease' | 'qqmusic';
-type PublicSource = Exclude<Source, 'douyin'>;
 
 export async function readQQLink(input: string) {
   const link = qqMusicLink(input);

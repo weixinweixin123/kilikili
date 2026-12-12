@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Check, Cloud, Download, HardDrive, Keyboard, LayoutGrid, List, ListMusic, Monitor, Moon, PanelBottom, Play, RefreshCw, Search, Sun, Trash2, Type, UserRound, X, ZoomIn } from 'lucide-react';
-import type { AudioCacheStats, AudioOutputs, EqualizerDeviceProfile, PlaylistDisplay, PlaylistScrollbar, TaskbarPlaylist, Theme, TrackHoverStyle, TrackIndicators, WebTheme } from './types';
-import type { ShufflePrevious } from '../shared/listening.mjs';
+import type { AudioCacheStats, AudioOutputs, EqualizerDeviceProfile, TaskbarPlaylist } from './types';
+import type { Preferences } from './usePreferences';
 import { NeteaseLocalSettings } from './NeteaseLocalSettings';
 import { DownloadSettings } from './DownloadSettings';
 import { TaskbarPopupSettings } from './TaskbarPopupSettings';
@@ -30,51 +30,7 @@ const categories = [
 ] as const;
 
 interface Props {
-  theme: Theme;
-  onThemeChange(theme: Theme): void;
-  fontScale: number;
-  onFontScaleChange(scale: number): void;
-  fontFamily: string;
-  fontFamilySaving: boolean;
-  onFontFamilyChange(family: string): Promise<void>;
-  pageScale: number;
-  onPageScaleChange(scale: number): void;
-  playlistDisplay: PlaylistDisplay;
-  playlistDisplaySaving: boolean;
-  onPlaylistDisplayChange(value: PlaylistDisplay): void;
-  playlistIconButtons: boolean;
-  playlistIconButtonsSaving: boolean;
-  onPlaylistIconButtonsChange(value: boolean): void;
-  neteaseFullPlaylist: boolean;
-  neteaseFullPlaylistSaving: boolean;
-  shufflePlaylistTracks: boolean;
-  shufflePlaylistTracksSaving: boolean;
-  onShufflePlaylistTracksChange(value: boolean): void;
-  onNeteaseFullPlaylistChange(value: boolean): void;
-  trackIndicators: TrackIndicators;
-  trackIndicatorsSaving: boolean;
-  onTrackIndicatorsChange(value: TrackIndicators): void;
-  selectOnTrackLocate: boolean;
-  trackLocateSelectionSaving: boolean;
-  onTrackLocateSelectionChange(value: boolean): void;
-  reorderAnimation: boolean;
-  reorderAnimationSaving: boolean;
-  onReorderAnimationChange(value: boolean): void;
-  trackHoverStyle: TrackHoverStyle;
-  playlistScrollbar: PlaylistScrollbar;
-  scrollbarSaving: boolean;
-  onPlaylistScrollbarChange(value: PlaylistScrollbar): void;
-  trackHoverStyleSaving: boolean;
-  onTrackHoverStyleChange(value: TrackHoverStyle): void;
-  recentPlaylistsFirst: boolean;
-  recentPlaylistsFirstSaving: boolean;
-  onRecentPlaylistsFirstChange(value: boolean): void;
-  skipUnavailable: boolean;
-  skipUnavailableSaving: boolean;
-  onSkipUnavailableChange(value: boolean): void;
-  shufflePrevious: ShufflePrevious;
-  shufflePreviousSaving: boolean;
-  onShufflePreviousChange(value: ShufflePrevious): void;
+  preferences: Preferences;
   volumeLeveling: boolean;
   levelingDisabled: boolean;
   onVolumeLevelingChange(enabled: boolean): void;
@@ -87,12 +43,6 @@ interface Props {
   pauseOnLeaveVideo: boolean;
   playbackSettingsDisabled: boolean;
   onPauseOnLeaveVideoChange(enabled: boolean): void;
-  wheelControls: boolean;
-  wheelControlsSaving: boolean;
-  onWheelControlsChange(enabled: boolean): void;
-  webTheme: WebTheme;
-  webThemeSaving: boolean;
-  onWebThemeChange(theme: WebTheme): void;
   cache: AudioCacheStats | null;
   cacheBusy: boolean;
   onRefreshCache(): void;
@@ -103,24 +53,15 @@ interface Props {
   onTaskbarSettingsActive(active: boolean): void;
 }
 
-export function SettingsPage({ theme, onThemeChange, fontScale, onFontScaleChange, pageScale, onPageScaleChange,
-  fontFamily, fontFamilySaving, onFontFamilyChange,
-  playlistDisplay, playlistDisplaySaving, onPlaylistDisplayChange, trackIndicators, trackIndicatorsSaving, onTrackIndicatorsChange,
-  playlistIconButtons, playlistIconButtonsSaving, onPlaylistIconButtonsChange,
-  neteaseFullPlaylist, neteaseFullPlaylistSaving, onNeteaseFullPlaylistChange,
-  shufflePlaylistTracks, shufflePlaylistTracksSaving, onShufflePlaylistTracksChange,
-  selectOnTrackLocate, trackLocateSelectionSaving, onTrackLocateSelectionChange,
-  reorderAnimation, reorderAnimationSaving, onReorderAnimationChange,
-  trackHoverStyle, trackHoverStyleSaving, onTrackHoverStyleChange,
-  playlistScrollbar, scrollbarSaving, onPlaylistScrollbarChange,
-  recentPlaylistsFirst, recentPlaylistsFirstSaving, onRecentPlaylistsFirstChange,
-  skipUnavailable, skipUnavailableSaving, onSkipUnavailableChange,
-  shufflePrevious, shufflePreviousSaving, onShufflePreviousChange,
-  wheelControls, wheelControlsSaving, onWheelControlsChange,
+export function SettingsPage({ preferences,
   volumeLeveling, levelingDisabled, onVolumeLevelingChange, pauseOnLeaveVideo, playbackSettingsDisabled, onPauseOnLeaveVideoChange,
   equalizer, onEqualizerChange, equalizerOutputs, equalizerDevices, equalizerDevicesReady, onDeviceEqualizerChange,
-  webTheme, webThemeSaving, onWebThemeChange, cache, cacheBusy, onRefreshCache, onClearCache, onSaveCacheLimit, onOpenDownloads,
+  cache, cacheBusy, onRefreshCache, onClearCache, onSaveCacheLimit, onOpenDownloads,
   taskbarPlaylists, onTaskbarSettingsActive }: Props) {
+  const { values, saving, change } = preferences;
+  const { theme, fontScale, pageScale, fontFamily, webTheme, playlistDisplay, trackIndicators,
+    playlistIconButtons, neteaseFullPlaylist, shufflePlaylistTracks, selectOnTrackLocate, reorderAnimation,
+    trackHoverStyle, playlistScrollbar, recentPlaylistsFirst, skipUnavailable, shufflePrevious, wheelControls } = values;
   const [clearing, setClearing] = useState(false);
   const [cacheLimitDraft, setCacheLimitDraft] = useState<string | null>(null);
   const [query, setQuery] = useState('');
@@ -142,7 +83,7 @@ export function SettingsPage({ theme, onThemeChange, fontScale, onFontScaleChang
     const normalized = Math.round(Math.max(0.75, Math.min(1.5, value)) * 100) / 100;
     pageScaleDraftRef.current = normalized;
     setPageScaleDraft(normalized);
-    if (normalized !== pageScale) onPageScaleChange(normalized);
+    if (normalized !== pageScale) change('pageScale', normalized);
   }
   function schedulePageScale(value: number) {
     const normalized = Math.round(Math.max(0.75, Math.min(1.5, value)) * 100) / 100;
@@ -210,7 +151,7 @@ export function SettingsPage({ theme, onThemeChange, fontScale, onFontScaleChang
       <AccountSettings />
       <SettingsGroup id="settings-appearance-title" title="外观">
         <SettingsRow searchText={`应用字体 字体选择 字体样式 字形 font family 微软雅黑 宋体 楷体 黑体 系统字体 ${fontFamily}`}>
-          <FontSettings value={fontFamily} saving={fontFamilySaving} onChange={onFontFamilyChange} />
+          <FontSettings value={fontFamily} saving={Boolean(saving.fontFamily)} onChange={family => change('fontFamily', family)} />
         </SettingsRow>
         <SettingsRow searchText="页面缩放 整体大小 比例 zoom">
           <div className="settings-label"><strong>页面缩放</strong></div>
@@ -233,17 +174,17 @@ export function SettingsPage({ theme, onThemeChange, fontScale, onFontScaleChang
           <div className="settings-font-size">
             <Type size={15} aria-hidden="true" />
             <input aria-label="字体大小" type="range" min="0.8" max="1.3" step="0.05" value={fontScale}
-              onChange={event => onFontScaleChange(Number(event.target.value))} />
+              onChange={event => change('fontScale', Number(event.target.value))} />
             <output>{Math.round(fontScale * 100)}%</output>
           </div>
         </SettingsRow>
         <SettingsRow searchText="颜色主题 选择 kilikili 的显示外观 浅色 深色 黑色 白色 暗色 夜间模式">
           <div className="settings-label"><strong>颜色主题</strong><span>选择 kilikili 的显示外观</span></div>
           <div className="settings-segmented" role="group" aria-label="颜色主题">
-            <button aria-pressed={theme === 'light'} className={theme === 'light' ? 'active' : ''} onClick={() => onThemeChange('light')}>
+            <button aria-pressed={theme === 'light'} className={theme === 'light' ? 'active' : ''} onClick={() => change('theme', 'light')}>
               <Sun size={15} />浅色{theme === 'light' && <Check size={13} />}
             </button>
-            <button aria-pressed={theme === 'dark'} className={theme === 'dark' ? 'active' : ''} onClick={() => onThemeChange('dark')}>
+            <button aria-pressed={theme === 'dark'} className={theme === 'dark' ? 'active' : ''} onClick={() => change('theme', 'dark')}>
               <Moon size={15} />深色{theme === 'dark' && <Check size={13} />}
             </button>
           </div>
@@ -257,7 +198,7 @@ export function SettingsPage({ theme, onThemeChange, fontScale, onFontScaleChang
               { value: 'hidden', label: '始终隐藏' },
             ] as const).map(({ value, label }) => <button key={value} type="button"
               className={playlistScrollbar === value ? 'active' : ''} aria-pressed={playlistScrollbar === value}
-              disabled={scrollbarSaving} onClick={() => onPlaylistScrollbarChange(value)}>{label}</button>)}
+              disabled={saving.playlistScrollbar} onClick={() => change('playlistScrollbar', value)}>{label}</button>)}
           </div>
         </SettingsRow>
         <SettingsRow searchText="视频网页外观 B站 哔哩哔哩 bilibili 抖音 douyin 跟随应用 浅色 深色 黑色 白色 暗色 夜间模式">
@@ -265,8 +206,8 @@ export function SettingsPage({ theme, onThemeChange, fontScale, onFontScaleChang
           <div className="settings-segmented settings-web-theme" role="group" aria-label="视频网页外观">
             {([{ value: 'app', label: '跟随应用', icon: Monitor }, { value: 'light', label: '浅色', icon: Sun },
               { value: 'dark', label: '深色', icon: Moon }] as const).map(({ value, label, icon: Icon }) =>
-              <button key={value} aria-pressed={webTheme === value} disabled={webThemeSaving}
-                className={webTheme === value ? 'active' : ''} onClick={() => onWebThemeChange(value)}>
+              <button key={value} aria-pressed={webTheme === value} disabled={saving.webTheme}
+                className={webTheme === value ? 'active' : ''} onClick={() => change('webTheme', value)}>
                 <Icon size={15} />{label}
               </button>)}
           </div>
@@ -277,32 +218,32 @@ export function SettingsPage({ theme, onThemeChange, fontScale, onFontScaleChang
         <SettingsRow searchText="进入歌单时打乱歌曲 歌单 随机展示 歌曲顺序 洗牌">
           <div className="settings-label"><strong>进入歌单时打乱歌曲</strong><span>适用于我的歌单、网易云和 QQ 音乐歌单。关闭后恢复原顺序。</span></div>
           <button className={`toggle ${shufflePlaylistTracks ? 'on' : ''}`} role="switch" aria-label="进入歌单时打乱歌曲"
-            aria-checked={shufflePlaylistTracks} disabled={shufflePlaylistTracksSaving}
-            onClick={() => onShufflePlaylistTracksChange(!shufflePlaylistTracks)}><span /></button>
+            aria-checked={shufflePlaylistTracks} disabled={saving.shufflePlaylistTracks}
+            onClick={() => change('shufflePlaylistTracks', !shufflePlaylistTracks)}><span /></button>
         </SettingsRow>
         <SettingsRow searchText="歌单操作按钮 风格 显示 默认 极简 图标 文字 工具栏">
           <div className="settings-label"><strong>歌单操作按钮</strong></div>
           <div className="settings-segmented" role="group" aria-label="歌单操作按钮">
             <button aria-pressed={!playlistIconButtons} className={!playlistIconButtons ? 'active' : ''}
-              disabled={playlistIconButtonsSaving} onClick={() => onPlaylistIconButtonsChange(false)}>默认</button>
+              disabled={saving.playlistIconButtons} onClick={() => change('playlistIconButtons', false)}>默认</button>
             <button aria-pressed={playlistIconButtons} className={playlistIconButtons ? 'active' : ''}
-              disabled={playlistIconButtonsSaving} onClick={() => onPlaylistIconButtonsChange(true)}>极简</button>
+              disabled={saving.playlistIconButtons} onClick={() => change('playlistIconButtons', true)}>极简</button>
           </div>
         </SettingsRow>
         <SettingsRow searchText="本地 原生 我的歌单 历史播放 网易云 QQ 音乐 在线歌曲列表 分页 页码 整张歌单 不分页 50 首 连续滚动" className="settings-playlist-display">
           <div className="settings-label"><strong>歌单分页</strong><span>适用于我的歌单、网易云和 QQ 音乐歌单</span></div>
           <div className="settings-segmented" role="group" aria-label="歌单分页">
             <button aria-pressed={!neteaseFullPlaylist} className={!neteaseFullPlaylist ? 'active' : ''}
-              disabled={neteaseFullPlaylistSaving} onClick={() => onNeteaseFullPlaylistChange(false)}>每页 50 首</button>
+              disabled={saving.neteaseFullPlaylist} onClick={() => change('neteaseFullPlaylist', false)}>每页 50 首</button>
             <button aria-pressed={neteaseFullPlaylist} className={neteaseFullPlaylist ? 'active' : ''}
-              disabled={neteaseFullPlaylistSaving} onClick={() => onNeteaseFullPlaylistChange(true)}>整张歌单</button>
+              disabled={saving.neteaseFullPlaylist} onClick={() => change('neteaseFullPlaylist', true)}>整张歌单</button>
           </div>
         </SettingsRow>
         <SettingsRow searchText="最近播放的歌单置顶 歌单排序 按播放时间 自动排序 最近使用">
           <div className="settings-label"><strong>最近播放的歌单置顶</strong><span>播放后将歌单移到列表顶部，关闭后恢复手动顺序。</span></div>
           <button className={`toggle ${recentPlaylistsFirst ? 'on' : ''}`} role="switch" aria-label="最近播放的歌单置顶"
-            aria-checked={recentPlaylistsFirst} disabled={recentPlaylistsFirstSaving}
-            onClick={() => onRecentPlaylistsFirstChange(!recentPlaylistsFirst)}><span /></button>
+            aria-checked={recentPlaylistsFirst} disabled={saving.recentPlaylistsFirst}
+            onClick={() => change('recentPlaylistsFirst', !recentPlaylistsFirst)}><span /></button>
         </SettingsRow>
         <SettingsRow searchText="歌曲悬停样式 歌单 鼠标 高亮 轻移 掠光 轻跳 跳跃 动效 动画 关闭" className="settings-playlist-display">
           <div className="settings-label"><strong>歌曲悬停样式</strong></div>
@@ -314,15 +255,15 @@ export function SettingsPage({ theme, onThemeChange, fontScale, onFontScaleChang
               { value: 'bounce', label: '轻跳' },
               { value: 'off', label: '关闭' },
             ] as const).map(({ value, label }) => <button key={value} className={trackHoverStyle === value ? 'active' : ''}
-              type="button" aria-pressed={trackHoverStyle === value} disabled={trackHoverStyleSaving}
-              onClick={() => onTrackHoverStyleChange(value)}>{label}</button>)}
+              type="button" aria-pressed={trackHoverStyle === value} disabled={saving.trackHoverStyle}
+              onClick={() => change('trackHoverStyle', value)}>{label}</button>)}
           </div>
         </SettingsRow>
         <SettingsRow searchText="拖动排序动效 歌单 歌曲 移动 避让 动画 排列 拖拽">
           <div className="settings-label"><strong>拖动排序动效</strong></div>
           <button className={`toggle ${reorderAnimation ? 'on' : ''}`} role="switch" aria-label="拖动排序动效"
-            aria-checked={reorderAnimation} disabled={reorderAnimationSaving}
-            onClick={() => onReorderAnimationChange(!reorderAnimation)}><span /></button>
+            aria-checked={reorderAnimation} disabled={saving.reorderAnimation}
+            onClick={() => change('reorderAnimation', !reorderAnimation)}><span /></button>
         </SettingsRow>
         {([{ key: 'local', label: '本地歌单' }, { key: 'netease', label: '在线歌单' }] as const).map(({ key, label }) =>
           <SettingsRow searchText={`${label} ${key === 'local' ? '普通歌单 我的歌单' : ''} 展示方式 封面列表 封面平铺 极简列表 无封面 视图 排列`} className="settings-playlist-display" key={key}>
@@ -331,15 +272,15 @@ export function SettingsPage({ theme, onThemeChange, fontScale, onFontScaleChang
               {([{ value: 'list', label: '封面列表', icon: ListMusic }, { value: 'tile', label: '封面平铺', icon: LayoutGrid },
                 { value: 'minimal', label: '极简列表', icon: List }] as const)
                 .map(({ value, label: modeLabel, icon: Icon }) => <button key={value} aria-pressed={playlistDisplay[key] === value}
-                  disabled={playlistDisplaySaving} className={playlistDisplay[key] === value ? 'active' : ''}
-                  onClick={() => onPlaylistDisplayChange({ ...playlistDisplay, [key]: value })}><Icon size={15} />{modeLabel}</button>)}
+                  disabled={saving.playlistDisplay} className={playlistDisplay[key] === value ? 'active' : ''}
+                  onClick={() => change('playlistDisplay', { ...playlistDisplay, [key]: value })}><Icon size={15} />{modeLabel}</button>)}
             </div>
           </SettingsRow>)}
         <SettingsRow searchText="定位歌曲时选中 点击底栏歌名 跳转 高亮 选择 自动选中 正在播放">
           <div className="settings-label"><strong>定位歌曲时选中</strong></div>
           <button className={`toggle ${selectOnTrackLocate ? 'on' : ''}`} role="switch" aria-label="定位歌曲时选中"
-            aria-checked={selectOnTrackLocate} disabled={trackLocateSelectionSaving}
-            onClick={() => onTrackLocateSelectionChange(!selectOnTrackLocate)}><span /></button>
+            aria-checked={selectOnTrackLocate} disabled={saving.selectOnTrackLocate}
+            onClick={() => change('selectOnTrackLocate', !selectOnTrackLocate)}><span /></button>
         </SettingsRow>
       </SettingsGroup>
 
@@ -349,8 +290,8 @@ export function SettingsPage({ theme, onThemeChange, fontScale, onFontScaleChang
           <SettingsRow searchText={`${label} ${name} 图标 ${key === 'source' ? 'B站 网易云 本地 来源' : '下载状态'}`} key={key}>
             <div className="settings-label"><strong>{label}</strong></div>
             <button className={`toggle ${trackIndicators[key] ? 'on' : ''}`} role="switch" aria-label={name}
-              aria-checked={trackIndicators[key]} disabled={trackIndicatorsSaving}
-              onClick={() => onTrackIndicatorsChange({ ...trackIndicators, [key]: !trackIndicators[key] })}><span /></button>
+              aria-checked={trackIndicators[key]} disabled={saving.trackIndicators}
+              onClick={() => change('trackIndicators', { ...trackIndicators, [key]: !trackIndicators[key] })}><span /></button>
           </SettingsRow>)}
       </SettingsGroup>
 
@@ -360,21 +301,21 @@ export function SettingsPage({ theme, onThemeChange, fontScale, onFontScaleChang
           <div className="settings-segmented" role="group" aria-label="随机播放时的上一首">
             {([{ value: 'history', label: '回到上一首已播歌曲' }, { value: 'random', label: '再随机选一首' }] as const)
               .map(({ value, label }) => <button key={value} aria-pressed={shufflePrevious === value}
-                className={shufflePrevious === value ? 'active' : ''} disabled={shufflePreviousSaving}
-                onClick={() => onShufflePreviousChange(value)}>{label}</button>)}
+                className={shufflePrevious === value ? 'active' : ''} disabled={saving.shufflePrevious}
+                onClick={() => change('shufflePrevious', value)}>{label}</button>)}
           </div>
         </SettingsRow>
         <SettingsRow searchText="自动跳过失效歌曲 网易云 QQ 音乐 抖音 版权 下架 试听 无法播放">
           <div className="settings-label"><strong>自动跳过无法播放的歌曲</strong><span>平台确认歌曲受限、仅可试听或视频已失效时，继续播放下一首。</span></div>
           <button className={`toggle ${skipUnavailable ? 'on' : ''}`} role="switch" aria-label="自动跳过无法播放的歌曲"
-            aria-checked={skipUnavailable} disabled={skipUnavailableSaving}
-            onClick={() => onSkipUnavailableChange(!skipUnavailable)}><span /></button>
+            aria-checked={skipUnavailable} disabled={saving.skipUnavailable}
+            onClick={() => change('skipUnavailable', !skipUnavailable)}><span /></button>
         </SettingsRow>
         <SettingsRow searchText="滚轮控制音量和进度 倍速 鼠标 滑条 快进 快退 任务栏">
           <div className="settings-label"><strong>播放控件滚轮调节</strong><span>悬停在音量条、进度条或倍速按钮和滑块上滚动鼠标滚轮</span></div>
           <button className={`toggle ${wheelControls ? 'on' : ''}`} role="switch" aria-label="播放控件滚轮调节"
-            aria-checked={wheelControls} disabled={wheelControlsSaving}
-            onClick={() => onWheelControlsChange(!wheelControls)}><span /></button>
+            aria-checked={wheelControls} disabled={saving.wheelControls}
+            onClick={() => change('wheelControls', !wheelControls)}><span /></button>
         </SettingsRow>
         <SettingsRow searchText="离开视频页时暂停播放 退出视频 B站">
           <div className="settings-label"><strong>离开视频页时暂停播放</strong></div>

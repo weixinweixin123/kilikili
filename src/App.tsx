@@ -1,16 +1,10 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import {
-  ArrowLeft, ArrowUpRight, AudioLines, ChartNoAxesColumn, Clock3, Download, Check, HardDrive, Headphones, Heart, House, Info, ListPlus, LoaderCircle, ListMusic, ListX, MoreHorizontal, Trash2,
-  Copy, Import, Link2, Maximize, MessageCircle, Mic2, Minus, Music2, PanelTop, Pause, Pencil, Play, Plus, Settings, Square,
-  RectangleHorizontal, RefreshCcw, Repeat1, RotateCcw, Scissors, Search, Video,
-  SkipBack, SkipForward, Sparkles, Volume2, VolumeX, X,
-} from 'lucide-react';
+import { ArrowLeft, ArrowUpRight, AudioLines, ChartNoAxesColumn, Clock3, Download, Check, HardDrive, Headphones, Heart, House, Info, ListPlus, LoaderCircle, ListMusic, MoreHorizontal, Copy, Maximize, MessageCircle, Mic2, Minus, Music2, PanelTop, Pause, Play, Plus, Settings, Square, RectangleHorizontal, RefreshCcw, Repeat1, RotateCcw, Scissors, Search, Video, SkipBack, SkipForward, Sparkles, Volume2, VolumeX, X } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { KaraokeAudio } from './audio';
-import { normalizeEqualizer, type EqualizerSettings } from '../shared/equalizer.mjs';
 import { SingingRecorder } from './recorder.mjs';
 import { RecordingPanel } from './RecordingPanel';
-import { PlaylistAction, PlaylistDialog, PlaylistIconButtons, PlaylistSidebar, PlaylistView, TrashView, type LibraryDialog, type TrackReveal } from './MusicLibrary';
+import { PlaylistDialog, PlaylistIconButtons, PlaylistSidebar, PlaylistView, TrashView, type LibraryDialog, type TrackReveal } from './MusicLibrary';
 import { PlaylistBindingsDialog } from './PlaylistBindingsDialog';
 import { PlaylistCleanupDialog } from './PlaylistCleanupDialog';
 import { MultiPlaylistDialog, type PlaylistChoice } from './MultiPlaylistDialog';
@@ -19,36 +13,37 @@ import { useEventCallback } from './useEventCallback';
 import { useListeningQueue } from './useListeningQueue';
 import type { PlaylistPlaybackOptions } from './useListeningQueue';
 import { PlaybackQueue } from './PlaybackQueue';
-import { PlaylistPagination } from './PlaylistPagination';
 import { CommentButton, CommentsPanel, useCommentTotal } from './CommentsPanel';
 import { NETEASE_PLAYLIST_PAGE_SIZE, neteaseSongId } from '../shared/netease.mjs';
 import { usePlaylistTrackOrder } from './usePlaylistTrackOrder';
 import { ActionMenu } from './ActionMenu';
-import type { AudioOutputs, AudioSettings, EqualizerDeviceProfile, PlaylistScrollbar, StartupSettings, SyncedSettings, TrackHoverStyle } from './types';
+import type { StartupSettings, SyncedSettings } from './types';
 import { PlaybackSeekBar } from './SeekBar';
 import { createPlaybackSource } from './playback-source';
 import { TaskbarPlaybackSync } from './TaskbarPlaybackSync';
 import { stepVolume, useRangeWheel } from './useRangeWheel';
 import { NeteasePage, type NeteaseMixDirectory, type NeteasePlayablePlaylist, type NeteasePlaylistAccess } from './NeteasePage';
 import { QQMusicSidebar } from './QQMusicSidebar';
-import { OnlinePlaylistPicker } from './NeteasePlaylistPicker';
-import { moveNeteaseCollection, sortNeteaseCollections } from '../shared/netease-order.mjs';
 import { isPlayMode, PlaybackModeSelect } from './PlaybackModeSelect';
 import { PlaybackRateControl } from './PlaybackRateControl';
 import { SongTrimDialog } from './SongTrimDialog';
 import { songTrimRange, type SongTrim } from '../shared/song-trim.mjs';
 import { isMusicProvider, SearchProviderSelect, type SearchProvider } from './SearchProviderSelect';
 import { douyinCover, douyinShareUrl, isDouyinUrl } from '../shared/douyin.mjs';
-import { QQ_MUSIC_SEARCH_PAGE_SIZE, qqMusicLink, qqMusicPlaylistId, qqMusicPlaylistUrl, qqMusicSongId } from '../shared/qqmusic.mjs';
-import { followedQQMusicRefreshError, updateFollowedQQMusicFailures } from '../shared/qqmusic-refresh.mjs';
-import { applyTheme } from './theme';
-import { fontStack } from '../shared/fonts.mjs';
-import { formatTime, isBilibiliUrl, songQuery } from '../shared/bilibili.mjs';
+import { qqMusicLink, qqMusicPlaylistId, qqMusicPlaylistUrl, qqMusicSongId } from '../shared/qqmusic.mjs';
+import { isBilibiliUrl, songQuery } from '../shared/bilibili.mjs';
 import { applyTrackEdits, canonicalVideoUrl, canonicalWebVideoUrl, findTrackInPlaylists, hasTrackLyrics, isDouyinTrack, isWebVideoTrack, libraryTrackEdits, normalizeTrack, trackIdentity, videoCover, TRASH_PLAYLIST_ID } from '../shared/library.mjs';
 import type { Playlist, VideoTrack } from '../shared/library.mjs';
-import { mergePlaylistsForPlayback, normalizePlaylistOrigin, normalizeShufflePrevious, normalizeWorkspace, PLAYBACK_HISTORY_ID, queuePlaylistOrigin, recordPlaylistPlay, sortRecentlyPlayedPlaylists } from '../shared/listening.mjs';
-import type { PlaylistOrigin, PlaylistOrigins, ShufflePrevious } from '../shared/listening.mjs';
-import type { AudioCacheStats, AudioDownloadProgress, BrowserState, GlobalShortcutAction, NeteaseCollection, PlaylistDisplay, PlayMode, Presentation, QQMusicDirectory, QQMusicPlaylistUpdate, QQMusicPreference, RecentTrack, Theme, WebTheme, TaskbarAction, TaskbarRequest, TaskbarState, TrackIndicators, WorkspaceState } from './types';
+import { mergePlaylistsForPlayback, normalizePlaylistOrigin, normalizeWorkspace, PLAYBACK_HISTORY_ID, queuePlaylistOrigin, recordPlaylistPlay, sortRecentlyPlayedPlaylists } from '../shared/listening.mjs';
+import type { PlaylistOrigin, PlaylistOrigins } from '../shared/listening.mjs';
+import type { BrowserState, GlobalShortcutAction, NeteaseCollection, PlayMode, Presentation, RecentTrack, TaskbarAction, TaskbarRequest, TaskbarState, WorkspaceState } from './types';
+
+import { usePreferences } from './usePreferences';
+import { usePlaybackHistory } from './usePlaybackHistory';
+import { useDownloads } from './useDownloads';
+import { useAudioSettings } from './useAudioSettings';
+import { useQQMusic } from './useQQMusic';
+import { QQMusicPage } from './QQMusicPage';
 
 const SettingsPage = lazy(() => import('./SettingsPage').then(module => ({ default: module.SettingsPage })));
 const LyricsPage = lazy(() => import('./LyricsPage').then(module => ({ default: module.LyricsPage })));
@@ -79,64 +74,15 @@ function IconButton({ icon: Icon, label, active, className = '', ...props }:
 }
 
 export function App({ initialSettings, initialNotice = '' }: { initialSettings: StartupSettings; initialNotice?: string }) {
-  const [theme, setTheme] = useState(initialSettings.theme);
-  const [fontScale, setFontScale] = useState(initialSettings.fontScale);
-  const [fontFamily, setFontFamily] = useState(initialSettings.fontFamily);
-  const [fontFamilySaving, setFontFamilySaving] = useState(false);
-  const [pageScale, setPageScale] = useState(initialSettings.pageScale);
-  const [webTheme, setWebTheme] = useState(initialSettings.webTheme);
-  const [webThemeSaving, setWebThemeSaving] = useState(false);
-  const [playlistDisplay, setPlaylistDisplay] = useState(initialSettings.playlistDisplay);
-  const [playlistDisplaySaving, setPlaylistDisplaySaving] = useState(false);
-  const [playlistIconButtons, setPlaylistIconButtons] = useState(initialSettings.playlistIconButtons);
-  const [playlistIconButtonsSaving, setPlaylistIconButtonsSaving] = useState(false);
-  const [neteaseFullPlaylist, setNeteaseFullPlaylist] = useState(initialSettings.neteaseFullPlaylist);
-  const [neteaseFullPlaylistSaving, setNeteaseFullPlaylistSaving] = useState(false);
-  const [shufflePlaylistTracks, setShufflePlaylistTracks] = useState(initialSettings.shufflePlaylistTracks);
-  const [shufflePlaylistTracksSaving, setShufflePlaylistTracksSaving] = useState(false);
+  const [notice, setNotice] = useState(initialNotice);
+  const inform = useCallback((message: string) => setNotice(message), []);
+  const fail = useCallback((error: unknown) => inform(error instanceof Error ? error.message.replace(/^Error invoking remote method '[^']+': Error: /, '') : '操作失败，请重试'), [inform]);
+  const preferences = usePreferences(initialSettings, fail);
+  const { pageScale, playlistDisplay, trackIndicators, playlistIconButtons, neteaseFullPlaylist,
+    shufflePlaylistTracks, selectOnTrackLocate, reorderAnimation, playlistScrollbar, trackHoverStyle,
+    recentPlaylistsFirst, skipUnavailable, shufflePrevious, wheelControls } = preferences.values;
   const [localPlaylistVisit, setLocalPlaylistVisit] = useState(0);
-  const [trackIndicators, setTrackIndicators] = useState(initialSettings.trackIndicators);
-  const [trackIndicatorsSaving, setTrackIndicatorsSaving] = useState(false);
-  const [selectOnTrackLocate, setSelectOnTrackLocate] = useState(initialSettings.selectOnTrackLocate);
-  const [trackLocateSelectionSaving, setTrackLocateSelectionSaving] = useState(false);
-  const [reorderAnimation, setReorderAnimation] = useState(initialSettings.reorderAnimation);
-  const [reorderAnimationSaving, setReorderAnimationSaving] = useState(false);
-  const [trackHoverStyle, setTrackHoverStyle] = useState(initialSettings.trackHoverStyle);
-  const [trackHoverStyleSaving, setTrackHoverStyleSaving] = useState(false);
-  const [playlistScrollbar, setPlaylistScrollbar] = useState(initialSettings.playlistScrollbar);
-  const [scrollbarSaving, setScrollbarSaving] = useState(false);
-  useEffect(() => {
-    if (playlistScrollbar !== 'auto') return;
-    const timers = new Map<HTMLElement, number>();
-    function showScrollbar(event: Event) {
-      const panel = event.target;
-      if (!(panel instanceof HTMLElement) || !panel.matches('.listen-sidebar-scroll, .playlist-page')) return;
-      if (!timers.has(panel)) panel.classList.add('is-scrolling');
-      window.clearTimeout(timers.get(panel));
-      timers.set(panel, window.setTimeout(() => {
-        panel.classList.remove('is-scrolling');
-        timers.delete(panel);
-      }, 800));
-    }
-    document.addEventListener('scroll', showScrollbar, { capture: true, passive: true });
-    return () => {
-      document.removeEventListener('scroll', showScrollbar, true);
-      for (const [panel, timer] of timers) {
-        window.clearTimeout(timer);
-        panel.classList.remove('is-scrolling');
-      }
-    };
-  }, [playlistScrollbar]);
-  const [recentPlaylistsFirst, setRecentPlaylistsFirst] = useState(initialSettings.recentPlaylistsFirst);
-  const [recentPlaylistsFirstSaving, setRecentPlaylistsFirstSaving] = useState(false);
   const [recentPlaylistIds, setRecentPlaylistIds] = useState<string[]>([]);
-  const [skipUnavailable, setSkipUnavailable] = useState(initialSettings.skipUnavailable);
-  const [skipUnavailableSaving, setSkipUnavailableSaving] = useState(false);
-  const [shufflePrevious, setShufflePrevious] = useState(initialSettings.shufflePrevious);
-  const [shufflePreviousSaving, setShufflePreviousSaving] = useState(false);
-  const [wheelControls, setWheelControls] = useState(initialSettings.wheelControls);
-  const [wheelControlsSaving, setWheelControlsSaving] = useState(false);
-  const [themeSaving, setThemeSaving] = useState(false);
   const engine = useMemo(() => new KaraokeAudio(), []);
   const recorder = useMemo(() => new SingingRecorder(), []);
   const [recordingActive, setRecordingActive] = useState(false);
@@ -151,30 +97,6 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
   const [recognitionOpen, setRecognitionOpen] = useState(false);
   const closeRecognition = useCallback(() => setRecognitionOpen(false), []);
   const [neteaseSearch, setNeteaseSearch] = useState<{ query: string; revision: number } | null>(null);
-  const [qqSearch, setQQSearch] = useState<{ query: string; revision: number; accountId?: string; playlistId?: string } | null>(null);
-  const [qqDirectory, setQQDirectory] = useState<QQMusicDirectory>();
-  const [qqDirectoryError, setQQDirectoryError] = useState('');
-  const [qqDirectoryAttempt, setQQDirectoryAttempt] = useState(0);
-  const [qqDirectoryReading, setQQDirectoryReading] = useState(false);
-  const qqDirectoryAttemptHandled = useRef(0);
-  const [qqSyncError, setQQSyncError] = useState('');
-  const [qqPreferences, setQQPreferences] = useState<{ id: string; selected: string[] | null; order: string[] }>();
-  const [qqPreferenceError, setQQPreferenceError] = useState('');
-  const [qqPreferenceAttempt, setQQPreferenceAttempt] = useState(0);
-  const [qqPickerAccount, setQQPickerAccount] = useState('');
-  const [qqOrderSaving, setQQOrderSaving] = useState(false);
-  const [qqImporting, setQQImporting] = useState(false);
-  const [qqFollowing, setQQFollowing] = useState(false);
-  const [qqResults, setQQResults] = useState<Playlist & { partial?: boolean; page?: number; hasMore?: boolean } | null>(null);
-  const [qqAccountSyncing, setQQAccountSyncing] = useState(false);
-  const [qqLoading, setQQLoading] = useState(false);
-  const [qqError, setQQError] = useState('');
-  const qqSearchRequest = useRef(0);
-  const qqPublishedPlaylist = useRef<Extract<QQMusicPlaylistUpdate, { result: Playlist }> | null>(null);
-  const [qqPlaylistVisit, setQQPlaylistVisit] = useState(0);
-  const [qqRefreshing, setQQRefreshing] = useState('');
-  const [qqFollowedFailures, setQQFollowedFailures] = useState(() => new Set<string>());
-  const qqRefreshes = useRef(new Map<string, Promise<void>>());
   const [playback] = useState(createPlaybackSource);
   const source = useSyncExternalStore(playback.subscribe, playback.read);
   const { playing } = source;
@@ -186,32 +108,22 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
   const [opening, setOpening] = useState(false);
   const [processing, setProcessing] = useState(false);
   const [pitch, setPitch] = useState(0);
-  const [volume, setVolume] = useState(0.75);
-  const [muted, setMuted] = useState(false);
-  const [volumeLeveling, setVolumeLeveling] = useState(false);
-  const [defaultEqualizer, setDefaultEqualizer] = useState(() => normalizeEqualizer(null));
-  const [audioOutputs, setAudioOutputs] = useState<AudioOutputs | null>(null);
-  const [equalizerDevices, setEqualizerDevices] = useState<EqualizerDeviceProfile[]>([]);
-  const [equalizerDevicesReady, setEqualizerDevicesReady] = useState(false);
-  const equalizerDeviceRevision = useRef(0);
-  const outputId = audioOutputs?.currentId;
-  const equalizer = equalizerDevices.find(profile => profile.id === outputId)?.settings ?? defaultEqualizer;
-  const pendingEqualizer = useRef<EqualizerSettings | null>(null);
+  const {
+    volume, muted, changeVolume, audioSettingsReady, volumeLeveling, setVolumeLeveling,
+    pauseOnLeaveVideo, setPauseOnLeaveVideo, defaultEqualizer, equalizer, outputId, audioOutputs,
+    equalizerDevices, equalizerDevicesReady, changeEqualizer, changeDeviceEqualizer, acceptSyncedAudio,
+  } = useAudioSettings(fail);
   const [equalizerCaptureFailed, setEqualizerCaptureFailed] = useState(false);
-  const [pauseOnLeaveVideo, setPauseOnLeaveVideo] = useState(false);
   const [audioConnected, setAudioConnected] = useState(false);
-  const [audioSettingsReady, setAudioSettingsReady] = useState(!bridge);
   const volumeRange = useRangeWheel(wheelControls && audioSettingsReady, direction => {
     const current = muted ? 0 : volume;
     const next = stepVolume(current, direction);
     if (next !== current) changeVolume(next);
   });
-  const savedAudioSettings = useRef<Omit<AudioSettings, 'equalizer'> | null>(null);
   const [repeat, setRepeat] = useState(false);
   const [presentation, setPresentation] = useState<Presentation>('page');
   const [displayBusy, setDisplayBusy] = useState(false);
   const [windowMaximized, setWindowMaximized] = useState(false);
-  const [notice, setNotice] = useState(initialNotice);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [appMode, setAppMode] = useState<AppMode>('karaoke');
   const [listeningMounted, setListeningMounted] = useState(false);
@@ -241,37 +153,10 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
   const [lyricsDisplayBusy, setLyricsDisplayBusy] = useState(false);
   const [inspiration, setInspiration] = useState(false);
   const inspirationTrigger = useRef<HTMLButtonElement>(null);
-  const [audioDownload, setAudioDownload] = useState<(AudioDownloadProgress & { title: string; canceling?: boolean; queue?: { index: number; total: number } }) | null>(null);
-  const downloadId = useRef('');
-  const downloadCanceled = useRef(false);
-  const [downloadedUrls, setDownloadedUrls] = useState<Set<string>>(() => new Set());
-  const [downloadedVideoUrls, setDownloadedVideoUrls] = useState<Set<string>>(() => new Set());
-  useEffect(() => {
-    if (!bridge) return;
-    let active = true, revision = 0;
-    const refresh = () => {
-      const request = ++revision;
-      void bridge.listDownloadedAudio(true).then(({ urls, videoUrls }) => {
-        if (active && request === revision) {
-          setDownloadedUrls(new Set(urls));
-          setDownloadedVideoUrls(new Set(videoUrls));
-        }
-      }).catch(() => { if (active) setNotice('下载记录读取失败，请检查下载文件夹'); });
-    };
-    const off = bridge.onDownloadedAudioChanged(refresh);
-    window.addEventListener('focus', refresh);
-    refresh();
-    return () => { active = false; off(); window.removeEventListener('focus', refresh); };
-  }, []);
-  useEffect(() => {
-    const off = bridge?.onAudioDownloadProgress(progress => {
-      setAudioDownload(current => current?.id === progress.id ? { ...current, ...progress } : current);
-    });
-    return () => {
-      off?.(); downloadCanceled.current = true;
-      if (downloadId.current) void bridge?.cancelAudioDownload(downloadId.current);
-    };
-  }, []);
+  const {
+    audioDownload, downloadedUrls, downloadedVideoUrls, downloadSong, downloadSongs, cancelAudioDownload,
+    cacheStats, cacheBusy, refreshCacheStats, clearCache, setCacheLimit,
+  } = useDownloads(inform, fail);
   const [footerMenu, setFooterMenu] = useState<{ x: number; y: number } | null>(null);
   const [songTrims, setSongTrims] = useState<Record<string, SongTrim>>();
   const [trimTarget, setTrimTarget] = useState<{ track: VideoTrack; alias?: string; originalDuration: number } | null>(null);
@@ -282,8 +167,6 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
     void bridge?.loadSongTrims?.().then(value => { if (active && !received) setSongTrims(value); }).catch(() => {});
     return () => { active = false; off?.(); };
   }, []);
-  const [cacheStats, setCacheStats] = useState<AudioCacheStats | null>(null);
-  const [cacheBusy, setCacheBusy] = useState(false);
   const [workspaceReady, setWorkspaceReady] = useState(false);
   const [workspaceLoaded, setWorkspaceLoaded] = useState(false);
   const [pausedPlayback, setPausedPlayback] = useState<WorkspaceState['playback']>(null);
@@ -299,7 +182,6 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
   const title = source.title || '未选择视频';
   const displayTitle = source.title ? songQuery(title) || title : title;
 
-  const inform = useCallback((message: string) => setNotice(message), []);
   const closeLibraryDialog = useCallback(() => setLibraryDialog(null), []);
   const closeFooterMenu = useCallback(() => setFooterMenu(null), []);
   const closeQueue = useCallback(() => setQueueOpen(false), []);
@@ -321,7 +203,7 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
     setLyricsTarget(null);
     setInspiration(false);
     setSettingsOpen(true);
-    try { setCacheStats(await bridge?.audioCacheStats() || null); } catch (error) { fail(error); }
+    await refreshCacheStats();
   }, []);
   const library = useMusicLibrary(source, inform);
   const [preferredPlaybackRate, setPreferredPlaybackRate] = useState<number>();
@@ -335,57 +217,8 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
     });
     return () => { active = false; };
   }, []);
-  const [playlistPlayCounts, setPlaylistPlayCounts] = useState<ReadonlyMap<string, number>>();
-  useEffect(() => {
-    if (!bridge?.loadPlaylistPlayCounts) return;
-    let active = true;
-    const off = bridge.onPlaylistPlay((id, plays) => {
-      if (active) setPlaylistPlayCounts(current => new Map(current).set(id, plays));
-    });
-    void bridge.loadPlaylistPlayCounts().then(entries => {
-      if (!active || !Array.isArray(entries)) return;
-      setPlaylistPlayCounts(current => {
-        const counts = new Map(entries);
-        // A playback or sync event may have arrived after the main process took this snapshot.
-        for (const [id, plays] of current ?? []) counts.set(id, plays);
-        return counts;
-      });
-    }).catch(error => console.error('无法读取歌单播放次数', error));
-    return () => { active = false; off(); };
-  }, []);
-  const [historyTracks, setHistoryTracks] = useState<VideoTrack[]>([]);
-  const [historyReady, setHistoryReady] = useState(!bridge);
-  const [historyError, setHistoryError] = useState('');
   const historySelected = library.selectedId === PLAYBACK_HISTORY_ID;
-  const [historyRequested, setHistoryRequested] = useState(false);
-  useEffect(() => {
-    if (!bridge?.loadPlaybackHistory || !workspaceLoaded || historyRequested) return;
-    if (historySelected) { setHistoryRequested(true); return; }
-    if (window.requestIdleCallback) {
-      const idle = window.requestIdleCallback(() => setHistoryRequested(true), { timeout: 1000 });
-      return () => window.cancelIdleCallback(idle);
-    }
-    const timer = window.setTimeout(() => setHistoryRequested(true), 0);
-    return () => window.clearTimeout(timer);
-  }, [workspaceLoaded, historySelected, historyRequested]);
-  useEffect(() => {
-    if (!historyRequested || !bridge?.loadPlaybackHistory) return;
-    let active = true;
-    let received = false;
-    const accept = (tracks: VideoTrack[]) => {
-      if (!active) return;
-      setHistoryTracks(Array.isArray(tracks) ? tracks : []);
-      setHistoryReady(true);
-      setHistoryError('');
-    };
-    const off = bridge.onPlaybackHistoryChanged(tracks => { received = true; accept(tracks); });
-    void bridge.loadPlaybackHistory().then(tracks => {
-      if (!received) accept(tracks);
-    }).catch(() => {
-      if (active && !received) setHistoryError('无法读取播放历史');
-    });
-    return () => { active = false; off(); };
-  }, [historyRequested]);
+  const { playlistPlayCounts, historyTracks, historyReady, historyError } = usePlaybackHistory(workspaceLoaded, historySelected);
   const trackEdits = useMemo(() => libraryTrackEdits(library.library), [library.library]);
   const historyPlaylist = useMemo<Playlist>(() => ({ id: PLAYBACK_HISTORY_ID, name: '历史播放',
     tracks: historyTracks.map(track => applyTrackEdits(track, trackEdits)) }), [historyTracks, trackEdits]);
@@ -395,36 +228,25 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
   useEffect(() => {
     if (visibleBindingPlaylist) void bridge?.refreshOpenedPlaylistBindings(visibleBindingPlaylist).catch(() => {});
   }, [visibleBindingPlaylist]);
-  const followedQQPlaylistId = qqSearch ? !qqSearch.accountId && qqResults?.id : library.selected.id;
-  const qqSavedPlaylist = qqMusicPlaylistId(followedQQPlaylistId)
-    ? library.library.playlists.find(item => item.id === followedQQPlaylistId) : undefined;
-  const qqFollowedError = qqSavedPlaylist && qqFollowedFailures.has(qqSavedPlaylist.id) ? followedQQMusicRefreshError : '';
-  useEffect(() => bridge?.onFollowedQQMusicRefresh?.(({ id, failed }) => {
-    setQQFollowedFailures(previous => updateFollowedQQMusicFailures(previous, id, failed));
-  }), []);
-  const visibleFollowedQQPlaylist = appMode === 'listen' && listenPage === 'qqmusic' ? qqSavedPlaylist?.id : undefined;
-  useEffect(() => {
-    if (visibleFollowedQQPlaylist) void bridge?.refreshQQMusicPlaylist(visibleFollowedQQPlaylist, true).catch(() => {});
-  }, [visibleFollowedQQPlaylist, qqPlaylistVisit]);
-  const qqDisplayedPlaylist = useMemo(() => {
-    const playlist = qqSavedPlaylist ?? (qqSearch ? qqResults : null);
-    return playlist && { ...playlist, tracks: playlist.tracks.map(track => applyTrackEdits(track, trackEdits)) };
-  }, [qqSavedPlaylist, qqSearch, qqResults, trackEdits]);
-  const qqWorkspaceAccount = listenPage === 'qqmusic' ? qqSearch?.accountId : undefined;
-  const qqWorkspacePlaylist = qqWorkspaceAccount ? qqSearch?.playlistId : undefined;
-  const qqPlaylistView = Boolean(qqMusicPlaylistId(qqDisplayedPlaylist?.id));
-  const qqSearchLink = qqSearch && qqMusicLink(qqSearch.query);
-  const qqPublicPlaylistId = qqSearch && !qqSearch.accountId && !qqSavedPlaylist
-    ? qqMusicPlaylistId(qqResults?.id) || (qqSearchLink?.type === 'playlist' ? qqSearchLink.id : '') : '';
-  const qqKeywordSearch = qqSearch && !qqSearchLink ? qqSearch : null;
-  const qqSearchPage = qqKeywordSearch ? qqResults?.page : undefined;
-  const qqDisplayTracks = usePlaylistTrackOrder(qqDisplayedPlaylist?.tracks, listenPage === 'qqmusic' && qqPlaylistView && shufflePlaylistTracks,
-    `${qqDisplayedPlaylist?.id ?? ''}:${qqSearch?.revision ?? qqPlaylistVisit}`);
-  const [qqPagePlaylist, setQQPagePlaylist] = useState<{ source: Playlist; playlist: Playlist }>();
-  const qqPaginated = qqPlaylistView && !neteaseFullPlaylist;
-  const qqInspirationPlaylist = qqPaginated
-    ? (qqPagePlaylist?.source === qqDisplayedPlaylist ? qqPagePlaylist?.playlist : undefined)
-    : qqDisplayedPlaylist;
+  const qq = useQQMusic({
+    library, trackEdits, appMode, listenPage, neteaseFullPlaylist, shufflePlaylistTracks, selectOnTrackLocate,
+    recentPlaylistsFirst, recentPlaylistIds, settingsOpen, taskbarPlaylistSettingsOpen, inform, fail, setTrackReveal,
+    isCurrentPage: () => layoutState.current.listenPage === 'qqmusic',
+    onPlaylistSelect: id => onPlaylistSelect(id),
+    closePanels() { setLyricsTarget(null); setCommentsTarget(null); setQueueOpen(false); },
+    showPage() {
+      setSearchProvider('qqmusic'); setSettingsOpen(false); setInspiration(false); setListenPage('qqmusic');
+    },
+  });
+  const {
+    qqInspirationPlaylist, searchQQMusic, qqWorkspaceAccount, qqWorkspacePlaylist, qqDisplayedPlaylist,
+    qqDirectory, setQQPickerAccount, qqVisiblePlaylistIds, qqVisibleItems, containsQQAccountPlaylist,
+    qqAccountId, readQQAccountPlaylist, qqResults, qqSavedPlaylist, qqSearch, openQQMusic, refreshQQMusic,
+    qqDirectoryError, qqSyncError, qqAccountSyncing, pinnedQQIds, qqPreferenceError, activeQQPreferences,
+    qqOrderSaving, visibleQQPreview, qqPickerAccount, qqLoading, qqOwnedPlaylist, retryQQDirectory,
+    syncQQAccountPlaylists, reorderQQPlaylist, followQQMusic, openQQAccountPlaylist, qqPaginated,
+    qqDirectoryReading, showAccountPlaylist, retryQQPreferences,
+  } = qq;
   const inspirationPlaylist = listenPage === 'qqmusic' ? qqInspirationPlaylist : listenPage === 'netease' ? neteasePlaylist
     : displayedPlaylist.id !== TRASH_PLAYLIST_ID ? displayedPlaylist : null;
   const inspirationTracks = useMemo(() => inspiration ? (inspirationPlaylist?.tracks || []).map((track, index) => ({ track, index })) : [],
@@ -481,202 +303,9 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
     return () => { active = false; };
   }, [source.available, sourceVideoUrl, sourceCover]);
   useEffect(() => { void bridge?.setMode(appMode).catch(error => inform(error instanceof Error ? error.message : '模式切换失败')); }, [appMode, inform]);
-  const fail = (error: unknown) => inform(error instanceof Error ? error.message.replace(/^Error invoking remote method '[^']+': Error: /, '') : '操作失败，请重试');
   const openDouyinVideo = useEventCallback((track: VideoTrack) => {
     void bridge?.openDouyinVideo(track.url).catch(fail);
   });
-
-  async function selectTheme(next: Theme) {
-    if (themeSaving) return;
-    if (next === theme) return;
-    setThemeSaving(true);
-    setTheme(next);
-    applyTheme(next);
-    try {
-      if (bridge) await bridge.saveTheme(next);
-      else localStorage.setItem('kilikili:theme', next);
-    } catch (error) {
-      setTheme(theme);
-      applyTheme(theme);
-      fail(error);
-    } finally { setThemeSaving(false); }
-  }
-
-  function changeFontScale(next: number) {
-    const normalized = Math.round(Math.max(0.8, Math.min(1.3, next)) * 100) / 100;
-    setFontScale(normalized);
-    document.documentElement.style.setProperty('--font-scale', String(normalized));
-    if (bridge) void bridge.saveFontScale(normalized).catch(fail);
-    else try { localStorage.setItem('kilikili:font-scale', String(normalized)); } catch { /* Browser preview settings are optional. */ }
-  }
-
-  async function changeFontFamily(next: string) {
-    if (fontFamilySaving || next === fontFamily) return;
-    setFontFamilySaving(true);
-    setFontFamily(next);
-    document.documentElement.style.setProperty('--app-font-family', fontStack(next));
-    try {
-      if (bridge) await bridge.saveFontFamily(next);
-      else localStorage.setItem('kilikili:font-family', next);
-    } catch (error) {
-      setFontFamily(fontFamily);
-      document.documentElement.style.setProperty('--app-font-family', fontStack(fontFamily));
-      fail(error);
-      throw error;
-    } finally { setFontFamilySaving(false); }
-  }
-
-  function changePageScale(next: number) {
-    const normalized = Math.round(Math.max(0.75, Math.min(1.5, next)) * 100) / 100;
-    setPageScale(normalized);
-    if (bridge) void bridge.savePageScale(normalized).catch(fail);
-    else {
-      document.documentElement.style.zoom = String(normalized);
-      document.documentElement.style.setProperty('--page-scale', String(normalized));
-      try { localStorage.setItem('kilikili:page-scale', String(normalized)); } catch { /* Browser preview settings are optional. */ }
-    }
-  }
-
-  async function selectWebTheme(next: WebTheme) {
-    if (webThemeSaving || next === webTheme) return;
-    setWebThemeSaving(true);
-    setWebTheme(next);
-    try {
-      if (bridge) await bridge.saveWebTheme(next);
-      else localStorage.setItem('kilikili:web-theme', next);
-    } catch (error) { setWebTheme(webTheme); fail(error); }
-    finally { setWebThemeSaving(false); }
-  }
-
-  async function selectPlaylistDisplay(next: PlaylistDisplay) {
-    if (playlistDisplaySaving || next.local === playlistDisplay.local && next.netease === playlistDisplay.netease) return;
-    setPlaylistDisplaySaving(true);
-    setPlaylistDisplay(next);
-    try {
-      if (bridge) await bridge.savePlaylistDisplay(next, playlistDisplay);
-      else localStorage.setItem('kilikili:playlist-display', JSON.stringify(next));
-    } catch (error) { setPlaylistDisplay(playlistDisplay); fail(error); }
-    finally { setPlaylistDisplaySaving(false); }
-  }
-
-  async function selectTrackIndicators(next: TrackIndicators) {
-    if (trackIndicatorsSaving || next.source === trackIndicators.source && next.download === trackIndicators.download) return;
-    setTrackIndicatorsSaving(true);
-    setTrackIndicators(next);
-    try {
-      if (bridge) await bridge.saveTrackIndicators(next, trackIndicators);
-      else localStorage.setItem('kilikili:track-indicators', JSON.stringify(next));
-    } catch (error) { setTrackIndicators(trackIndicators); fail(error); }
-    finally { setTrackIndicatorsSaving(false); }
-  }
-  async function selectPlaylistIconButtons(next: boolean) {
-    if (playlistIconButtonsSaving || next === playlistIconButtons) return;
-    setPlaylistIconButtonsSaving(true);
-    try {
-      if (bridge) await bridge.savePlaylistIconButtons(next);
-      else localStorage.setItem('kilikili:playlist-icon-buttons', String(next));
-      setPlaylistIconButtons(next);
-    } catch (error) { fail(error); }
-    finally { setPlaylistIconButtonsSaving(false); }
-  }
-  async function selectNeteaseFullPlaylist(next: boolean) {
-    if (neteaseFullPlaylistSaving || next === neteaseFullPlaylist) return;
-    setNeteaseFullPlaylistSaving(true);
-    try {
-      if (bridge) await bridge.saveNeteaseFullPlaylist(next);
-      else localStorage.setItem('kilikili:netease-full-playlist', String(next));
-      setNeteaseFullPlaylist(next);
-    } catch (error) { fail(error); }
-    finally { setNeteaseFullPlaylistSaving(false); }
-  }
-  async function selectShufflePlaylistTracks(next: boolean) {
-    if (shufflePlaylistTracksSaving || next === shufflePlaylistTracks) return;
-    setShufflePlaylistTracksSaving(true);
-    try {
-      if (bridge) await bridge.saveShufflePlaylistTracks(next);
-      else localStorage.setItem('kilikili:shuffle-playlist-tracks', String(next));
-      setShufflePlaylistTracks(next);
-    } catch (error) { fail(error); }
-    finally { setShufflePlaylistTracksSaving(false); }
-  }
-  async function selectTrackLocateSelection(next: boolean) {
-    if (trackLocateSelectionSaving || next === selectOnTrackLocate) return;
-    setTrackLocateSelectionSaving(true);
-    setSelectOnTrackLocate(next);
-    try {
-      if (bridge) await bridge.saveTrackLocateSelection(next);
-      else localStorage.setItem('kilikili:select-on-track-locate', String(next));
-    } catch (error) { setSelectOnTrackLocate(selectOnTrackLocate); fail(error); }
-    finally { setTrackLocateSelectionSaving(false); }
-  }
-  async function selectReorderAnimation(next: boolean) {
-    if (reorderAnimationSaving || next === reorderAnimation) return;
-    setReorderAnimationSaving(true);
-    setReorderAnimation(next);
-    try {
-      if (bridge) await bridge.saveReorderAnimation(next);
-      else localStorage.setItem('kilikili:reorder-animation', String(next));
-    } catch (error) { setReorderAnimation(reorderAnimation); fail(error); }
-    finally { setReorderAnimationSaving(false); }
-  }
-  async function selectPlaylistScrollbar(next: PlaylistScrollbar) {
-    if (scrollbarSaving || next === playlistScrollbar) return;
-    setScrollbarSaving(true);
-    try {
-      if (bridge) await bridge.savePlaylistScrollbar(next);
-      else localStorage.setItem('kilikili:playlist-scrollbar', next);
-      setPlaylistScrollbar(next);
-    } catch (error) { fail(error); }
-    finally { setScrollbarSaving(false); }
-  }
-  async function selectTrackHoverStyle(next: TrackHoverStyle) {
-    if (trackHoverStyleSaving || next === trackHoverStyle) return;
-    setTrackHoverStyleSaving(true);
-    try {
-      if (bridge) await bridge.saveTrackHoverStyle(next);
-      else localStorage.setItem('kilikili:track-hover-style', next);
-      setTrackHoverStyle(next);
-    } catch (error) { fail(error); }
-    finally { setTrackHoverStyleSaving(false); }
-  }
-  async function selectRecentPlaylistsFirst(next: boolean) {
-    if (recentPlaylistsFirstSaving) return;
-    setRecentPlaylistsFirstSaving(true);
-    try {
-      if (bridge) await bridge.saveRecentPlaylistsFirst(next);
-      else localStorage.setItem('kilikili:recent-playlists-first', String(next));
-      setRecentPlaylistsFirst(next);
-    } catch (error) { fail(error); }
-    finally { setRecentPlaylistsFirstSaving(false); }
-  }
-  async function selectSkipUnavailable(next: boolean) {
-    if (skipUnavailableSaving) return;
-    setSkipUnavailableSaving(true);
-    try {
-      if (bridge) await bridge.saveSkipUnavailable(next);
-      else localStorage.setItem('kilikili:skip-unavailable', String(next));
-      setSkipUnavailable(next);
-    } catch (error) { fail(error); }
-    finally { setSkipUnavailableSaving(false); }
-  }
-  async function selectShufflePrevious(next: ShufflePrevious) {
-    setShufflePreviousSaving(true);
-    try {
-      if (bridge) await bridge.saveShufflePrevious(next);
-      else localStorage.setItem('kilikili:shuffle-previous', next);
-      setShufflePrevious(next);
-    } catch (error) { fail(error); }
-    finally { setShufflePreviousSaving(false); }
-  }
-  async function selectWheelControls(next: boolean) {
-    setWheelControlsSaving(true);
-    try {
-      if (bridge) await bridge.saveWheelControls(next);
-      else localStorage.setItem('kilikili:wheel-controls', String(next));
-      setWheelControls(next);
-    } catch (error) { fail(error); }
-    finally { setWheelControlsSaving(false); }
-  }
 
   useEffect(() => {
     if (!notice) return;
@@ -695,119 +324,17 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
   }, []);
 
   useEffect(() => {
-    if (!bridge) return;
-    let active = true;
-    bridge.loadAudioSettings().then((settings) => {
-      if (!active) return;
-      savedAudioSettings.current = settings;
-      setVolume(settings.volume);
-      setMuted(settings.muted);
-      setVolumeLeveling(settings.volumeLeveling === true);
-      setDefaultEqualizer(normalizeEqualizer(settings.equalizer));
-      setPauseOnLeaveVideo(settings.pauseOnLeaveVideo === true);
-      setAudioSettingsReady(true);
-    }).catch((error) => {
-      if (active) fail(error);
-    });
-    return () => { active = false; };
-  }, [inform]);
-
-  useEffect(() => {
-    if (!bridge) return;
-    let active = true, reading = false, previous = '';
-    void bridge.loadEqualizerDevices().then(profiles => {
-      if (active) { setEqualizerDevices(profiles); setEqualizerDevicesReady(true); }
-    }).catch(error => { if (active) fail(error); });
-    async function refreshOutputs() {
-      if (!bridge || reading) return;
-      reading = true;
-      try {
-        const outputs = await bridge.listAudioOutputs();
-        const signature = JSON.stringify(outputs);
-        if (active && previous !== signature) { previous = signature; setAudioOutputs(outputs); }
-      } catch { /* Keep the last confirmed endpoint through transient Windows audio service failures. */ }
-      finally { reading = false; }
-    }
-    void refreshOutputs();
-    const timer = window.setInterval(refreshOutputs, 1500);
-    window.addEventListener('focus', refreshOutputs);
-    navigator.mediaDevices?.addEventListener('devicechange', refreshOutputs);
-    return () => {
-      active = false;
-      window.clearInterval(timer);
-      window.removeEventListener('focus', refreshOutputs);
-      navigator.mediaDevices?.removeEventListener('devicechange', refreshOutputs);
-    };
-  }, []);
-
-  useEffect(() => {
-    if (audioSettingsReady && bridge) {
-      const next = { volume, muted, volumeLeveling, pauseOnLeaveVideo };
-      const previous = savedAudioSettings.current;
-      const patch = Object.fromEntries((Object.keys(next) as (keyof typeof next)[])
-        .filter(key => !previous || previous[key] !== next[key]).map(key => [key, next[key]]));
-      savedAudioSettings.current = next;
-      if (Object.keys(patch).length) void bridge.saveAudioSettings(patch).catch(fail);
-    }
-  }, [volume, muted, volumeLeveling, pauseOnLeaveVideo, audioSettingsReady]);
-
-  useEffect(() => {
     if (!bridge?.onSyncedSettingsChanged) return;
     let active = true, received = false;
     const accept = (settings: SyncedSettings) => {
       if (!active) return;
-      setTheme(settings.theme); applyTheme(settings.theme);
-      setFontScale(settings.fontScale);
-      document.documentElement.style.setProperty('--font-scale', String(settings.fontScale));
-      setFontFamily(settings.fontFamily);
-      document.documentElement.style.setProperty('--app-font-family', fontStack(settings.fontFamily));
-      setPageScale(settings.pageScale); setWebTheme(settings.webTheme);
-      setPlaylistDisplay(settings.playlistDisplay); setTrackIndicators(settings.trackIndicators);
-      setSelectOnTrackLocate(settings.selectOnTrackLocate); setReorderAnimation(settings.reorderAnimation);
-      setPlaylistIconButtons(settings.playlistIconButtons); setNeteaseFullPlaylist(settings.neteaseFullPlaylist);
-      setShufflePlaylistTracks(settings.shufflePlaylistTracks); setTrackHoverStyle(settings.trackHoverStyle);
-      setPlaylistScrollbar(settings.playlistScrollbar);
-      setRecentPlaylistsFirst(settings.recentPlaylistsFirst); setSkipUnavailable(settings.skipUnavailable);
-      setShufflePrevious(normalizeShufflePrevious(settings.shufflePrevious));
-      setWheelControls(settings.wheelControls);
-      if (savedAudioSettings.current) savedAudioSettings.current = { ...savedAudioSettings.current,
-        volumeLeveling: settings.volumeLeveling, pauseOnLeaveVideo: settings.pauseOnLeaveVideo };
-      setVolumeLeveling(settings.volumeLeveling); setPauseOnLeaveVideo(settings.pauseOnLeaveVideo);
-      if (settings.equalizer && !pendingEqualizer.current) setDefaultEqualizer(settings.equalizer);
+      preferences.acceptSynced(settings);
+      acceptSyncedAudio(settings);
     };
     const off = bridge.onSyncedSettingsChanged(settings => { received = true; accept(settings); });
     void bridge.loadSyncedSettings().then(settings => { if (!received) accept(settings); }).catch(fail);
     return () => { active = false; off(); };
   }, []);
-
-  function changeEqualizer(value: EqualizerSettings) {
-    setDefaultEqualizer(value);
-    if (!bridge) return;
-    pendingEqualizer.current = value;
-    void bridge.saveAudioSettings({ equalizer: value }).catch(fail).finally(() => {
-      if (pendingEqualizer.current === value) pendingEqualizer.current = null;
-    });
-  }
-
-  function changeDeviceEqualizer(id: string, settings: EqualizerSettings | null) {
-    if (!bridge || !equalizerDevicesReady) return;
-    const device = audioOutputs?.devices.find(device => device.id === id) ?? equalizerDevices.find(device => device.id === id);
-    if (!device) return;
-    setEqualizerDevices(previous => {
-      if (!settings) return previous.filter(profile => profile.id !== id);
-      const profile = { id, name: device.name, settings };
-      return previous.some(saved => saved.id === id)
-        ? previous.map(saved => saved.id === id ? profile : saved) : [...previous, profile];
-    });
-    const revision = ++equalizerDeviceRevision.current;
-    const desktop = bridge;
-    void desktop.saveEqualizerDevice(id, settings).catch(error => {
-      fail(error);
-      return desktop.loadEqualizerDevices();
-    }).then(saved => {
-      if (equalizerDeviceRevision.current === revision) setEqualizerDevices(saved);
-    }).catch(fail);
-  }
 
   useEffect(() => {
     if (!bridge) return;
@@ -986,9 +513,6 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
   const recentNeteaseIds = useMemo(() => recentPlaylistsFirst
     ? recentPlaylistIds.filter(id => id.startsWith('netease:')).map(id => id.slice('netease:'.length)) : [],
   [recentPlaylistIds, recentPlaylistsFirst]);
-  const recentQQIds = useMemo(() => recentPlaylistsFirst ? recentPlaylistIds.map(qqMusicPlaylistId).filter(Boolean) : [],
-    [recentPlaylistIds, recentPlaylistsFirst]);
-  const pinnedQQIds = useMemo(() => new Set(recentQQIds), [recentQQIds]);
   const activePlaylist = listening.queue?.playlistId === PLAYBACK_HISTORY_ID ? historyPlaylist
     : library.library.playlists.find(playlist => playlist.id === listening.queue?.playlistId) || displayedPlaylist;
   const selectBrowsedVideo = useRef<(url: string) => void>(() => {});
@@ -1105,15 +629,6 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
   const taskbarLocked = trackSelectionLocked || switchingTrack;
   const taskbarCanSkip = appMode === 'listen' && !recordingActive && !recordingPage && Boolean(listening.queue?.tracks.length);
   const taskbarPlayMode = appMode === 'listen' ? listening.playMode : null;
-  const qqAccountId = qqDirectory?.accountId ?? '';
-  const activeQQPreferences = qqAccountId && qqPreferences?.id === qqAccountId ? qqPreferences : undefined;
-  const qqManualItems = useMemo(() => {
-    if (!activeQQPreferences || !qqDirectory) return [];
-    const selected = activeQQPreferences.selected && new Set(activeQQPreferences.selected);
-    return sortNeteaseCollections(qqDirectory.items.filter(item => !selected || selected.has(item.id)), activeQQPreferences.order);
-  }, [activeQQPreferences, qqDirectory]);
-  const qqVisibleItems = useMemo(() => sortRecentlyPlayedPlaylists(qqManualItems, recentQQIds), [qqManualItems, recentQQIds]);
-  const qqVisiblePlaylistIds = useMemo(() => new Set(qqVisibleItems.map(item => `qqmusic-${item.id}`)), [qqVisibleItems]);
   const taskbarPlaylists = useMemo(() => library.ready
     ? sortRecentlyPlayedPlaylists([
       ...library.library.playlists.filter(list => !qqVisiblePlaylistIds.has(list.id))
@@ -1196,8 +711,7 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
           try {
             const result = await readQQAccountPlaylist(qqAccountId, qqId);
             if (performance.now() >= deadline || !result.tracks.length || !commitTaskbarPlaylist(result, revision)) return false;
-            setQQSearch({ query: qqMusicPlaylistUrl(result.id), revision: ++qqSearchRequest.current, accountId: qqAccountId, playlistId: qqId });
-            setQQResults(result); setQQLoading(false); setQQError(''); setQQPickerAccount('');
+            showAccountPlaylist(result, qqId);
             setLyricsTarget(null); setCommentsTarget(null); setSettingsOpen(false); setInspiration(false); setQueueOpen(false);
             setListenPage('qqmusic'); setSearchProvider('qqmusic');
             return true;
@@ -1454,282 +968,6 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
     playPlaylist(playlist, index, options);
   }
 
-  async function searchQQMusic(input: string, { page, accountPlaylist, refresh = false, revealTrack, revealFallback }: {
-    page?: number; accountPlaylist?: { accountId: string; playlistId: string }; refresh?: boolean; revealTrack?: VideoTrack;
-    revealFallback?: ReturnType<typeof findTrackInPlaylists>;
-  } = {}) {
-    let query = input.trim();
-    if (!query) return;
-    const opening = page === undefined && !refresh;
-    const revision = ++qqSearchRequest.current;
-    const publishedAtStart = qqPublishedPlaylist.current;
-    const newerPlaylist = () => {
-      const published = qqPublishedPlaylist.current;
-      if (published && published !== publishedAtStart && published.accountId === accountPlaylist?.accountId &&
-          published.playlistId === accountPlaylist.playlistId) return published.result;
-    };
-    if (opening) {
-      setQQSearch({ query, revision, ...accountPlaylist });
-      setQQResults(null);
-      setSearchProvider('qqmusic');
-      setSettingsOpen(false); setInspiration(false); setListenPage('qqmusic');
-    }
-    setQQLoading(true); setQQError('');
-    function revealInFallback() {
-      if (!revealFallback || layoutState.current.listenPage !== 'qqmusic') return false;
-      onPlaylistSelect(revealFallback.playlist.id);
-      setTrackReveal({ playlistId: revealFallback.playlist.id, url: revealFallback.track.url, select: selectOnTrackLocate });
-      return true;
-    }
-    try {
-      if (!bridge) throw new Error('请在桌面版中搜索 QQ 音乐');
-      if (opening && !accountPlaylist && qqMusicLink(query)?.type === 'short') {
-        query = await bridge.resolveQQMusicLink(query);
-        if (qqSearchRequest.current !== revision) return;
-        setQQSearch({ query, revision });
-      }
-      const received: Awaited<ReturnType<typeof bridge.qqMusicLookup>> = accountPlaylist
-        ? await bridge.qqMusicAccountPlaylist(accountPlaylist.accountId, accountPlaylist.playlistId, refresh)
-        : await bridge.qqMusicLookup(query, page ?? 1, refresh ? 'refresh' : opening);
-      if (qqSearchRequest.current !== revision) return;
-      if (received.followedPlaylist) {
-        if (!revealTrack) { openQQMusic(received.id); return; }
-        const location = findTrackInPlaylists([received], revealTrack);
-        if (location) {
-          openQQMusic(received.id);
-          setTrackReveal({ playlistId: received.id, url: location.track.url, select: selectOnTrackLocate });
-        } else if (!revealInFallback()) {
-          openQQMusic(received.id);
-          inform('当前歌曲已不在这张 QQ 音乐歌单中');
-        }
-        return;
-      }
-      if (received.accountPlaylist) setQQSearch({ query, revision, ...received.accountPlaylist });
-      const published = newerPlaylist();
-      const result = published ?? received;
-      if (!published) {
-        setQQResults(previous => {
-          if (!refresh || !result.partial || previous?.id !== result.id) return result;
-          return accountPlaylist ? { ...result, tracks: previous.tracks } : previous;
-        });
-        if (refresh && result.partial && !accountPlaylist) setQQError('平台只返回了部分歌曲，请稍后重试');
-      }
-      if (revealTrack) {
-        const location = findTrackInPlaylists([result], revealTrack);
-        if (location) setTrackReveal({ playlistId: result.id, url: location.track.url, select: selectOnTrackLocate });
-        else if (!revealInFallback()) inform('当前歌曲已不在这张 QQ 音乐歌单中');
-      }
-    } catch (error) {
-      if (qqSearchRequest.current === revision && !newerPlaylist() && !revealInFallback()) setQQError(error instanceof Error
-        ? error.message.replace(/^Error invoking remote method '[^']+': Error: /, '') : 'QQ 音乐加载失败');
-    } finally {
-      if (qqSearchRequest.current === revision) setQQLoading(false);
-    }
-  }
-
-  const openQQMusic = useEventCallback((playlistId?: string) => {
-    setQQPickerAccount('');
-    qqSearchRequest.current++;
-    setQQSearch(null); setQQResults(null); setQQLoading(false); setQQError('');
-    setLyricsTarget(null); setCommentsTarget(null); setSettingsOpen(false); setInspiration(false); setQueueOpen(false);
-    if (playlistId) { library.select(playlistId); setQQPlaylistVisit(visit => visit + 1); }
-    else {
-      library.select('favorites');
-      requestAnimationFrame(() => document.getElementById('song-search')?.focus());
-    }
-    setSearchProvider('qqmusic');
-    setListenPage('qqmusic');
-  });
-  const openQQAccountPlaylist = (id: string) => {
-    if (!qqDirectory?.accountId) return;
-    setQQPickerAccount('');
-    setLyricsTarget(null); setCommentsTarget(null); setQueueOpen(false);
-    void searchQQMusic(qqMusicPlaylistUrl('qqmusic-' + id), {
-      accountPlaylist: { accountId: qqDirectory.accountId, playlistId: id },
-    });
-  };
-  const containsQQAccountPlaylist = useEventCallback((account: string, id: string) =>
-    Boolean(account && account === qqAccountId && qqVisibleItems.some(item => item.id === id && item.count !== 0)));
-  const readQQAccountPlaylist = useEventCallback(async (account: string, id: string) => {
-    if (!bridge || !containsQQAccountPlaylist(account, id)) throw new Error('QQ 音乐歌单已不可用，请重新选择');
-    const result = await bridge.qqMusicAccountPlaylist(account, id);
-    if (!containsQQAccountPlaylist(account, id) || result.id !== 'qqmusic-' + id) throw new Error('QQ 音乐歌单已不可用，请重新选择');
-    if (result.partial) throw new Error('QQ 音乐歌单未能完整读取，请重试');
-    if (!result.tracks.length) throw new Error('QQ 音乐歌单里还没有可播放的歌曲');
-    return result;
-  });
-  const acceptQQDirectory = useEventCallback((directory: QQMusicDirectory) => {
-    setQQDirectory(directory);
-    setQQDirectoryError(directory.error ?? '');
-    if (listenPage !== 'qqmusic' || !qqSearch?.accountId) return;
-    if ((directory.loading || directory.error) && qqSearch.accountId === directory.accountId) return;
-    const entry = directory.items.find(item => item.id === qqSearch.playlistId);
-    if (qqSearch.accountId !== directory.accountId || !entry) {
-      openQQMusic();
-    } else {
-      setQQResults(previous => previous?.id === 'qqmusic-' + entry.id && previous.name !== entry.name
-        ? { ...previous, name: entry.name } : previous);
-    }
-  });
-  const showingQQPlaylist = appMode === 'listen' && listenPage === 'qqmusic';
-  const visibleQQPreview = showingQQPlaylist && !settingsOpen && !qqPickerAccount && !qqLoading ? qqPublicPlaylistId : '';
-  const acceptQQPlaylist = useEventCallback((update: QQMusicPlaylistUpdate) => {
-    const { accountId, playlistId } = update;
-    if (accountId ? qqSearch?.accountId !== accountId || qqSearch?.playlistId !== playlistId
-      : visibleQQPreview !== playlistId) return;
-    if (!update.result) {
-      if (!qqLoading) setQQError(update.error);
-      return;
-    }
-    const { result } = update;
-    if (result.partial) {
-      if (accountId) setQQResults(previous => previous?.id === result.id ? { ...result, tracks: previous.tracks } : result);
-      return;
-    }
-    if (accountId) qqPublishedPlaylist.current = update;
-    setQQResults(result);
-    if (accountId) setQQLoading(false);
-    setQQError('');
-  });
-  const visibleQQAccount = showingQQPlaylist ? qqSearch?.accountId ?? (visibleQQPreview ? '' : undefined) : undefined;
-  const visibleQQPlaylist = visibleQQAccount ? qqSearch?.playlistId : visibleQQPreview || undefined;
-  const failedQQPreview = Boolean(visibleQQPreview && (qqError || qqResults?.partial));
-  useEffect(() => {
-    void bridge?.setVisibleQQMusicPlaylist(visibleQQAccount, visibleQQPlaylist, failedQQPreview).catch(() => {});
-  }, [visibleQQAccount, visibleQQPlaylist, failedQQPreview]);
-  const retryOnlineSources = useEventCallback(() => {
-    const failedVisiblePlaylist = Boolean(visibleQQPlaylist && !qqLoading && (qqError || qqResults?.partial));
-    const failedAccountRead = Boolean(qqDirectoryError) || Boolean(visibleQQAccount && failedVisiblePlaylist);
-    const failedPreview = !visibleQQAccount && failedVisiblePlaylist;
-    const failedRead = failedAccountRead ? (failedPreview ? 'both' : 'account') : failedPreview ? 'preview' : undefined;
-    void bridge?.retryOnlineSourcesAfterReconnect(failedRead).catch(() => {});
-  });
-  useEffect(() => {
-    window.addEventListener('online', retryOnlineSources);
-    return () => window.removeEventListener('online', retryOnlineSources);
-  }, [retryOnlineSources]);
-  useEffect(() => {
-    if (!bridge || (appMode !== 'listen' && !taskbarPlaylistSettingsOpen)) return;
-    let active = true;
-    const offDirectory = bridge.onQQMusicDirectoryChanged(value => { if (active) acceptQQDirectory(value); });
-    const offPlaylist = bridge.onQQMusicPlaylistChanged(value => { if (active) acceptQQPlaylist(value); });
-    const force = qqDirectoryAttempt > qqDirectoryAttemptHandled.current;
-    qqDirectoryAttemptHandled.current = qqDirectoryAttempt;
-    setQQDirectoryReading(true);
-    if (force) setQQDirectoryError('');
-    void bridge.qqMusicDirectory(force).then(value => { if (active) acceptQQDirectory(value); })
-      .catch(error => {
-        if (active) setQQDirectoryError(error instanceof Error
-          ? error.message.replace(/^Error invoking remote method '[^']+': Error: /, '') : 'QQ 音乐歌单目录读取失败');
-      }).finally(() => { if (active) setQQDirectoryReading(false); });
-    return () => { active = false; offDirectory(); offPlaylist(); };
-  }, [appMode, taskbarPlaylistSettingsOpen, acceptQQDirectory, acceptQQPlaylist, qqDirectoryAttempt]);
-
-  const qqOwnedPlaylist = qqAccountId && qqSearch?.accountId === qqAccountId
-    ? qqDirectory?.items.find(item => item.id === qqSearch.playlistId && (item.canManage || item.canEditTracks)) : undefined;
-  const canReorderQQTracks = qqOwnedPlaylist && qqOwnedPlaylist.canManage && qqResults && !qqResults.partial &&
-    (qqOwnedPlaylist.count === undefined || qqResults.tracks.length === qqOwnedPlaylist.count) && !qqLoading && !shufflePlaylistTracks;
-
-  async function reorderQQTracks(from: string, target: string, after: boolean) {
-    if (!bridge || !qqOwnedPlaylist || !canReorderQQTracks) return;
-    try {
-      const { warning } = await bridge.qqMusicReorderTracks({ account: qqAccountId, id: qqOwnedPlaylist.id, from, target, after });
-      if (warning) inform(warning);
-    } catch (error) { fail(error); }
-  }
-
-  function moveQQTrack(index: number, direction: number) {
-    const from = qqResults?.tracks[index];
-    const target = qqResults?.tracks[index + direction];
-    if (from && target) void reorderQQTracks(from.url, target.url, direction > 0);
-  }
-
-  useEffect(() => {
-    setQQPreferenceError('');
-    if (!bridge || !qqAccountId) { setQQPreferences(undefined); return; }
-    let active = true;
-    const received: Partial<{ selected: string[]; order: string[] }> = {};
-    const off = bridge.onQQMusicPreferenceChanged(({ field, id, selected }) => {
-      if (!active || id !== qqAccountId) return;
-      const key = field === 'qqMusicVisibility' ? 'selected' : 'order';
-      received[key] = selected;
-      setQQPreferences(previous => previous?.id === id ? { ...previous, [key]: selected } : previous);
-    });
-    void bridge.qqMusicPreferences(qqAccountId).then(value => {
-      if (active) setQQPreferences({ id: qqAccountId, ...value, ...received });
-    }).catch(() => { if (active) setQQPreferenceError('QQ 音乐歌单设置读取失败'); });
-    return () => { active = false; off(); };
-  }, [qqAccountId, qqPreferenceAttempt]);
-
-  useEffect(() => {
-    if (appMode !== 'listen' || listenPage !== 'qqmusic' || qqPickerAccount !== qqAccountId) setQQPickerAccount('');
-  }, [appMode, listenPage, qqPickerAccount, qqAccountId]);
-
-  async function saveQQPreference(field: QQMusicPreference, values: string[]) {
-    if (!bridge || !activeQQPreferences) return;
-    const saved = await bridge.saveQQMusicPreference(field, qqAccountId, values);
-    const key = field === 'qqMusicVisibility' ? 'selected' : 'order';
-    setQQPreferences(previous => previous?.id === qqAccountId ? { ...previous, [key]: saved } : previous);
-  }
-
-  function reorderQQPlaylist(from: string, target: string, after: boolean) {
-    if (!activeQQPreferences || qqOrderSaving || pinnedQQIds.has(from) || pinnedQQIds.has(target)) return;
-    const eligible = qqManualItems.filter(item => !pinnedQQIds.has(item.id));
-    const previous = [...new Set([...activeQQPreferences.order, ...qqManualItems.map(item => item.id)])];
-    const order = moveNeteaseCollection(previous, eligible.map(item => item.id), from, target, after);
-    if (order.every((id, index) => previous[index] === id)) return;
-    setQQOrderSaving(true);
-    void saveQQPreference('qqMusicOrder', order).catch(fail).finally(() => setQQOrderSaving(false));
-  }
-
-  async function importQQPlaylist() {
-    if (!bridge || !qqDisplayedPlaylist || !library.ready || qqImporting) return;
-    const id = qqMusicPlaylistId(qqDisplayedPlaylist.id);
-    if (!id) return;
-    setQQImporting(true);
-    try {
-      const accountId = qqSearch?.accountId && qqSearch.playlistId === id ? qqSearch.accountId
-        : qqDirectory?.items.some(item => item.id === id) ? qqDirectory.accountId : undefined;
-      const result = accountId
-        ? await bridge.qqMusicAccountPlaylist(accountId, id, true)
-        : await bridge.qqMusicLookup(qqMusicPlaylistUrl(qqDisplayedPlaylist.id), 1, 'refresh');
-      if (result.id !== qqDisplayedPlaylist.id) throw new Error('QQ 音乐返回了其他歌单，请重新选择');
-      await library.importQQCollection(result);
-    } catch (error) { fail(error); }
-    finally { setQQImporting(false); }
-  }
-
-  const followQQMusic = useEventCallback(async (input: string, account?: string) => {
-    if (qqFollowing) return;
-    setQQFollowing(true);
-    try {
-      const id = await library.followQQCollection(input, account);
-      openQQMusic(id);
-    } finally {
-      setQQFollowing(false);
-    }
-  });
-
-  const refreshQQMusic = useEventCallback((id: string) => {
-    if (!bridge) return Promise.resolve();
-    const current = qqRefreshes.current.get(id);
-    if (current) return current;
-    setQQRefreshing(id);
-    const task = bridge.refreshQQMusicPlaylist(id)
-      .then(result => {
-        if (result.stale) inform('刷新期间 QQ 音乐账号已变化，请重试');
-        else if (result.conflict) inform('刷新期间歌单已更新，已保留最新内容');
-        else if (result.partial) inform('平台只返回了部分歌曲，原有歌曲已保留');
-      })
-      .catch(fail)
-      .finally(() => {
-        qqRefreshes.current.delete(id);
-        setQQRefreshing(active => active === id ? '' : active);
-      });
-    qqRefreshes.current.set(id, task);
-    return task;
-  });
-
   function playQueueNext(direction: 1 | -1) {
     playlistPlayRevision.current++;
     if (direction < 0) listening.previous(); else listening.next();
@@ -1787,9 +1025,6 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
     return seek(trimStart + Math.max(0, Math.min(transportDuration, value)));
   }
 
-  function changeVolume(next: number, nextMuted = false) {
-    setVolume(next); setMuted(nextMuted);
-  }
   function changePlaybackRate(rate: number) {
     if (!bridge || recordingActive) return;
     setPreferredPlaybackRate(rate);
@@ -1807,90 +1042,10 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
       if (tracks.length) await library.addMany(playlistId, tracks);
     } catch (error) { fail(error); }
   }
-  async function downloadSongs(tracks: VideoTrack[]) {
-    if (!bridge) { inform('下载歌曲需要 Windows 桌面版'); return; }
-    if (downloadId.current) return;
-    const pending = tracks.filter(track => isWebVideoTrack(track) && (!downloadedUrls.has(track.url) || downloadedVideoUrls.has(track.url)));
-    if (!pending.length) { inform('所选歌曲均已下载'); return; }
-    downloadCanceled.current = false;
-    let completed = 0, failed = 0, canceled = false;
-    for (let index = 0; index < pending.length; index++) {
-      if (downloadCanceled.current) { canceled = true; break; }
-      const track = pending[index];
-      const id = crypto.randomUUID();
-      downloadId.current = id;
-      setAudioDownload({ id, title: track.title, phase: 'resolving', received: 0, total: 0,
-        ...(pending.length > 1 ? { queue: { index: index + 1, total: pending.length } } : {}) });
-      try {
-        const result = await bridge.downloadAudio({ id, url: track.url, title: track.title });
-        if (result.canceled) { canceled = true; break; }
-        completed++;
-        setDownloadedUrls(previous => new Set(previous).add(track.url));
-        setDownloadedVideoUrls(previous => {
-          if (!previous.has(track.url)) return previous;
-          const next = new Set(previous);
-          next.delete(track.url);
-          return next;
-        });
-      } catch (error) {
-        failed++;
-        fail(error);
-      } finally {
-        if (downloadId.current === id) { downloadId.current = ''; setAudioDownload(null); }
-      }
-    }
-    if (pending.length > 1) {
-      inform(canceled ? `批量下载已取消，已完成 ${completed} 首${failed ? `，失败 ${failed} 首` : ''}`
-        : `批量下载完成，成功 ${completed} 首${failed ? `，失败 ${failed} 首` : ''}`);
-    } else if (canceled) inform('歌曲下载已取消');
-    else if (completed) inform('歌曲已下载');
-  }
-  function downloadSong(track: VideoTrack) {
-    void downloadSongs([track]);
-  }
-  function cancelAudioDownload() {
-    if (!downloadId.current) return;
-    downloadCanceled.current = true;
-    setAudioDownload(current => current ? { ...current, canceling: true } : current);
-    void bridge?.cancelAudioDownload(downloadId.current).catch(fail);
-  }
   async function revealPlayback() {
     if (!source.available || listening.loading) return;
     setQueueOpen(false);
     await changePresentation(preferVideo.current ? 'stage' : 'page');
-  }
-  async function refreshCacheStats() {
-    if (!bridge || cacheBusy) return;
-    setCacheBusy(true);
-    try { setCacheStats(await bridge.audioCacheStats()); }
-    catch (error) { fail(error); }
-    finally { setCacheBusy(false); }
-  }
-  async function clearCache() {
-    if (!bridge) return;
-    setCacheBusy(true);
-    try {
-      const stats = await bridge.clearAudioCache();
-      setCacheStats(stats);
-      inform(stats.count ? '已清理其他缓存，当前播放的缓存将在切歌后清除' : '音频缓存已清空');
-    } catch (error) { fail(error); }
-    finally { setCacheBusy(false); }
-  }
-
-  async function setCacheLimit(limitMb: number) {
-    if (!bridge || cacheBusy) return false;
-    setCacheBusy(true);
-    try {
-      const stats = await bridge.setAudioCacheLimit(limitMb);
-      setCacheStats(stats);
-      inform(stats.bytes > stats.limitBytes ? '缓存上限已保存，当前歌曲的缓存将在切歌后清理' : '缓存上限已保存');
-      return true;
-    } catch (error) {
-      const stats = await bridge.audioCacheStats().catch(() => null);
-      if (stats) setCacheStats(stats);
-      fail(error);
-      return false;
-    } finally { setCacheBusy(false); }
   }
 
   const onPlaylistPlay = useEventCallback((index?: number) => playPlaylist(displayedPlaylist, index));
@@ -1934,20 +1089,6 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
     if (!signal.aborted) commitMultiPlaylist(mergePlaylistsForPlayback(playlists), revision, choices);
   });
   const retryMixDirectory = useEventCallback(() => neteasePlaylists.current?.retryDirectory());
-  const retryQQDirectory = useEventCallback(() => {
-    if (qqDirectoryError) setQQDirectoryAttempt(attempt => attempt + 1);
-    else if (qqPreferenceError) setQQPreferenceAttempt(attempt => attempt + 1);
-  });
-  const syncQQAccountPlaylists = useEventCallback(async () => {
-    if (!bridge || qqAccountSyncing) return;
-    setQQAccountSyncing(true);
-    setQQSyncError('');
-    try {
-      if (await bridge.syncQQMusicAccountPlaylists() === false) setQQSyncError('部分 QQ 音乐歌单暂未完整更新，请重试');
-    } catch (error) {
-      setQQSyncError(error instanceof Error ? error.message.replace(/^Error invoking remote method '[^']+': Error: /, '') : 'QQ 音乐歌单同步失败');
-    } finally { setQQAccountSyncing(false); }
-  });
   const openMultiPlaylist = useCallback(() => {
     setNeteaseMixDirectory({ account: '', items: [], loading: Boolean(bridge), error: '' });
     setLibraryDialog({ type: 'multi-playlist' });
@@ -2094,7 +1235,7 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
             name: qqOwnedPlaylist.name, targetId, tracks,
           }); }}
           onDirectoryRetry={qqDirectoryError ? retryQQDirectory : syncQQAccountPlaylists}
-          onPreferencesRetry={() => setQQPreferenceAttempt(attempt => attempt + 1)} onReorder={reorderQQPlaylist} onDialog={setLibraryDialog}
+          onPreferencesRetry={retryQQPreferences} onReorder={reorderQQPlaylist} onDialog={setLibraryDialog}
           onManage={() => { if (listenPage !== 'qqmusic') openQQMusic(); setQQPickerAccount(qqAccountId); }}
           onCreate={() => { if (qqAccountId) setLibraryDialog({ type: 'cloud-create', provider: 'qqmusic', account: qqAccountId }); }}
           onBrowse={() => openQQMusic()} onSelect={onPlaylistSelect} onFollow={followQQMusic} onOnlineSelect={openQQAccountPlaylist}
@@ -2168,30 +1309,7 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
       </div>
     </header>
 
-    {settingsOpen && <Suspense fallback={null}><SettingsPage theme={theme} onThemeChange={next => void selectTheme(next)}
-    fontScale={fontScale} onFontScaleChange={changeFontScale}
-    fontFamily={fontFamily} fontFamilySaving={fontFamilySaving} onFontFamilyChange={changeFontFamily}
-    pageScale={pageScale} onPageScaleChange={changePageScale}
-    playlistDisplay={playlistDisplay} playlistDisplaySaving={playlistDisplaySaving} onPlaylistDisplayChange={next => void selectPlaylistDisplay(next)}
-    playlistIconButtons={playlistIconButtons} playlistIconButtonsSaving={playlistIconButtonsSaving}
-    onPlaylistIconButtonsChange={next => void selectPlaylistIconButtons(next)}
-    neteaseFullPlaylist={neteaseFullPlaylist} neteaseFullPlaylistSaving={neteaseFullPlaylistSaving}
-    shufflePlaylistTracks={shufflePlaylistTracks} shufflePlaylistTracksSaving={shufflePlaylistTracksSaving}
-    onShufflePlaylistTracksChange={selectShufflePlaylistTracks}
-    onNeteaseFullPlaylistChange={next => void selectNeteaseFullPlaylist(next)}
-    trackIndicators={trackIndicators} trackIndicatorsSaving={trackIndicatorsSaving} onTrackIndicatorsChange={next => void selectTrackIndicators(next)}
-    selectOnTrackLocate={selectOnTrackLocate} trackLocateSelectionSaving={trackLocateSelectionSaving}
-    onTrackLocateSelectionChange={next => void selectTrackLocateSelection(next)}
-    reorderAnimation={reorderAnimation} reorderAnimationSaving={reorderAnimationSaving}
-    onReorderAnimationChange={next => void selectReorderAnimation(next)}
-    trackHoverStyle={trackHoverStyle} trackHoverStyleSaving={trackHoverStyleSaving} onTrackHoverStyleChange={selectTrackHoverStyle}
-    playlistScrollbar={playlistScrollbar} scrollbarSaving={scrollbarSaving} onPlaylistScrollbarChange={selectPlaylistScrollbar}
-    recentPlaylistsFirst={recentPlaylistsFirst} recentPlaylistsFirstSaving={recentPlaylistsFirstSaving}
-    onRecentPlaylistsFirstChange={next => void selectRecentPlaylistsFirst(next)}
-    skipUnavailable={skipUnavailable} skipUnavailableSaving={skipUnavailableSaving}
-    onSkipUnavailableChange={next => void selectSkipUnavailable(next)}
-    shufflePrevious={shufflePrevious} shufflePreviousSaving={shufflePreviousSaving}
-    onShufflePreviousChange={next => void selectShufflePrevious(next)}
+    {settingsOpen && <Suspense fallback={null}><SettingsPage preferences={preferences}
     equalizer={defaultEqualizer} onEqualizerChange={changeEqualizer}
     equalizerOutputs={audioOutputs} equalizerDevices={equalizerDevices} equalizerDevicesReady={equalizerDevicesReady}
     onDeviceEqualizerChange={changeDeviceEqualizer}
@@ -2199,9 +1317,6 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
     levelingDisabled={!audioSettingsReady || recordingActive || busy}
     pauseOnLeaveVideo={pauseOnLeaveVideo} onPauseOnLeaveVideoChange={setPauseOnLeaveVideo}
     playbackSettingsDisabled={!audioSettingsReady}
-    wheelControls={wheelControls} wheelControlsSaving={wheelControlsSaving}
-    onWheelControlsChange={next => void selectWheelControls(next)}
-    webTheme={webTheme} webThemeSaving={webThemeSaving} onWebThemeChange={next => void selectWebTheme(next)}
     cache={cacheStats} cacheBusy={cacheBusy} onRefreshCache={() => void refreshCacheStats()}
     onSaveCacheLimit={setCacheLimit}
     onClearCache={() => clearCache()} onOpenDownloads={() => void bridge?.openDownloadsFolder().catch(fail)}
@@ -2246,105 +1361,13 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
           onLyrics={openLyrics} onComments={openComments}
           onDialog={setLibraryDialog}
           onImport={onNeteaseImport} />}
-      {appMode === 'listen' && listenPage === 'qqmusic' && (qqPickerAccount && qqPickerAccount === qqAccountId && activeQQPreferences && qqDirectory
-        ? <OnlinePlaylistPicker key={qqPickerAccount} platform=" QQ 音乐" selected={activeQQPreferences.selected}
-          directory={qqDirectory.items} onClose={() => setQQPickerAccount('')} onSave={async ids => {
-            await saveQQPreference('qqMusicVisibility', ids);
-            setQQPickerAccount(account => account === qqAccountId ? '' : account);
-          }} />
-        : <PlaylistView key={qqSearch?.revision ?? qqSavedPlaylist?.id} readOnly remoteTrackProvider="qqmusic"
-        playlist={qqDisplayedPlaylist ?? { id: 'qqmusic-search', name: 'QQ 音乐', tracks: [] }}
-        playlistCover={qqSearch?.accountId ? qqDirectory?.items.find(item => item.id === qqSearch.playlistId)?.cover : undefined}
-        displayTracks={qqPlaylistView && shufflePlaylistTracks ? qqDisplayTracks : undefined}
-        pageSize={qqPaginated ? NETEASE_PLAYLIST_PAGE_SIZE : undefined}
-        onPagePlaylistChange={setQQPagePlaylist}
-        onlinePlaylistPlayback={qqPlaylistView && qqDisplayedPlaylist ? {
-          shuffle: listening.playMode === 'shuffle',
-          onPlay: playQQPlaylist,
-        } : undefined}
-        searchPage={qqKeywordSearch && qqSearchPage !== undefined ? {
-          number: qqSearchPage,
-          rowOffset: (qqSearchPage - 1) * QQ_MUSIC_SEARCH_PAGE_SIZE,
-          footer: <PlaylistPagination label="QQ 音乐搜索" page={qqSearchPage} hasMore={Boolean(qqResults?.hasMore)}
-            disabled={qqLoading} onChange={page => void searchQQMusic(qqKeywordSearch.query, { page })} />,
-        } : undefined}
-        emptyMessage={!qqSearch && !qqSavedPlaylist ? '搜索歌曲，或在侧栏打开 QQ 音乐歌单' : undefined}
-        onRetryLoad={qqError && qqSearch && !qqLoading ? () => {
-          if (qqSearch.accountId && qqSearch.playlistId) {
-            void searchQQMusic(qqSearch.query, { accountPlaylist: { accountId: qqSearch.accountId, playlistId: qqSearch.playlistId }, refresh: true });
-          } else {
-            void searchQQMusic(qqSearch.query);
-          }
-        } : undefined}
-        ready={library.ready && (!qqLoading || Boolean(qqResults))} loadError={qqError || qqFollowedError} reorderAnimation={reorderAnimation}
-        activeUrl={listeningTrack?.url || ''} playing={playing} indicators={trackIndicators} downloadedUrls={downloadedUrls}
-        playCount={qqPlaylistView && qqDisplayedPlaylist && playlistPlayCounts ? playlistPlayCounts.get(qqDisplayedPlaylist.id) ?? 0 : undefined}
-        onReorder={canReorderQQTracks ? reorderQQTracks : undefined}
-        onMove={canReorderQQTracks ? moveQQTrack : undefined}
-        qqTrackActions={qqOwnedPlaylist && qqResults && !qqResults.partial ? {
-          onRemove: tracks => setLibraryDialog({
-            type: 'cloud-remove', provider: 'qqmusic', account: qqAccountId, id: qqOwnedPlaylist.id, name: qqOwnedPlaylist.name, tracks,
-          }),
-          onMoveTracks: tracks => setLibraryDialog({
-            type: 'cloud-move', provider: 'qqmusic', account: qqAccountId, id: qqOwnedPlaylist.id, name: qqOwnedPlaylist.name, tracks,
-          }),
-        } : undefined}
-        reveal={trackReveal} onRevealComplete={finishTrackReveal}
-        onPlay={index => { if (qqDisplayedPlaylist) playPlaylist(qqDisplayedPlaylist, index); }}
-        onPlayNext={track => playNext(track, normalizePlaylistOrigin(qqDisplayedPlaylist))} onDialog={setLibraryDialog}
-        onLyrics={openLyrics} onComments={openComments}
-        extraActions={<>
-          {qqSearch?.accountId && qqSearch.playlistId && <PlaylistAction label="刷新歌单" disabled={qqLoading} onClick={() => {
-            const { query, accountId, playlistId } = qqSearch;
-            if (accountId && playlistId) void searchQQMusic(query, { accountPlaylist: { accountId, playlistId }, refresh: true });
-          }}><RefreshCcw size={16} /></PlaylistAction>}
-          {qqOwnedPlaylist && <>
-            <PlaylistAction label="添加 QQ 音乐歌曲" onClick={() => setLibraryDialog({
-              type: 'cloud-add', provider: 'qqmusic', account: qqAccountId, id: qqOwnedPlaylist.id, name: qqOwnedPlaylist.name,
-            })}><ListPlus size={16} /></PlaylistAction>
-            <PlaylistAction label="清除失效歌曲" disabled={qqLoading || !qqResults?.tracks.length || qqResults.partial}
-              onClick={() => setLibraryDialog({
-                type: 'cloud-cleanup', provider: 'qqmusic', account: qqAccountId, id: qqOwnedPlaylist.id, name: qqOwnedPlaylist.name,
-              })}><ListX size={16} /></PlaylistAction>
-          </>}
-          {qqOwnedPlaylist?.canManage && <>
-            <PlaylistAction label="重命名歌单" onClick={() => setLibraryDialog({
-              type: 'cloud-rename', provider: 'qqmusic', account: qqAccountId, id: qqOwnedPlaylist.id, name: qqOwnedPlaylist.name,
-            })}><Pencil size={16} /></PlaylistAction>
-            <PlaylistAction label="删除歌单" onClick={() => setLibraryDialog({
-              type: 'cloud-delete', provider: 'qqmusic', account: qqAccountId, id: qqOwnedPlaylist.id, name: qqOwnedPlaylist.name,
-            })}><Trash2 size={16} /></PlaylistAction>
-          </>}
-          {qqDisplayedPlaylist && qqMusicPlaylistId(qqDisplayedPlaylist.id) && <>
-            <PlaylistAction label="绑定到本地歌单" disabled={!bridge || !library.ready || qqLoading}
-              onClick={() => setLibraryDialog({
-                type: 'bind-online-playlist', provider: 'qqmusic',
-                id: qqMusicPlaylistId(qqDisplayedPlaylist.id), name: qqDisplayedPlaylist.name, account: qqSearch?.accountId,
-              })}><Link2 size={16} /></PlaylistAction>
-            <PlaylistAction label="导入到我的歌单" disabled={!bridge || !library.ready || qqLoading || qqImporting}
-              onClick={() => void importQQPlaylist()}>{qqImporting ? <LoaderCircle size={16} className="spin" /> : <Import size={16} />}</PlaylistAction>
-            {qqSavedPlaylist ? <>
-              <PlaylistAction label="刷新歌单" disabled={qqRefreshing === qqSavedPlaylist.id} onClick={() => void refreshQQMusic(qqSavedPlaylist.id)}><RefreshCcw size={16} /></PlaylistAction>
-              <PlaylistAction label="取消关注" onClick={() => setLibraryDialog({ type: 'delete', playlist: qqSavedPlaylist })}><Trash2 size={16} /></PlaylistAction>
-            </> : <PlaylistAction label={qqFollowing ? '正在关注' : '关注歌单'}
-              disabled={!bridge || !library.ready || qqLoading || qqFollowing || qqResults?.partial}
-              onClick={() => void followQQMusic(qqMusicPlaylistUrl(qqDisplayedPlaylist.id), qqSearch?.accountId).catch(fail)}>
-              {qqFollowing ? <LoaderCircle size={16} className="spin" /> : <Plus size={16} />}
-            </PlaylistAction>}
-          </>}
-          {qqDisplayedPlaylist && qqMusicPlaylistId(qqDisplayedPlaylist.id) && Boolean(qqDisplayedPlaylist.tracks.length) &&
-            <PlaylistAction label="将歌曲加入歌单" disabled={!library.ready} onClick={() =>
-              setLibraryDialog({ type: 'collect-many', tracks: qqDisplayedPlaylist.tracks, selectedId: library.selected.id })}><ListPlus size={16} /></PlaylistAction>}
-          {qqKeywordSearch && <button type="button" className="icon-button" title="刷新搜索结果" aria-label="刷新 QQ 音乐搜索结果"
-            disabled={qqLoading} onClick={() => void searchQQMusic(qqKeywordSearch.query, { page: qqSearchPage ?? 1 })}>
-            <RefreshCcw size={16} className={qqLoading ? 'spin' : ''} />
-          </button>}
-          {qqPublicPlaylistId && <PlaylistAction label="刷新歌单" disabled={qqLoading}
-            onClick={() => void searchQQMusic(qqMusicPlaylistUrl('qqmusic-' + qqPublicPlaylistId), { refresh: true })}><RefreshCcw size={16} /></PlaylistAction>}
-          {qqResults?.partial && !qqSavedPlaylist && <span role="status">歌单曲目暂未完整更新</span>}
-          {qqFollowedError && Boolean(qqSavedPlaylist?.tracks.length) && <span role="status">{qqFollowedError}</span>}
-          {Boolean(qqResults?.tracks.length) && qqError && <span role="alert">{qqError}</span>}
-        </>} />)}
+      {appMode === 'listen' && listenPage === 'qqmusic' && <QQMusicPage
+        controller={qq} library={library} shufflePlaylistTracks={shufflePlaylistTracks}
+        trackIndicators={trackIndicators} reorderAnimation={reorderAnimation} playing={playing}
+        shuffle={listening.playMode === 'shuffle'} trackReveal={trackReveal} downloadedUrls={downloadedUrls}
+        playlistPlayCounts={playlistPlayCounts} activeUrl={listeningTrack?.url || ''} fail={fail}
+        setLibraryDialog={setLibraryDialog} finishTrackReveal={finishTrackReveal} playPlaylist={playPlaylist}
+        playQQPlaylist={playQQPlaylist} playNext={playNext} openLyrics={openLyrics} openComments={openComments} />}
       {appMode === 'listen' && listenPage === 'stats' && !settingsOpen && !lyricsOpen &&
         <Suspense fallback={null}><ListeningStatsPage playlists={library.library.playlists} /></Suspense>}
       {(appMode === 'listen' || listeningMounted) && (listenPage === 'playlist'

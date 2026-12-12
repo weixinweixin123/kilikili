@@ -189,17 +189,11 @@ export interface SyncedSettings {
   shufflePrevious: ShufflePrevious;
   taskbarPopupTheme: TaskbarPopupTheme; taskbarHiddenPlaylists: string[];
 }
-export interface StartupSettings extends Pick<SyncedSettings, 'theme' | 'fontScale' | 'fontFamily' | 'pageScale' |
-  'webTheme' | 'playlistDisplay' | 'playlistScrollbar' | 'trackIndicators' | 'selectOnTrackLocate' | 'reorderAnimation'> {
-  playlistIconButtons: boolean;
-  neteaseFullPlaylist: boolean;
-  shufflePlaylistTracks: boolean;
-  trackHoverStyle: TrackHoverStyle;
-  recentPlaylistsFirst: boolean;
-  skipUnavailable: boolean;
-  shufflePrevious: ShufflePrevious;
-  wheelControls: boolean;
-}
+export type StartupSettings = Pick<SyncedSettings,
+  'theme' | 'fontScale' | 'fontFamily' | 'pageScale' | 'webTheme' |
+  'playlistDisplay' | 'playlistScrollbar' | 'trackIndicators' | 'selectOnTrackLocate' | 'reorderAnimation' |
+  'playlistIconButtons' | 'neteaseFullPlaylist' | 'shufflePlaylistTracks' | 'trackHoverStyle' |
+  'recentPlaylistsFirst' | 'skipUnavailable' | 'shufflePrevious' | 'wheelControls'>;
 export interface TaskbarRequest {
   id: string;
   action: TaskbarAction | 'seek' | 'volume' | 'mute' | 'collect' | 'playMode' | 'playlist';
