@@ -198,23 +198,26 @@ function normalizeQQMusicPage(page) {
 /** @param {any} value @returns {ListeningQueue | null} */
 export function normalizeQueue(value) {
   if (!Array.isArray(value?.tracks)) return null;
-  const selected = normalizeTrack(value.tracks[value.index]);
-  const tracks = [], seen = new Set();
+  const tracks = [], positions = new Map(), urls = [];
   for (const input of value.tracks.slice(0, MAX_PLAYLIST_TRACKS)) {
     const track = normalizeTrack(input);
-    if (!track || seen.has(track.url)) continue;
-    seen.add(track.url);
+    urls.push(track?.url);
+    if (!track || positions.has(track.url)) continue;
+    positions.set(track.url, tracks.length);
     tracks.push(track);
   }
   if (!tracks.length) return null;
-  const index = Math.max(0, tracks.findIndex(track => track.url === selected?.url));
+  // History refers to the original indices, including duplicates and legacy oversized queues.
+  const indexOf = oldIndex => positions.get(Object.hasOwn(urls, oldIndex)
+    ? urls[oldIndex] : normalizeTrack(value.tracks[oldIndex])?.url);
+  const index = indexOf(value.index) ?? 0;
   const playlistId = typeof value.playlistId === 'string' ? value.playlistId.slice(0, 80) : 'queue';
   const playlistOrigin = normalizePlaylistOrigin(value.playlistOrigin);
   const origins = value.origins && Object.fromEntries(tracks
     .filter(track => Object.hasOwn(value.origins, track.url))
     .map(track => [track.url, normalizePlaylistOrigin(value.origins[track.url])]));
   const shuffleSeen = Array.isArray(value.shuffleSeen) ? [...new Set(/** @type {unknown[]} */ (value.shuffleSeen)
-    .slice(0, MAX_PLAYLIST_TRACKS).map(trackIdentity).filter(url => seen.has(url)))] : [];
+    .slice(0, MAX_PLAYLIST_TRACKS).map(trackIdentity).filter(url => positions.has(url)))] : [];
   const neteasePageUrls = /^netease:[0-9]+$/.test(playlistId) && Array.isArray(value.neteasePageUrls)
     ? [...new Set(/** @type {unknown[]} */ (value.neteasePageUrls).slice(0, 50).map(trackIdentity).filter(url => url.startsWith('kilikili-netease:')))] : [];
   const qqMusicPage = qqMusicPlaylistId(playlistId) ? normalizeQQMusicPage(value.qqMusicPage) : undefined;
@@ -224,11 +227,10 @@ export function normalizeQueue(value) {
     ...(origins && Object.keys(origins).length ? { origins } : {}),
     tracks, index,
     past: Array.isArray(value.past) ? value.past.slice(-500).flatMap(oldIndex => {
-      const url = normalizeTrack(value.tracks[oldIndex])?.url;
-      const nextIndex = tracks.findIndex(track => track.url === url);
-      return nextIndex < 0 ? [] : [nextIndex];
+      const nextIndex = indexOf(oldIndex);
+      return nextIndex === undefined ? [] : [nextIndex];
     }) : [],
-    ...(seen.has(trackIdentity(value.nextUrl)) ? { nextUrl: trackIdentity(value.nextUrl) } : {}),
+    ...(positions.has(trackIdentity(value.nextUrl)) ? { nextUrl: trackIdentity(value.nextUrl) } : {}),
     ...(shuffleSeen.length ? { shuffleSeen } : {}),
     ...(neteasePageUrls.length ? { neteasePageUrls } : {}),
     ...(qqMusicPage ? { qqMusicPage } : {}),

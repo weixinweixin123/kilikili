@@ -168,6 +168,7 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
     return () => { active = false; off?.(); };
   }, []);
   const [workspaceReady, setWorkspaceReady] = useState(false);
+  const savedWorkspace = useRef<WorkspaceState | null>(null);
   const [workspaceLoaded, setWorkspaceLoaded] = useState(false);
   const [pausedPlayback, setPausedPlayback] = useState<WorkspaceState['playback']>(null);
   const karaokeResume = useRef<{ token: string; time: number; inFlight: boolean } | null>(null);
@@ -456,11 +457,28 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
   }, [startupWorkspace, library.ready, library.loadError, inform]);
   useEffect(() => {
     if (!workspaceReady || !library.ready) return;
-    const state: WorkspaceState = { version: 1, mode: appMode, listenPage, selectedPlaylistId: displayedPlaylist.id,
-      ...(qqWorkspaceAccount && qqWorkspacePlaylist ? { qqAccountPlaylist: { accountId: qqWorkspaceAccount, playlistId: qqWorkspacePlaylist } } : {}),
+    const view = { listenPage, selectedPlaylistId: displayedPlaylist.id,
+      ...(qqWorkspaceAccount && qqWorkspacePlaylist ? { qqAccountPlaylist: { accountId: qqWorkspaceAccount, playlistId: qqWorkspacePlaylist } } : {}) };
+    const state: WorkspaceState = { version: 1, mode: appMode, ...view,
       playMode: listening.playMode, rate: preferredPlaybackRate ?? 1, queue: listening.queue, recentPlaylistIds, playback: pausedPlayback };
-    if (bridge) void bridge.saveWorkspace(state).catch(() => inform('工作状态保存失败，请检查磁盘空间'));
-    else try { localStorage.setItem('shengban:workspace', JSON.stringify(state)); } catch { inform('工作状态保存失败'); }
+    if (!bridge) {
+      try { localStorage.setItem('shengban:workspace', JSON.stringify(state)); } catch { inform('工作状态保存失败'); }
+      return;
+    }
+    const previous = savedWorkspace.current;
+    const failed = () => inform('工作状态保存失败，请检查磁盘空间');
+    if (previous && bridge.saveWorkspaceView && previous.mode === state.mode && previous.queue === state.queue &&
+        previous.playback === state.playback && previous.playMode === state.playMode && previous.rate === state.rate &&
+        previous.recentPlaylistIds === state.recentPlaylistIds) {
+      void bridge.saveWorkspaceView(view).catch(failed);
+      return;
+    }
+    savedWorkspace.current = null;
+    let current = true;
+    void bridge.saveWorkspace(state).then(() => {
+      if (current) savedWorkspace.current = state;
+    }, failed);
+    return () => { current = false; };
   }, [workspaceReady, library.ready, appMode, listenPage, displayedPlaylist.id, qqWorkspaceAccount, qqWorkspacePlaylist,
     listening.playMode, listening.queue, recentPlaylistIds, pausedPlayback, preferredPlaybackRate, inform]);
   useEffect(() => {

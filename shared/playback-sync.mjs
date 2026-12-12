@@ -1,15 +1,23 @@
 import { normalizeQueue, normalizeWorkspace, replaceQueueTracks } from './listening.mjs';
 import { onlineTrack } from './listening-sync.mjs';
-import { normalizePlaybackRate } from './playback-rate.mjs';
 
 const queueId = /^(?:[a-zA-Z0-9_-]{1,80}|netease:[0-9]{1,30}|mix:playlists|history:playback)$/;
 
 /** @param {any} input */
 export function portablePlayback(input) {
-  const queue = normalizeQueue(input?.queue);
-  const filtered = queue && replaceQueueTracks(queue, queue.tracks.filter(track => onlineTrack(track.url)));
-  const state = normalizeWorkspace({ ...input, mode: 'listen' });
-  let portableQueue = filtered && normalizeQueue({ ...filtered, playlistId: queueId.test(filtered.playlistId) ? filtered.playlistId : 'queue' });
+  return portableWorkspace(normalizeWorkspace({ ...input, mode: 'listen' }));
+}
+
+/** @param {ReturnType<typeof normalizeWorkspace>} state */
+export function portableWorkspace(state) {
+  let portableQueue = state.queue;
+  if (portableQueue) {
+    const tracks = portableQueue.tracks.filter(track => onlineTrack(track.url));
+    if (tracks.length !== portableQueue.tracks.length || !queueId.test(portableQueue.playlistId)) {
+      const filtered = replaceQueueTracks(portableQueue, tracks);
+      portableQueue = filtered && normalizeQueue({ ...filtered, playlistId: queueId.test(filtered.playlistId) ? filtered.playlistId : 'queue' });
+    }
+  }
   const playback = state.playback && onlineTrack(state.playback.track.url)
     ? { ...state.playback, time: Math.round(state.playback.time * 10) / 10 } : null;
   if (playback) {
@@ -21,7 +29,7 @@ export function portablePlayback(input) {
     queue: portableQueue,
     playback: playback || (track ? { track, time: 0 } : null),
     playMode: state.playMode,
-    rate: normalizePlaybackRate(input?.rate) ?? 1,
+    rate: state.rate ?? 1,
   };
 }
 

@@ -159,7 +159,9 @@ test('workspace bridge exposes only workspace load and save commands', async () 
   const state = { version: 1, mode: 'listen', queue: null };
   await bridge.loadWorkspace();
   await bridge.saveWorkspace(state);
-  assert.deepEqual(calls, [['workspace:load'], ['workspace:save', state]]);
+  const view = { listenPage: 'playlist', selectedPlaylistId: 'favorites' };
+  await bridge.saveWorkspaceView(view);
+  assert.deepEqual(calls, [['workspace:load'], ['workspace:save', state], ['workspace:save-view', view]]);
 });
 test('video metadata and restart playback use narrow named bridge commands', async () => {
   const { bridge, calls } = fixture();

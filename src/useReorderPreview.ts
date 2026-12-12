@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useLayoutEffect, useMemo, useRef } from 'react';
 import type { RefObject } from 'react';
 import { previewOrder, previewTarget } from '../shared/reorder-preview.mjs';
 
@@ -8,6 +8,7 @@ interface Options {
   dragging: string;
   enabled: boolean;
   tile?: boolean;
+  windowRows?: readonly { index: number }[];
   context: string;
   type: string;
   onReorder(from: string, target: string, after: boolean): void | Promise<void>;
@@ -17,7 +18,6 @@ interface Options {
 export function useReorderPreview(options: Options) {
   const live = useRef(options);
   live.current = options;
-  const [pending, setPending] = useState(false);
   const committing = useRef(false);
   const cleanup = useRef<() => void>(() => {});
   const generation = useRef(0);
@@ -27,7 +27,6 @@ export function useReorderPreview(options: Options) {
     generation.current++;
     cleanup.current();
     committing.current = false;
-    setPending(false);
   }, [orderKey, options.context, options.enabled]);
   useLayoutEffect(() => {
     if (committing.current) return;
@@ -39,9 +38,9 @@ export function useReorderPreview(options: Options) {
     const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
     if (reducedMotion.matches) return;
     const ids = live.current.ids;
-    const visible = new Set(ids);
+    const visible = live.current.windowRows ? null : new Set(ids);
     const nodes = [...container.querySelectorAll<HTMLElement>('[data-reorder-key]')]
-      .filter(node => visible.has(node.dataset.reorderKey!));
+      .filter(node => !visible || visible.has(node.dataset.reorderKey!));
     const origin = container.getBoundingClientRect();
     // offsetWidth is rounded. Treating a fractional pixel as zoom skews distant drop targets.
     const width = container.offsetWidth;
@@ -51,7 +50,9 @@ export function useReorderPreview(options: Options) {
       return { id: node.dataset.reorderKey!, x: (rect.left - origin.left) / scale + container.scrollLeft,
         y: (rect.top - origin.top) / scale + container.scrollTop, width: rect.width / scale, height: rect.height / scale };
     });
-    if (!slots.some(slot => slot.id === dragging)) return;
+    const sourceIndex = slots.findIndex(slot => slot.id === dragging);
+    if (sourceIndex < 0) return;
+    const source = slots[sourceIndex];
     let lastTarget: ReturnType<typeof previewTarget> = null;
     let timer: ReturnType<typeof setTimeout> | undefined, disposed = false;
     const restore = (immediate = false) => {
@@ -78,13 +79,26 @@ export function useReorderPreview(options: Options) {
       const target = targetAt(event);
       if (!target || (lastTarget?.id === target.id && lastTarget.after === target.after)) return;
       lastTarget = target;
-      const next = previewOrder(ids, dragging, target.id, target.after);
       if (timer) clearTimeout(timer);
       container.dataset.reorderPreview = 'true';
-      const positions = new Map(next.map((id, index) => [id, slots[index]]));
+      const targetIndex = slots.findIndex(slot => slot.id === target.id);
+      const destination = slots[targetIndex];
+      const order = live.current.windowRows ? [] : previewOrder(ids, dragging, target.id, target.after);
+      const positions = new Map(order.map((id, index) => [id, slots[index]]));
+      // Virtual rows can have a large gap between the source and the viewport.
+      // Shift neighbours by the source height, never by the size of that gap.
+      const insertion = targetIndex + Number(target.after);
       nodes.forEach((node, index) => {
-        const slot = positions.get(node.dataset.reorderKey!)!;
-        const x = slot.x - slots[index].x, y = slot.y - slots[index].y;
+        let x = 0, y = 0;
+        if (!live.current.windowRows) {
+          const slot = positions.get(node.dataset.reorderKey!)!;
+          x = slot.x - slots[index].x;
+          y = slot.y - slots[index].y;
+        } else if (index === sourceIndex && targetIndex !== sourceIndex) {
+          y = destination.y - source.y + (target.after ? destination.height : 0)
+            - (targetIndex > sourceIndex ? source.height : 0);
+        } else if (index > sourceIndex && index < insertion) y = -source.height;
+        else if (index < sourceIndex && index >= insertion) y = source.height;
         node.classList.add('reorder-motion-item');
         node.style.transform = `translate(${x}px, ${y}px)`;
         node.dataset.reorderShift = String(Boolean(x || y));
@@ -95,16 +109,18 @@ export function useReorderPreview(options: Options) {
           (event.target as Element).closest('[data-reorder-excluded]')) return;
       event.preventDefault(); event.stopPropagation();
       const target = targetAt(event);
-      if (!target || previewOrder(ids, dragging, target.id, target.after).every((id, index) => ids[index] === id)) {
+      const from = ids.indexOf(dragging);
+      const insert = target ? ids.indexOf(target.id) + Number(target.after) : -1;
+      if (!target || insert === from || insert === from + 1) {
         restore(); live.current.onFinish(); return;
       }
-      committing.current = true; setPending(true);
+      committing.current = true;
       const revision = generation.current;
       // Retain the placeholder until React commits the actual order (or the remote write fails).
       void Promise.resolve().then(() => live.current.onReorder(dragging, target.id, target.after)).finally(() => {
         requestAnimationFrame(() => {
           if (disposed || revision !== generation.current) return;
-          restore(true); committing.current = false; setPending(false); live.current.onFinish();
+          restore(true); committing.current = false; live.current.onFinish();
         });
       });
     };
@@ -132,7 +148,6 @@ export function useReorderPreview(options: Options) {
       window.removeEventListener('resize', resize);
       reducedMotion.removeEventListener('change', resize);
     };
-  }, [options.dragging, options.enabled, options.context, orderKey]);
+  }, [options.dragging, options.enabled, options.context, orderKey, options.dragging ? options.windowRows : undefined]);
   useLayoutEffect(() => () => cleanup.current(), []);
-  return pending;
 }

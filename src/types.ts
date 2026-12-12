@@ -64,6 +64,8 @@ export interface WorkspaceState {
   recentPlaylistIds: string[];
 }
 
+export type WorkspaceView = Pick<WorkspaceState, 'listenPage' | 'selectedPlaylistId' | 'qqAccountPlaylist'>;
+
 export interface SourceState {
   loaded?: boolean;
   available: boolean;
@@ -460,6 +462,7 @@ export interface DesktopBridge {
   onPlaybackHistoryChanged(callback: (tracks: VideoTrack[]) => void): () => void;
   onWorkspaceSynced(callback: (state: PortablePlayback) => void): () => void;
   saveWorkspace(state: WorkspaceState): Promise<WorkspaceState>;
+  saveWorkspaceView(view: WorkspaceView): Promise<void>;
   videoMetadata(url: string): Promise<VideoTrack | null>;
   checkVideo(url: string): Promise<VideoAvailability>;
   checkNeteaseTracks(tracks: Pick<VideoTrack, 'url'>[]): Promise<NeteaseTrackAvailability[]>;

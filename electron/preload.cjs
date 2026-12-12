@@ -306,6 +306,7 @@ contextBridge.exposeInMainWorld('shengban', {
     return () => ipcRenderer.removeListener('workspace:synced', listener);
   },
   saveWorkspace: (state) => ipcRenderer.invoke('workspace:save', state),
+  saveWorkspaceView: (view) => ipcRenderer.invoke('workspace:save-view', view),
   videoMetadata: (url) => ipcRenderer.invoke('library:metadata', url),
   checkVideo: (url) => ipcRenderer.invoke('library:check-video', url),
   checkNeteaseTracks: tracks => ipcRenderer.invoke('netease:check-tracks', tracks),

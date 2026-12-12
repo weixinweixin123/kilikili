@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useVirtualRows } from './useVirtualRows';
 import { ListMusic, ListPlus, Play, SkipForward, X } from 'lucide-react';
 import { MULTI_PLAYLIST_QUEUE_ID, type ListeningQueue } from '../shared/listening.mjs';
@@ -25,12 +25,15 @@ export const PlaybackQueue = memo(function PlaybackQueue({ queue, playing, onPla
   function clear() { drag.current = ''; setDragging(''); setDrop(null); }
   const orderRoot = useRef<HTMLDivElement>(null);
   const ids = useMemo(() => queue?.tracks.map(track => track.url) || [], [queue?.tracks]);
-  const orderPending = useReorderPreview({ root: orderRoot, ids, dragging, enabled: reorderAnimation && !disabled,
-    context: queue?.playlistId || '', type: 'application/x-kilikili-queue', onReorder, onFinish: clear });
-  const { virtualized, virtualizer, start, end, paddingTop, paddingBottom } = useVirtualRows<HTMLDivElement>({
-    count: ids.length, container: orderRoot, height: 60, dragging: Boolean(dragging || orderPending),
+  const pinnedIndex = useMemo(() => dragging ? ids.indexOf(dragging) : -1, [ids, dragging]);
+  const { virtualized, virtualizer, virtualRows, gapBefore, paddingTop, paddingBottom } = useVirtualRows<HTMLDivElement>({
+    count: ids.length, container: orderRoot, height: 60, pinnedIndex,
     getItemKey: useCallback((index: number) => ids[index], [ids]),
   });
+  useReorderPreview({ root: orderRoot, ids, dragging, enabled: reorderAnimation && !disabled,
+    windowRows: virtualized ? virtualRows : undefined,
+    context: queue?.playlistId || '', type: 'application/x-kilikili-queue', onReorder, onFinish: clear });
+  const rows = virtualized ? virtualRows.map(row => row.index) : ids.map((_, index) => index);
   useEffect(() => {
     const previous = document.activeElement as HTMLElement | null;
     panel.current?.focus();
@@ -60,9 +63,12 @@ export const PlaybackQueue = memo(function PlaybackQueue({ queue, playing, onPla
     </fieldset>
     <div ref={orderRoot} className="queue-list" inert={disabled ? true : undefined}>
     {virtualized && <div aria-hidden="true" style={{ height: paddingTop }} />}
-    {queue?.tracks.slice(start, end).map((track, offset) => {
-      const index = start + offset;
-      return <div key={track.url} data-queue-url={track.url} data-reorder-key={track.url} draggable
+    {queue && rows.map((index, offset) => {
+      const track = queue.tracks[index];
+      const gap = gapBefore(offset);
+      return <Fragment key={track.url}>
+      {gap > 0 && <div aria-hidden="true" style={{ height: gap }} />}
+      <div data-queue-url={track.url} data-reorder-key={track.url} draggable
       ref={virtualized ? virtualizer.measureElement : undefined} data-index={index}
       className={['queue-track', queue.index === index ? 'current' : '', dragging === track.url ? 'dragging-track' : '',
         drop?.url === track.url ? drop.after ? 'drop-after' : 'drop-before' : ''].join(' ')}
@@ -91,7 +97,7 @@ export const PlaybackQueue = memo(function PlaybackQueue({ queue, playing, onPla
       </button>
       <button className="icon-button queue-next" aria-label={`队列下一首播放：${track.title}`} title="下一首播放" disabled={index === queue.index} onClick={() => onNext(index)}><SkipForward size={15} /></button>
       <button className="icon-button" aria-label={`移出队列：${track.title}`} title="移出队列" onClick={() => onRemove(track.url)}><X size={15} /></button>
-    </div>;
+    </div></Fragment>;
     })}
     {virtualized && <div aria-hidden="true" style={{ height: paddingBottom }} />}
     {!queue && <div className="queue-empty"><ListMusic size={32} strokeWidth={1.3} /><span>暂无歌曲</span></div>}

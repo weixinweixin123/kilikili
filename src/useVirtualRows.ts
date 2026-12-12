@@ -1,5 +1,5 @@
-import type { RefObject } from 'react';
-import { useVirtualizer } from '@tanstack/react-virtual';
+import { useCallback, type RefObject } from 'react';
+import { defaultRangeExtractor, useVirtualizer, type Range } from '@tanstack/react-virtual';
 
 interface RowOptions {
   container: RefObject<HTMLElement | null>;
@@ -9,19 +9,28 @@ interface RowOptions {
   margin?: number;
   toolbar?: number;
   overscan?: number;
-  dragging?: boolean;
+  pinnedIndex?: number;
 }
 
-// Drag previews need all drop targets. Normal scrolling keeps only a small buffer around the viewport.
+// Keep the native drag source mounted when it scrolls outside the rendered range.
 export function useVirtualRows<Row extends HTMLElement>({
-  container, count, getItemKey, height = 56, margin = 0, toolbar = 0, overscan = 8, dragging = false,
+  container, count, getItemKey, height = 56, margin = 0, toolbar = 0, overscan = 8, pinnedIndex = -1,
 }: RowOptions) {
-  const virtualized = count > 80 && !dragging;
+  const virtualized = count > 80;
+  const rangeExtractor = useCallback((range: Range) => {
+    const indices = defaultRangeExtractor(range);
+    if (pinnedIndex >= 0 && pinnedIndex < range.count) {
+      if (pinnedIndex < indices[0]) indices.unshift(pinnedIndex);
+      else if (pinnedIndex > indices[indices.length - 1]) indices.push(pinnedIndex);
+    }
+    return indices;
+  }, [pinnedIndex]);
   const virtualizer = useVirtualizer<HTMLElement, Row>({
     count: virtualized ? count : 0,
     enabled: virtualized,
     getScrollElement: () => container.current,
     getItemKey,
+    rangeExtractor,
     estimateSize: () => height,
     scrollMargin: margin,
     scrollPaddingStart: toolbar,
@@ -30,8 +39,12 @@ export function useVirtualRows<Row extends HTMLElement>({
   const virtualRows = virtualizer.getVirtualItems();
   const first = virtualRows[0];
   const last = virtualRows.at(-1);
+  function gapBefore(offset: number) {
+    if (!virtualized || !offset) return 0;
+    return Math.max(0, virtualRows[offset].start - virtualRows[offset - 1].end);
+  }
   return {
-    virtualized, virtualizer, virtualRows,
+    virtualized, virtualizer, virtualRows, gapBefore,
     start: first?.index ?? 0,
     end: virtualized ? (last?.index ?? -1) + 1 : count,
     paddingTop: first ? Math.max(0, first.start - margin) : 0,

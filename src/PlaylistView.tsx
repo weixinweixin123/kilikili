@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { MouseEvent, ReactNode, RefObject, UIEvent } from 'react';
 import { ArrowDown, ArrowUp, ArrowUpRight, CheckCheck, Download, Link2, ListPlus, MessageCircle, MoreHorizontal, MoveRight, Music2, Pencil, Play, Plus, Search, SkipForward, Trash2, X, ListX } from 'lucide-react';
 import { ActionMenu } from './ActionMenu';
@@ -192,15 +192,16 @@ export const PlaylistView = memo(function PlaylistView({ playlist, playlistCover
   const reorderIds = useMemo(() => tracks.map(item => item.track.url), [tracks]);
   const reorder = displayTracks || isHistory ? undefined : remote ? remote.onReorder : onReorder;
   const orderRoot = useRef<HTMLTableSectionElement>(null);
-  const orderPending = useReorderPreview({ root: orderRoot, ids: reorderIds, dragging,
-    enabled: reorderAnimation && Boolean(reorder),
-    context: `${playlist.id}:${remote?.resetKey || ''}:${filter}`, type: 'application/x-kilikili-track',
-    onReorder: (from, target, after) => reorder?.(from, target, after), onFinish: clearDrag });
-  const { virtualized, virtualizer, virtualRows, paddingTop, paddingBottom } = useVirtualRows<HTMLTableRowElement>({
-    container: pageRef, count: tracks.length, dragging: Boolean(dragging || orderPending), overscan: 6,
+  const pinnedIndex = useMemo(() => dragging ? reorderIds.indexOf(dragging) : -1, [reorderIds, dragging]);
+  const { virtualized, virtualizer, virtualRows, gapBefore, paddingTop, paddingBottom } = useVirtualRows<HTMLTableRowElement>({
+    container: pageRef, count: tracks.length, pinnedIndex, overscan: 6,
     getItemKey: useCallback((index: number) => tracks[index].track.url, [tracks]),
     margin: listGeometry.top, toolbar: listGeometry.toolbar,
   });
+  useReorderPreview({ root: orderRoot, ids: reorderIds, dragging,
+    enabled: reorderAnimation && Boolean(reorder), windowRows: virtualized ? virtualRows : undefined,
+    context: `${playlist.id}:${remote?.resetKey || ''}:${filter}`, type: 'application/x-kilikili-track',
+    onReorder: (from, target, after) => reorder?.(from, target, after), onFinish: clearDrag });
   const rows = virtualized ? virtualRows.map(row => ({ ...tracks[row.index], position: row.index })) :
     tracks.map((row, position) => ({ ...row, position }));
   useLayoutEffect(() => {
@@ -362,7 +363,9 @@ export const PlaylistView = memo(function PlaylistView({ playlist, playlistCover
     </tr></thead>
       <tbody ref={orderRoot}>
       {paddingTop > 0 && <tr className="virtual-spacer" aria-hidden="true" style={{ height: paddingTop }}><td colSpan={5} /></tr>}
-      {rows.map(({ track, index, number, position }) => <tr key={track.url} data-track-url={track.url} data-reorder-key={track.url}
+      {rows.map(({ track, index, number, position }, offset) => <Fragment key={track.url}>
+        {gapBefore(offset) > 0 && <tr className="virtual-spacer" aria-hidden="true" style={{ height: gapBefore(offset) }}><td colSpan={5} /></tr>}
+        <tr data-track-url={track.url} data-reorder-key={track.url}
         ref={virtualized ? virtualizer.measureElement : undefined} data-index={position} aria-rowindex={position + 2}
         tabIndex={track.url === tabStop ? 0 : -1} aria-selected={selection.has(track.url)} aria-label={track.title} draggable={ready && !isHistory}
         className={[track.url === activeUrl ? 'current' : '', selection.has(track.url) ? 'selected-track' : '', located?.url === track.url ? 'located-track' : '', dragging === track.url ? 'dragging-track' : '', drop?.url === track.url ? (drop.after ? 'drop-after' : 'drop-before') : ''].filter(Boolean).join(' ')}
@@ -444,7 +447,7 @@ export const PlaylistView = memo(function PlaylistView({ playlist, playlistCover
             setMenu({ url: track.url, x: rect.right - 190, y: rect.bottom + 4 });
           }}><MoreHorizontal size={17} /></button>
         </div></td>
-      </tr>)}
+      </tr></Fragment>)}
       {paddingBottom > 0 && <tr className="virtual-spacer" aria-hidden="true" style={{ height: paddingBottom }}><td colSpan={5} /></tr>}
       </tbody>
     </table>

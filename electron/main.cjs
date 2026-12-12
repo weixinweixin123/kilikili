@@ -4,6 +4,7 @@ const fs = require('node:fs/promises');
 const { createHash, randomUUID } = require('node:crypto');
 const { pathToFileURL } = require('node:url');
 const qqMusicLinks = require('../shared/qqmusic.mjs');
+const { openMusicStream } = require('./music-stream.cjs');
 const { readMedia, controlMedia, configureSongTrim, requestPlayerFullscreen } = require('./media.cjs');
 const { normalizePlaybackRate } = require('../shared/playback-rate.mjs');
 const { normalizeSongTrim, songTrimRange } = require('../shared/song-trim.mjs');
@@ -34,6 +35,7 @@ const { createAudioTransfer } = require('./audio-download.cjs');
 const { expandedPlayerCSS } = require('./douyin-player.cjs');
 const { createListeningBrowser } = require('./listening-browser.cjs');
 const { createWorkspaceStore, normalizeWindowState, fitWindowBounds } = require('./workspace-store.cjs');
+const { createPlaybackWorkspace } = require('./playback-workspace.cjs');
 const { createListeningStats } = require('./listening-stats.cjs');
 const { createNeteaseService } = require('./netease.cjs');
 const { createSongRecognition } = require('./song-recognition.cjs');
@@ -91,9 +93,7 @@ const smoke = process.argv.includes('--smoke-test');
 const devUrl = process.env.VITE_DEV_SERVER_URL;
 const appUrl = devUrl || pathToFileURL(path.join(__dirname, '../dist/index.html')).href;
 const remoteAudioPage = pathToFileURL(path.join(__dirname, 'remote-audio.html')).href;
-let tools, douyin, qqMusic, libraryTools, workspaceStore, normalizeWorkspace, syncDocuments, trimSyncTools, workspace;
-const playbackSyncTools = import('../shared/playback-sync.mjs');
-let workspaceRendererReady = false;
+let tools, douyin, qqMusic, libraryTools, syncDocuments, trimSyncTools, playbackWorkspace;
 let currentTheme;
 let appMode = 'karaoke';
 let songTrims;
@@ -148,30 +148,9 @@ const librarySync = createLibrarySync({ filePath: path.join(appDataPath, 'librar
   order: neteaseOrderStore, onOrder: value => send('netease:order:changed', value),
   qqMusicPreferences, onQQMusicPreference: value => send('qqmusic:preference-changed', value),
   playback: {
-    async snapshot() {
-      if (!workspace) return;
-      const { portablePlayback } = await playbackSyncTools;
-      const current = workspace;
-      const selected = current.queue?.tracks[current.queue.index];
-      const sampled = lastPlayback?.mode === 'listen' && (!selected || lastPlayback.track.url === selected.url);
-      const position = sampled ? lastPlayback : current.mode === 'listen' ? current.playback : null;
-      if ((position?.track ?? selected)?.kind === 'local') return;
-      return portablePlayback({ ...current, playback: position });
-    },
-    updatedAt: () => Math.max(workspace?.playbackUpdatedAt || 0, lastPlayback?.mode === 'listen' ? lastPlayback.at : 0),
-    async apply(remote, expected) {
-      const { samePlayback } = await playbackSyncTools;
-      const before = workspace;
-      if (closing || !workspaceRendererReady || !before || lastPlayback || sourceRequestId || await this.snapshot().then(value => !samePlayback(value, expected)) ||
-          workspace !== before || lastPlayback || sourceRequestId) return;
-      const hasTrack = Boolean(remote.playback || remote.queue);
-      const next = workspace = normalizeWorkspace({ ...before, ...remote, mode: hasTrack ? 'listen' : before.mode,
-        playback: hasTrack || before.mode === 'listen' ? remote.playback : before.playback });
-      try { await workspaceStore.save(next); }
-      catch (error) { if (workspace === next) workspace = before; throw error; }
-      if (workspace === next && !sourceRequestId) send('workspace:synced', remote);
-      return remote;
-    },
+    snapshot: () => playbackWorkspace.sync.snapshot(),
+    updatedAt: () => playbackWorkspace.sync.updatedAt(),
+    apply: (remote, expected) => playbackWorkspace.sync.apply(remote, expected),
   },
   listeningSync: {
     snapshot: () => listeningStats.syncSnapshot(),
@@ -337,7 +316,6 @@ async function controlLocal(identity, action, value) {
   })()`);
 }
 
-let lastPlayback;
 async function readSource() {
   if (polling || videoHandoffActive() || resolvingListeningSequence === sourceOpenSequence ||
       !sourceView || sourceView.webContents.isDestroyed() || closing) return;
@@ -413,13 +391,7 @@ async function readSource() {
         ...(remotePage ? { kind: remoteSource.kind } : {}),
         ...(localPage && localSourceIdentity ? { kind: 'local', localPath: localAudioFiles.get(publicUrl) } : {}),
       }) : null;
-    if (track) {
-      const paused = snapshot.paused === true;
-      if (appMode === 'listen' && paused && (lastPlayback?.paused === false || lastPlayback?.track.url !== track.url ||
-          Math.abs(snapshot.time - lastPlayback.time) > 0.5)) librarySync.playbackChanged();
-      const changed = lastPlayback?.track.url !== track.url || Math.abs(snapshot.time - lastPlayback.time) > 0.05;
-      lastPlayback = { mode: appMode, track, time: snapshot.time, paused, at: changed ? Date.now() : lastPlayback.at };
-    }
+    if (track) playbackWorkspace.record(appMode, track, snapshot.time, snapshot.paused === true);
     if (!closing && appMode === 'listen' && sampleRevision === listeningSampleRevision) {
       const context = listeningContext?.requestId === requestId ? listeningContext : undefined;
       listeningStats.observe(snapshot, context?.origin, context?.track, track);
@@ -1154,53 +1126,15 @@ async function createWindow() {
     if (appMode !== 'listen' || track?.kind !== kind) throw new Error(`请选择有效的${provider}歌曲`);
     listeningContext = { requestId, track, origin };
     const openingSequence = beginListeningOpen(requestId);
-    let local = await neteaseLocal.find(track).catch(() => null);
-    if (openingSequence !== sourceOpenSequence || appMode !== 'listen') return false;
-    // Online resolution is deliberately deferred until all local candidates fail.
-    const resolveStream = async () => {
-      while (local) {
-        try {
-          return path.extname(local).toLowerCase() === '.ncm'
-            ? await ncmAudio.open(local, () => openingSequence === sourceOpenSequence && appMode === 'listen')
-            : pathToFileURL(local).href;
-        } catch {
-          neteaseLocal.reject(local);
-          local = await neteaseLocal.find(track).catch(() => null);
-          if (openingSequence !== sourceOpenSequence || appMode !== 'listen') return null;
-        }
-      }
-      if (isQQMusic) {
-        const { sources, status, reason } = await qqMusic.resolvePlayback(qqMusicLinks.qqMusicSongId(track.url));
-        if (openingSequence !== sourceOpenSequence || appMode !== 'listen') return null;
-        if (sources.length) return qqMusic.open(sources);
-        if (status === 'invalid') return { unavailable: true, message: '这首 QQ 音乐歌曲已无法找到' };
-        if (reason === 'qqmusic-restricted') return { unavailable: true, message: '当前账号无法完整播放这首 QQ 音乐歌曲' };
-        throw new Error('QQ 音乐暂未返回可用音源，请稍后重试');
-      }
-      return netease.stream(track.url).catch(error => {
-        if (error?.code !== 'NETEASE_TRACK_UNAVAILABLE') throw error;
-        return { unavailable: true, message: error.message };
-      });
-    };
-    let stream = await resolveStream();
-    if (openingSequence !== sourceOpenSequence || appMode !== 'listen') return false;
-    if (typeof stream !== 'string') return stream || false;
-    if (!await prepareRemoteAudio(track, openingSequence, () => sourceOpenSequence === openingSequence)) return false;
-    if (openingSequence !== sourceOpenSequence) return false;
-    const loadAudio = (url, timeout) => loadRemoteAudio(sourceView.webContents, url, track.title, timeout);
-    let valid = await loadAudio(stream, local ? 4000 : 12000);
-    while (!valid && local && openingSequence === sourceOpenSequence && appMode === 'listen') {
-      neteaseLocal.reject(local);
-      local = await neteaseLocal.find(track).catch(() => null);
-      if (openingSequence !== sourceOpenSequence || appMode !== 'listen') return false;
-      stream = await resolveStream();
-      if (openingSequence !== sourceOpenSequence || appMode !== 'listen') return false;
-      if (typeof stream !== 'string') return stream || false;
-      valid = await loadAudio(stream, local ? 4000 : 12000);
-    }
-    if (openingSequence !== sourceOpenSequence) return false;
-    if (!valid) throw new Error(`${provider}音频加载失败，请重试或选择下一首`);
-    remoteSource.localFile = Boolean(local);
+    const isCurrent = () => openingSequence === sourceOpenSequence && appMode === 'listen' && !closing;
+    const result = await openMusicStream({
+      track, localLibrary: neteaseLocal, ncmAudio, netease, qqMusic, isCurrent,
+      prepare: () => prepareRemoteAudio(track, openingSequence, isCurrent),
+      load: (url, timeout) => loadRemoteAudio(sourceView.webContents, url, track.title, timeout),
+    });
+    if (!isCurrent()) return false;
+    if (!result.loaded) return result;
+    remoteSource.localFile = result.localFile;
     sourceResolvedUrl = track.url;
     sourceResolvedRevision = sourceRevision;
     resolvingListeningSequence = -1;
@@ -1244,7 +1178,8 @@ async function createWindow() {
     player.searchParams.set('src', pathToFileURL(resolvedPath).href);
     player.searchParams.set('title', String(title || path.basename(resolvedPath)).slice(0, 300));
     resolvingListeningSequence = -1;
-    if (!await loadSourcePage(sourceView.webContents, player.href, () => sourceOpenSequence === openingSequence)) return false;
+    const isCurrent = () => openingSequence === sourceOpenSequence && appMode === 'listen' && !closing;
+    if (!await loadSourcePage(sourceView.webContents, player.href, isCurrent) || !isCurrent()) return false;
     sourceResolvedUrl = localSourceIdentity;
     sourceResolvedRevision = sourceRevision;
     playbackPolicy();
@@ -1409,7 +1344,7 @@ async function createWindow() {
       },
     },
   });
-  handle('workspace:load', async () => (workspace = await workspaceStore.load()));
+  handle('workspace:load', playbackWorkspace.load);
   handle('song-trims:load', () => {
     if (!songTrims) throw new Error('裁剪设置读取失败');
     return songTrimValues;
@@ -1440,17 +1375,8 @@ async function createWindow() {
     await loadIndexedPlaybackHistory();
     return listeningStats.readHistory();
   });
-  handle('workspace:save', async (state) => {
-    if (closing) return workspace;
-    const { portablePlayback, samePlayback } = await playbackSyncTools;
-    const next = normalizeWorkspace(state);
-    const changed = workspace && !samePlayback(portablePlayback(next), portablePlayback(workspace));
-    workspace = { ...next, playbackUpdatedAt: changed ? Date.now() : workspace?.playbackUpdatedAt };
-    const saved = await workspaceStore.save(workspace);
-    if (changed || !workspaceRendererReady) librarySync.playbackChanged();
-    workspaceRendererReady = true;
-    return saved;
-  });
+  handle('workspace:save', playbackWorkspace.save);
+  handle('workspace:save-view', playbackWorkspace.saveView);
   await registerVideoIpc({
     handle, libraryTools, douyin, ses, douyinPlayer,
   });
@@ -1502,11 +1428,6 @@ async function createWindow() {
     ses.cookies.removeListener('changed', persistCookies);
     void (async () => {
       try {
-        const savePlayback = async () => {
-          if (!workspace || lastPlayback?.mode !== workspace.mode) return;
-          const playback = lastPlayback;
-          await workspaceStore.save({ ...workspace, playback, playbackUpdatedAt: Math.max(workspace.playbackUpdatedAt || 0, playback.at) });
-        };
         const results = await Promise.allSettled([
           audioDownloader.dispose(),
           audioCache.dispose(),
@@ -1518,7 +1439,7 @@ async function createWindow() {
           neteaseRefresh.dispose(),
           Promise.all([playlistBindings.dispose(), qqMusicRefresh.dispose()]).finally(() => qqMusicAccount.dispose())
             .then(() => librarySync.dispose()).then(() => baiduDrive.dispose()),
-          recentStore.flush(), audioSettingsStore.flush(), appearanceStore.flush(), uiSettingsStore.flush(), libraryStore.flush(), savePlayback().then(() => workspaceStore.flush()), windowStore.flush(), popupLayoutStore.flush(), netease.flush(), neteaseOrderStore.flush(), neteaseVisibilityStore.flush(), ses.cookies.flushStore(),
+          recentStore.flush(), audioSettingsStore.flush(), appearanceStore.flush(), uiSettingsStore.flush(), libraryStore.flush(), playbackWorkspace.flush(), windowStore.flush(), popupLayoutStore.flush(), netease.flush(), neteaseOrderStore.flush(), neteaseVisibilityStore.flush(), ses.cookies.flushStore(),
           ...Object.values(qqMusicPreferences).map(store => store.flush()),
         ]);
         if (results.some(result => result.status === 'rejected')) console.error('Some application data could not be flushed.');
@@ -1559,8 +1480,13 @@ if (instanceLock) app.whenReady().then(async () => {
     return null;
   });
   if (songTrims) songTrimValues = { ...trimSyncTools.materializeSongTrims(songTrims.document), ...songTrims.local };
-  ({ normalizeWorkspace } = await import('../shared/listening.mjs'));
-  workspaceStore = createWorkspaceStore(path.join(appDataPath, 'workspace.json'), normalizeWorkspace);
+  const { normalizeWorkspace } = await import('../shared/listening.mjs');
+  const { portableWorkspace, samePlayback } = await import('../shared/playback-sync.mjs');
+  playbackWorkspace = createPlaybackWorkspace({
+    filePath: path.join(appDataPath, 'workspace.json'), normalizeWorkspace, portableWorkspace, samePlayback,
+    onChange: () => librarySync.playbackChanged(), onSynced: state => send('workspace:synced', state),
+    isClosing: () => closing, hasRequest: () => Boolean(sourceRequestId),
+  });
   await createWindow();
 }).catch((error) => { console.error(error); app.quit(); });
 app.on('window-all-closed', () => app.quit());
