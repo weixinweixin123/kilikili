@@ -249,8 +249,7 @@ export interface TaskbarPopupBridge {
 
 export interface AppUpdateStatus {
   version: string;
-  phase: 'unsupported' | 'unconfigured' | 'idle' | 'checking' | 'current' | 'available' | 'downloading' | 'downloaded' | 'installing';
-  configured: boolean;
+  phase: 'unsupported' | 'idle' | 'checking' | 'current' | 'available' | 'downloading' | 'downloaded' | 'installing';
   latestVersion: string;
   progress: number;
   error: string;
@@ -262,8 +261,6 @@ export interface DesktopBridge {
   loginStartupStatus(): Promise<boolean | null>;
   setLoginStartup(enabled: boolean): Promise<boolean>;
   appUpdateStatus(): Promise<AppUpdateStatus>;
-  configureAppUpdates(token: string): Promise<AppUpdateStatus>;
-  clearAppUpdates(): Promise<AppUpdateStatus>;
   checkAppUpdate(): Promise<AppUpdateStatus>;
   downloadAppUpdate(): Promise<AppUpdateStatus>;
   installAppUpdate(): Promise<AppUpdateStatus>;

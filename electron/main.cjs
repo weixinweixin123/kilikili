@@ -2006,8 +2006,6 @@ async function createWindow() {
   };
   handle('settings:load', async () => ({ ...await librarySync.loadSettings(), theme: currentTheme, shortcutStatus: shortcuts.snapshot() }));
   const updates = createAppUpdates({
-    filePath: path.join(appDataPath, 'app-update-credentials.json'),
-    encryption: safeStorage,
     supported: process.platform === 'win32' && app.isPackaged && !smoke &&
       await fs.access(path.join(process.resourcesPath, 'app-update.yml')).then(() => true, () => false),
     version: app.getVersion(),
@@ -2015,8 +2013,6 @@ async function createWindow() {
     onStatus: state => send('app-update:status', state),
   });
   handle('app-update:status', updates.status);
-  handle('app-update:configure', updates.configure);
-  handle('app-update:clear', updates.clear);
   handle('app-update:check', updates.check);
   handle('app-update:download', updates.download);
   handle('app-update:install', () => {

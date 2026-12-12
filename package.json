@@ -1,6 +1,6 @@
 {
   "name": "kilikili",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": true,
   "description": "A Windows karaoke and video music player for Bilibili.",
   "type": "module",
@@ -81,8 +81,7 @@
     "publish": {
       "provider": "github",
       "owner": "weixinweixin123",
-      "repo": "kilikili",
-      "private": true
+      "repo": "kilikili"
     },
     "asar": true
   }

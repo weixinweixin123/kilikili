@@ -9,8 +9,6 @@ contextBridge.exposeInMainWorld('shengban', {
   loginStartupStatus: () => ipcRenderer.invoke('login-startup:status'),
   setLoginStartup: enabled => ipcRenderer.invoke('login-startup:set', enabled),
   appUpdateStatus: () => ipcRenderer.invoke('app-update:status'),
-  configureAppUpdates: token => ipcRenderer.invoke('app-update:configure', token),
-  clearAppUpdates: () => ipcRenderer.invoke('app-update:clear'),
   checkAppUpdate: () => ipcRenderer.invoke('app-update:check'),
   downloadAppUpdate: () => ipcRenderer.invoke('app-update:download'),
   installAppUpdate: () => ipcRenderer.invoke('app-update:install'),
