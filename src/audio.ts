@@ -1,12 +1,15 @@
 import { SoundTouchNode } from '@soundtouchjs/audio-worklet';
 import processorUrl from './audio-processor.mjs?worker&url';
 import loudnessUrl from './loudness-processor.mjs?worker&url';
+import { createEqualizer, normalizeEqualizer, type EqualizerSettings } from '../shared/equalizer.mjs';
 
 export class KaraokeAudio {
   context?: AudioContext;
   processor?: SoundTouchNode;
   gain?: GainNode;
   private leveler?: AudioWorkletNode;
+  private equalizer?: ReturnType<typeof createEqualizer>;
+  private equalizerSettings = normalizeEqualizer(null);
   private source?: MediaStreamAudioSourceNode;
   private stream?: MediaStream;
   private captureTask?: Promise<void>;
@@ -35,6 +38,9 @@ export class KaraokeAudio {
       this.context = context;
       this.gain = context.createGain();
       this.gain.gain.value = this.volume;
+      this.equalizer = createEqualizer(context);
+      this.equalizer.apply(this.equalizerSettings);
+      this.equalizer.output.connect(this.gain);
       this.gain.connect(context.destination);
     } catch (error) {
       await context.close();
@@ -52,7 +58,7 @@ export class KaraokeAudio {
       parameterData: { enabled: this.leveling ? 1 : 0 },
     });
     this.processor.connect(this.leveler);
-    this.leveler.connect(this.gain!);
+    this.leveler.connect(this.equalizer!.input);
     this.processor.onprocessorerror = () => {
       this.stop();
       this.onError?.('音频处理器已停止，已恢复 B站原声，请重新连接');
@@ -63,6 +69,11 @@ export class KaraokeAudio {
   setLeveling(enabled: boolean) {
     this.leveling = enabled;
     this.leveler?.parameters.get('enabled')?.setValueAtTime(enabled ? 1 : 0, this.context!.currentTime);
+  }
+
+  setEqualizer(settings: EqualizerSettings) {
+    this.equalizerSettings = settings;
+    this.equalizer?.apply(settings);
   }
 
   setPitch(value: number) {

@@ -52,6 +52,37 @@ test('only official HTTPS artwork is fetched and redirects are disabled', async 
   } finally { f.preview.dispose(); }
 });
 
+test('Douyin and QQ Music song artwork reaches the taskbar with the correct referrer', async () => {
+  const sources = [
+    ['https://p3.douyinpic.com/example.webp', 'https://www.douyin.com/'],
+    ['https://p26.douyincdn.com/example.jpeg', 'https://www.douyin.com/'],
+    ['https://p3.byteimg.com/example.jpeg', 'https://www.douyin.com/'],
+    ['https://y.gtimg.cn/music/photo_new/example.jpg', 'https://y.qq.com/'],
+    ['https://p1.music.126.net/example.jpg', 'https://music.163.com/'],
+    [url, 'https://www.bilibili.com/'],
+  ];
+  const requested = [];
+  const f = fixture(async (input, options) => {
+    requested.push([input, options.headers.Referer]);
+    assert.equal(options.redirect, 'error');
+    return response();
+  });
+  try {
+    for (const [cover] of sources) {
+      f.preview.update(cover);
+      await settle();
+      f.emit();
+      assert.equal(f.calls.at(-1)[0], 'show');
+    }
+    assert.deepEqual(requested, sources);
+    for (const cover of ['https://p3.douyinpic.com.example/a', 'https://user@p3.douyinpic.com/a',
+      'https://y.gtimg.cn/other/path.jpg', 'https://y.gtimg.cn.example/music/photo_new/a.jpg']) {
+      assert.equal(safeCover(cover), '');
+      await assert.rejects(loadCover(cover, null, () => assert.fail('unexpected request')), /Invalid cover URL/);
+    }
+  } finally { f.preview.dispose(); }
+});
+
 test('a late image from the previous song cannot replace the new cover', async () => {
   const requests = [];
   const f = fixture((_url, options) => new Promise(resolve => requests.push({ resolve, signal: options.signal })));
@@ -78,6 +109,21 @@ test('thumbnail fits wide and tall covers without distortion; oversized and inva
   const f = fixture(async () => { throw new Error('offline'); });
   try { f.preview.update(url); await settle(); assert.equal(f.errors.length, 1); f.emit(); assert.ok(!f.calls.some(([name]) => name === 'show')); }
   finally { f.preview.dispose(); }
+});
+
+test('unsupported native cover formats fall back to the browser decoder', async () => {
+  const original = Buffer.from([1, 2, 3]), decoded = Uint8Array.from([4, 5, 6]);
+  const nativeImage = {
+    createFromBuffer(bytes) {
+      return bytes.equals(original) ? { isEmpty: () => true } : picture(32, 48);
+    },
+  };
+  const actual = await loadCover('https://p3.douyinpic.com/example.webp', nativeImage, async () => response(),
+    undefined, async bytes => {
+      assert.deepEqual(bytes, original);
+      return decoded;
+    });
+  assert.deepEqual(actual.getSize(), { width: 32, height: 48 });
 });
 
 test('taskbar forwards artwork independently of titles and resets it when idle', () => {

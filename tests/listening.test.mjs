@@ -4,8 +4,11 @@ import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs/promises';
 import { MAX_PLAYLIST_TRACKS } from '../shared/library.mjs';
-import { enqueueNext, expandNeteaseQueue, mergePlaylistsForPlayback, MULTI_PLAYLIST_QUEUE_ID, nextAfterUnavailable, normalizeQueue, normalizeWorkspace, playTrackInMixedQueue, queuePlaylistOrigin, recordPlaylistPlay, reorderQueue, replaceQueueTracks, selectQueueTrack, sortRecentlyPlayedPlaylists, upcomingTrackIndex } from '../shared/listening.mjs';
+import { enqueueNext, expandNeteaseQueue, expandQQMusicQueue, mergePlaylistsForPlayback, MULTI_PLAYLIST_QUEUE_ID, nextAfterUnavailable, normalizeQueue, normalizeWorkspace, playTrackInMixedQueue, queuePlaylistOrigin, recordPlaylistPlay, reorderQueue, replaceQueueTracks, selectQueueTrack, sortRecentlyPlayedPlaylists, upcomingTrackIndex } from '../shared/listening.mjs';
+import { portablePlayback } from '../shared/playback-sync.mjs';
+import { qqMusicSongUrl } from '../shared/qqmusic.mjs';
 import workspaceStore from '../electron/workspace-store.cjs';
+import { advanceListeningQueue } from '../shared/listening.mjs';
 
 test('prefetched next selection honors scheduled, end of list, repeat and reserved shuffle choice', () => {
   const tracks = [1, 2, 3].map(track);
@@ -21,6 +24,36 @@ test('prefetched next selection honors scheduled, end of list, repeat and reserv
 
 const track = id => ({ url: `https://www.bilibili.com/video/av${id}/`, title: `Song ${id}`, artist: 'Artist', duration: 20, cover: '' });
 const queue = () => ({ playlistId: 'favorites', tracks: [1, 2, 3, 4].map(track), index: 1, past: [0, 3], nextUrl: track(3).url });
+
+test('shuffle previous can rewind actual playback or draw without consuming the scheduled next track', () => {
+  const current = { ...queue(), shuffleSeen: [track(4).url] };
+  const options = { direction: -1, shufflePrevious: 'history', playedUrl: track(2).url, random: () => 0 };
+  const previous = advanceListeningQueue(current, 'shuffle', options);
+  assert.equal(previous.index, 3);
+  assert.deepEqual(previous.past, [0]);
+  assert.equal(advanceListeningQueue(previous, 'shuffle', options).index, 0);
+  assert.equal(advanceListeningQueue({ ...current, past: [] }, 'shuffle', options), null);
+  const scheduledPast = { ...current, nextUrl: track(4).url };
+  assert.equal(advanceListeningQueue(scheduledPast, 'shuffle', options).nextUrl, scheduledPast.nextUrl);
+
+  const drawn = advanceListeningQueue(current, 'shuffle', { ...options, shufflePrevious: 'random' });
+  assert.equal(drawn.index, 0);
+  assert.deepEqual(drawn.past, [0, 3, 1]);
+  assert.equal(drawn.nextUrl, current.nextUrl);
+  assert.equal(advanceListeningQueue(drawn, 'shuffle', { ...options, direction: 1 }).index, 2);
+  assert.equal(advanceListeningQueue({ ...current, index: 0, tracks: [track(1)], past: [] }, 'shuffle',
+    { ...options, shufflePrevious: 'random' }), null);
+});
+
+test('an unplayed selection is skipped when moving back through the queue history', () => {
+  const current = { ...queue(), index: 0, past: [], nextUrl: undefined };
+  const options = { direction: 1, shufflePrevious: 'history', playedUrl: track(1).url, random: () => 0 };
+  const pending = advanceListeningQueue(current, 'shuffle', options);
+  const next = advanceListeningQueue(pending, 'shuffle', options);
+  assert.equal(next.index, 2);
+  assert.deepEqual(next.past, [0]);
+  assert.equal(advanceListeningQueue(next, 'shuffle', { ...options, direction: -1 }).index, 0);
+});
 
 test('mixed playback follows selection and song order, deduplicates across lists and restores as one queue', () => {
   const cloudSong = { ...track(1), url: 'kilikili-netease:1', kind: 'netease' };
@@ -124,6 +157,25 @@ test('shuffle adds other NetEase pages while retaining playback position and man
   assert.equal(expanded.tracks[upcomingTrackIndex(expanded, 'shuffle', { random: () => .99 })].url, d.url);
 });
 
+test('QQ Music page shuffle retains the current track and pending queue edits after restore', () => {
+  const [a, b, c, d] = [1, 2, 3, 4].map(id => ({
+    ...track(id), url: qqMusicSongUrl(String(id).padStart(14, '0')), kind: 'qqmusic',
+  }));
+  const qqMusicPage = { source: 'account', accountId: '10001', urls: [a.url, b.url, c.url] };
+  const input = { playlistId: 'qqmusic-8', tracks: [c, b], index: 1, past: [0], nextUrl: c.url, qqMusicPage };
+  const original = portablePlayback({ queue: input }).queue;
+  assert.deepEqual(original.qqMusicPage, qqMusicPage);
+
+  const expanded = expandQQMusicQueue(original, [a, b, c, d, d]);
+  assert.deepEqual(expanded.tracks.map(item => item.url), [c.url, b.url, d.url]);
+  assert.equal(expanded.qqMusicPage, undefined);
+  assert.equal(expanded.tracks[expanded.index].url, b.url);
+  assert.deepEqual(expanded.past, [0]);
+  assert.equal(expanded.nextUrl, c.url);
+  assert.equal(normalizeQueue({ ...input, playlistId: 'favorites' }).qqMusicPage, undefined);
+  assert.equal(normalizeQueue({ ...input, qqMusicPage: { ...qqMusicPage, accountId: '' } }).qqMusicPage, undefined);
+});
+
 test('queue edits retain selected identity and remap history without changing track metadata', () => {
   const original = queue();
   const reordered = reorderQueue(original, track(4).url, track(1).url, false);
@@ -188,6 +240,26 @@ test('workspace restores the selected song and a bounded position without an aut
   assert.equal(normalizeWorkspace({ playback: { track: state.playback.track, time: 200 } }).playback.time, 100);
   assert.equal(normalizeWorkspace({ playback: { track: { url: 'https://example.com/' }, time: 88 } }).playback, null);
   assert.deepEqual(normalizeWorkspace(null), { version: 1, mode: 'karaoke', listenPage: 'playlist', selectedPlaylistId: 'favorites', playMode: 'order', queue: null, playback: null, recentPlaylistIds: [] });
+});
+
+test('workspace retains the account and playlist IDs only for a valid QQ Music view', async () => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'kilikili-qq-workspace-'));
+  const file = path.join(directory, 'workspace.json');
+  const qqAccountPlaylist = { accountId: '42', playlistId: '100' };
+  const state = { mode: 'listen', listenPage: 'qqmusic', qqAccountPlaylist };
+  try {
+    await workspaceStore.createWorkspaceStore(file, normalizeWorkspace).save(state);
+    const loaded = await workspaceStore.createWorkspaceStore(file, normalizeWorkspace).load();
+    assert.deepEqual(loaded.qqAccountPlaylist, qqAccountPlaylist);
+    assert.equal(loaded.playback, null);
+    assert.equal(normalizeWorkspace({ mode: 'listen', listenPage: 'qqmusic' }).qqAccountPlaylist, undefined);
+    assert.equal(normalizeWorkspace({ ...state, mode: 'karaoke' }).qqAccountPlaylist, undefined);
+    assert.equal(normalizeWorkspace({ ...state, listenPage: 'playlist' }).qqAccountPlaylist, undefined);
+    assert.equal(normalizeWorkspace({ ...state, qqAccountPlaylist: { accountId: 42, playlistId: '100' } }).qqAccountPlaylist, undefined);
+    assert.equal(normalizeWorkspace({ ...state, qqAccountPlaylist: { accountId: '42', playlistId: 'qqmusic-100' } }).qqAccountPlaylist, undefined);
+  } finally {
+    await fs.rm(directory, { recursive: true, force: true });
+  }
 });
 
 test('playlist playback history moves replayed lists first without changing the manual order', () => {

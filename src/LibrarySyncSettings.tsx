@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react';
 import { Cloud, Download, FolderOpen, FolderSync, LogIn, LogOut, RefreshCw, Upload } from 'lucide-react';
+import { normalizeSyncCategories, syncCategories } from '../shared/sync-categories.mjs';
 import { SettingsGroup, SettingsRow } from './SettingsSearch';
 import type { BaiduDriveStatus, LibrarySyncStatus } from './types';
 
 const bridge = window.shengban;
 export function LibrarySyncSettings() {
-  const [status, setStatus] = useState<LibrarySyncStatus>({ enabled: false, settingsEnabled: true, backend: 'folder', directory: '', busy: false, lastSyncedAt: 0, error: '', devices: 0 });
+  const [status, setStatus] = useState<LibrarySyncStatus>({ enabled: false, settingsEnabled: true, categories: normalizeSyncCategories(null), backend: 'folder', directory: '', busy: false, lastSyncedAt: 0, error: '', devices: 0 });
   const [baidu, setBaidu] = useState<BaiduDriveStatus>({ configured: false, clientId: '', appName: '', loggedIn: false,
     loggingIn: false, account: null, expiresAt: 0, scope: '', directory: '', error: '' });
   const [clientId, setClientId] = useState('');
@@ -45,7 +46,7 @@ export function LibrarySyncSettings() {
   const syncTime = status.lastSyncedAt ? new Date(status.lastSyncedAt).toLocaleString() : '尚未同步';
   const direct = status.backend === 'baidu';
   const canSync = status.enabled && (!direct || baidu.loggedIn);
-  return <SettingsGroup id="settings-library-sync-title" title="歌单与设置同步" keywords="百度网盘 跨设备 云同步 备份 迁移">
+  return <SettingsGroup id="settings-library-sync-title" title="百度网盘与同步项目" keywords="百度网盘 跨设备 云同步 备份 迁移 历史播放 听歌统计 播放次数">
     <SettingsRow className="settings-sync-directory" searchText="百度网盘直连 登录 授权 退出 账号 云端 自动同步 AppKey 应用配置">
       <div className="settings-label"><strong>百度网盘直连</strong><span>
         {baidu.loggedIn ? `${baidu.account?.name} · ${direct ? '当前同步方式' : '已登录'} · 授权至 ${new Date(baidu.expiresAt).toLocaleDateString()}`
@@ -100,27 +101,29 @@ export function LibrarySyncSettings() {
     </SettingsRow>
     <SettingsRow searchText="自动同步 开启 关闭 暂停 歌单变化 离线 最近同步 时间 设备">
       <div className="settings-label"><strong>自动同步</strong><span>
-        {status.enabled ? `${direct ? '百度网盘直连' : '本机同步文件夹'}，每 30 秒检查；最近同步：${syncTime}${status.devices ? `，${status.devices} 台设备` : ''}` : '关闭后保留本机歌单和网盘文件'}
+        {status.enabled ? `${direct ? '百度网盘直连' : '本机同步文件夹'}，每 30 秒检查；最近同步：${syncTime}${status.devices ? `，${status.devices} 台设备` : ''}` : '关闭后暂停这台设备的自动同步'}
       </span></div>
-      <button className={`toggle ${status.enabled ? 'on' : ''}`} role="switch" aria-label="自动同步歌单" aria-checked={status.enabled}
+      <button className={`toggle ${status.enabled ? 'on' : ''}`} role="switch" aria-label="自动同步" aria-checked={status.enabled}
         disabled={!bridge || busy || (direct ? !baidu.loggedIn : !status.directory)} onClick={() => void perform(async () => {
           setStatus(await bridge!.setLibrarySyncEnabled(!status.enabled));
         })}><span /></button>
     </SettingsRow>
-    <SettingsRow searchText="同步应用设置 跨设备 主题 字体 缩放 快捷键 播放偏好 开启 关闭">
-      <div className="settings-label"><strong>同步应用设置</strong><span>同步主题、字体、缩放、网易云侧栏显示名单、快捷键、悬浮窗与播放偏好。首次连接采用云端已有设置。</span></div>
-      <button className={`toggle ${status.settingsEnabled ? 'on' : ''}`} role="switch" aria-label="同步应用设置"
-        aria-checked={status.settingsEnabled} disabled={!bridge || busy} onClick={() => void perform(async () => {
-          setStatus(await bridge!.setSettingsSyncEnabled(!status.settingsEnabled));
-          setMessage(status.settingsEnabled ? '已关闭设置同步，歌单继续同步' : '已开启设置同步，下次同步时合并云端设置');
-        })}><span /></button>
-    </SettingsRow>
+    {syncCategories.map(({ id, label, description }) => {
+      const enabled = status.categories[id];
+      return <SettingsRow key={id} searchText={`同步 ${label} ${description}`}>
+        <div className="settings-label"><strong>{label}</strong><span>{description}</span></div>
+        <button className={`toggle ${enabled ? 'on' : ''}`} role="switch" aria-label={`同步${label}`}
+          aria-checked={enabled} disabled={!bridge || busy} onClick={() => void perform(async () => {
+            setStatus(await bridge!.setSyncCategory(id, !enabled));
+          })}><span /></button>
+      </SettingsRow>;
+    })}
     <SettingsRow className="settings-sync-directory" searchText="立即同步 手动同步 导出歌单 导入并合并 备份 恢复 百度网盘 上传 下载 json">
       <div className="settings-label"><strong>同步与备份</strong><span>备份包含在线歌单；开启设置同步时也包含应用偏好。导入会合并歌单并应用备份中的设置</span></div>
       <div className="settings-cache-actions">
         <button className="command" title="立即同步" disabled={!bridge || busy || !canSync} onClick={() => void perform(async () => {
-          setStatus(await bridge!.syncLibrary()); setMessage(direct ? '已直接与百度网盘交换并合并歌单与设置，另一台电脑会在下次同步时更新'
-            : '已与本机同步目录交换歌单与设置，跨设备传输还需等待网盘完成');
+          setStatus(await bridge!.syncLibrary()); setMessage(direct ? '已通过百度网盘同步，其他设备会在下次同步时更新'
+            : '已更新本机同步目录，跨设备传输还需等待网盘完成');
         })}><RefreshCw size={15} />{status.busy ? '同步中' : '立即同步'}</button>
         <button className="command" title="导出备份" disabled={!bridge || busy} onClick={() => void perform(async () => {
           if (await bridge!.exportLibrary()) setMessage('备份已导出，可上传到百度网盘后在另一台设备导入');
@@ -130,8 +133,7 @@ export function LibrarySyncSettings() {
         })}><Download size={15} />导入并合并</button>
       </div>
     </SettingsRow>
-    <p className="settings-sync-note">推荐两台电脑配置同一百度应用、登录同一网盘账号，直接同步在线歌单与应用设置。两台电脑需使用支持设置同步的新版。
-      下载路径、麦克风、音量、静音、播放进度与登录凭据留在本机。关闭设置同步后，仅同步歌单。官方授权到期后需重新登录；也可使用同步文件夹或手动导入、导出。</p>
+    <p className="settings-sync-note">Windows 和安卓使用同一百度应用及网盘账号。项目开关仅对当前设备生效，关闭后保留已有数据。本地音频、下载路径、麦克风、设备音量和登录凭据保存在本机。</p>
     {!bridge && <p className="settings-sync-note">请在桌面版中选择文件夹或导入、导出歌单。</p>}
     {(error || status.error || baidu.error) && <p className="netease-error" role="alert">{error || status.error || baidu.error}</p>}
     {message && <p className="settings-sync-note" role="status">{message}</p>}

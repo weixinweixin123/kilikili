@@ -133,7 +133,7 @@ try {
   assert.equal(await app.evaluate(() => globalThis.localStreamCalls), 0);
   await page.getByRole('button', { name: '暂停', exact: true }).click();
   await page.getByRole('button', { name: '设置', exact: true }).click();
-  await page.getByRole('region', { name: '网易云音乐下载文件夹', exact: true }).scrollIntoViewIfNeeded();
+  await page.getByRole('region', { name: '本地音乐文件夹', exact: true }).scrollIntoViewIfNeeded();
   await page.getByText(`${scanned.records.length} 首可匹配`, { exact: false }).waitFor();
   const capture = async filename => {
     await app.evaluate(({ BrowserWindow }) => {
@@ -155,7 +155,7 @@ try {
     win.setContentSize(600, 480);
   });
   await page.waitForTimeout(300);
-  await page.getByRole('region', { name: '网易云音乐下载文件夹', exact: true }).scrollIntoViewIfNeeded();
+  await page.getByRole('region', { name: '本地音乐文件夹', exact: true }).scrollIntoViewIfNeeded();
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
   await capture('local-settings-small-zoom.png');
   assert.deepEqual(errors, []);

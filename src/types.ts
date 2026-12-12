@@ -1,22 +1,35 @@
-import type { MusicLibrary, VideoTrack } from '../shared/library.mjs';
-import type { ListeningQueue, PlaylistOrigin } from '../shared/listening.mjs';
+import type { MusicLibrary, Playlist, VideoTrack } from '../shared/library.mjs';
+import type { ListeningQueue, PlaylistOrigin, ShufflePrevious } from '../shared/listening.mjs';
+import type { PortablePlayback } from '../shared/playback-sync.mjs';
+import type { SyncCategories, SyncCategory } from '../shared/sync-categories.mjs';
 import type { SongTrim } from '../shared/song-trim.mjs';
+import type { EqualizerSettings } from '../shared/equalizer.mjs';
 
 export type ListeningStatsPeriod = 7 | 30 | 0;
 export interface ListeningStatsRow { id: string; name: string; artist?: string; ms: number; plays: number; }
 export interface ListeningStats { tracks: ListeningStatsRow[]; playlists: ListeningStatsRow[]; }
 
 export interface LibrarySnapshot { library: MusicLibrary | null; revision: number; }
-export type BindingProvider = 'netease' | 'bilibili';
+export type BindingProvider = 'netease' | 'bilibili' | 'qqmusic' | 'douyin';
+export interface QQMusicDirectory {
+  accountId: string;
+  loading?: true;
+  error?: string;
+  items: { id: string; name: string; count?: number; cover?: string; canManage?: boolean; canEditTracks?: boolean }[];
+}
+export type QQMusicPreference = 'qqMusicVisibility' | 'qqMusicOrder';
+export type QQMusicPlaylistUpdate = { accountId: string; playlistId: string } &
+  ({ result: Playlist & { partial?: boolean }; error?: never } | { result?: never; error: string });
 export interface PlaylistBinding {
   id: string; playlistId: string; provider: BindingProvider; sourceId: string; name: string;
-  lastCheckedAt: number; added: number; unavailable: number; error: string;
+  lastCheckedAt: number; added: number; unavailable: number; error: string; checking: boolean;
 }
 export interface PlaylistBindingsState { busy: boolean; bindings: PlaylistBinding[]; }
 export interface LibrarySyncStatus {
   enabled: boolean;
   backend: 'folder' | 'baidu';
   settingsEnabled: boolean;
+  categories: SyncCategories;
   directory: string;
   busy: boolean;
   lastSyncedAt: number;
@@ -41,9 +54,11 @@ export type PlayMode = 'order' | 'loop' | 'single' | 'shuffle';
 export interface WorkspaceState {
   version: number;
   mode: 'karaoke' | 'listen';
-  listenPage: 'playlist' | 'video' | 'netease' | 'stats';
+  listenPage: 'playlist' | 'video' | 'netease' | 'qqmusic' | 'stats';
   selectedPlaylistId: string;
+  qqAccountPlaylist?: { accountId: string; playlistId: string };
   playMode: PlayMode;
+  rate?: number;
   queue: ListeningQueue | null;
   playback: { track: VideoTrack; time: number } | null;
   recentPlaylistIds: string[];
@@ -64,6 +79,7 @@ export interface SourceState {
   ended?: boolean;
   volume?: number;
   muted?: boolean;
+  audioOnly?: boolean;
   rate?: number;
   preservesPitch?: boolean;
   url?: string;
@@ -96,7 +112,10 @@ export interface NeteaseLyrics { original: string; translation: string; romanize
 export interface RecentTrack { title: string; url: string; }
 export interface SourceCompletion { requestId: string; url: string; }
 export interface BrowserState { active: boolean; loading?: boolean; url?: string; error?: string; }
-export interface AudioSettings { volume: number; muted: boolean; volumeLeveling: boolean; pauseOnLeaveVideo: boolean; }
+export interface AudioSettings { volume: number; muted: boolean; volumeLeveling: boolean; pauseOnLeaveVideo: boolean; equalizer: EqualizerSettings; }
+export interface AudioOutputDevice { id: string; name: string; }
+export interface AudioOutputs { currentId: string; devices: AudioOutputDevice[]; }
+export interface EqualizerDeviceProfile extends AudioOutputDevice { settings: EqualizerSettings; }
 export interface VideoComment {
   id: string;
   author: string;
@@ -106,11 +125,17 @@ export interface VideoComment {
   likes: number;
   replyCount: number;
   emotes: { text: string; url: string }[];
+  pictures?: string[];
   replies: VideoComment[];
   pinned: boolean;
+  parentPage?: number;
+  parentCursor?: CommentCursor;
 }
-export interface VideoCommentsPage { items: VideoComment[]; page: number; total: number; hasMore: boolean; nextCursor?: number; }
-export interface VideoCommentsRequest { url: string; sort: 'hot' | 'new'; page: number; root?: string; cursor?: number; refresh?: boolean; }
+export type CommentCursor = number | string;
+export interface VideoCommentsPage { items: VideoComment[]; page: number; total: number; hasMore: boolean; nextCursor?: CommentCursor; collectedCount?: number; }
+export interface VideoCommentsRequest { url: string; sort: 'hot' | 'new'; page: number; root?: string; cursor?: CommentCursor; refresh?: boolean;
+  parentPage?: number; parentCursor?: CommentCursor; }
+export type DouyinCommentsRequest = Omit<VideoCommentsRequest, 'sort'> & { sort: VideoCommentsRequest['sort'] | 'likes' };
 export interface VideoAvailability {
   status: 'valid' | 'invalid' | 'unknown';
   reason: 'available' | 'not-found' | 'missing-part' | 'network' | 'restricted' | 'unverified' | 'rate-limited';
@@ -121,7 +146,12 @@ export interface NeteaseTrackAvailability {
   status: VideoAvailability['status'];
   reason: 'available' | 'unverified' | 'netease-unavailable';
 }
-export type TrackOpenResult = boolean | { unavailable: true; message: string };
+export interface QQMusicTrackAvailability {
+  url: string;
+  status: VideoAvailability['status'];
+  reason: 'available' | 'unverified' | 'qqmusic-restricted' | 'qqmusic-not-found';
+}
+export type TrackOpenResult = boolean | { unavailable: boolean; message: string };
 export interface AudioDownloadProgress {
   id: string;
   phase: 'resolving' | 'downloading' | 'saving';
@@ -149,9 +179,13 @@ export interface GlobalShortcutStatus {
 export interface SyncedSettings {
   theme: Theme; fontScale: number; fontFamily: string; pageScale: number; webTheme: WebTheme;
   popupTiming: PopupTiming; playlistDisplay: PlaylistDisplay; trackIndicators: TrackIndicators;
-  selectOnTrackLocate: boolean; reorderAnimation: boolean; neteaseRefreshMinutes: number;
+  selectOnTrackLocate: boolean; reorderAnimation: boolean; neteaseRefreshMinutes: number; qqMusicRefreshMinutes: number;
   globalShortcuts: GlobalShortcutSettings; shortcutStatus?: GlobalShortcutStatus;
-  volumeLeveling: boolean; pauseOnLeaveVideo: boolean;
+  volumeLeveling: boolean; pauseOnLeaveVideo: boolean; equalizer?: EqualizerSettings;
+  playlistIconButtons: boolean; neteaseFullPlaylist: boolean; shufflePlaylistTracks: boolean;
+  trackHoverStyle: TrackHoverStyle; recentPlaylistsFirst: boolean; skipUnavailable: boolean; wheelControls: boolean;
+  shufflePrevious: ShufflePrevious;
+  taskbarPopupTheme: TaskbarPopupTheme; taskbarHiddenPlaylists: string[];
 }
 export interface StartupSettings extends Pick<SyncedSettings, 'theme' | 'fontScale' | 'fontFamily' | 'pageScale' |
   'webTheme' | 'playlistDisplay' | 'trackIndicators' | 'selectOnTrackLocate' | 'reorderAnimation'> {
@@ -161,6 +195,7 @@ export interface StartupSettings extends Pick<SyncedSettings, 'theme' | 'fontSca
   trackHoverStyle: TrackHoverStyle;
   recentPlaylistsFirst: boolean;
   skipUnavailable: boolean;
+  shufflePrevious: ShufflePrevious;
   wheelControls: boolean;
 }
 export interface TaskbarRequest {
@@ -169,7 +204,7 @@ export interface TaskbarRequest {
   value?: number | boolean | string;
   sourceKey?: string;
 }
-export interface TaskbarPlaylist { id: string; name: string; count: number; }
+export interface TaskbarPlaylist { id: string; name: string; count?: number; }
 export interface TaskbarState {
   lyricTimeOffset?: number;
   title: string;
@@ -224,6 +259,8 @@ export interface AppUpdateStatus {
 export interface DesktopBridge {
   loadStartupSettings(): Promise<StartupSettings>;
   loadSyncedSettings(): Promise<SyncedSettings>;
+  loginStartupStatus(): Promise<boolean | null>;
+  setLoginStartup(enabled: boolean): Promise<boolean>;
   appUpdateStatus(): Promise<AppUpdateStatus>;
   configureAppUpdates(token: string): Promise<AppUpdateStatus>;
   clearAppUpdates(): Promise<AppUpdateStatus>;
@@ -259,10 +296,13 @@ export interface DesktopBridge {
   saveRecentPlaylistsFirst(value: boolean): Promise<boolean>;
   loadSkipUnavailable(): Promise<boolean>;
   saveSkipUnavailable(value: boolean): Promise<boolean>;
+  saveShufflePrevious(value: ShufflePrevious): Promise<ShufflePrevious>;
   loadWheelControls(): Promise<boolean>;
   saveWheelControls(value: boolean): Promise<boolean>;
   loadNeteaseRefreshMinutes(): Promise<number>;
   saveNeteaseRefreshMinutes(value: number): Promise<number>;
+  loadQQMusicRefreshMinutes(): Promise<number>;
+  saveQQMusicRefreshMinutes(value: number): Promise<number>;
   saveTrackIndicators(value: TrackIndicators, base?: TrackIndicators): Promise<TrackIndicators>;
   loadPageScale(): Promise<number>;
   savePageScale(value: number): Promise<number>;
@@ -278,9 +318,39 @@ export interface DesktopBridge {
   saveGlobalShortcuts(value: GlobalShortcutSettings): Promise<GlobalShortcutStatus>;
   setGlobalShortcutRecording(value: boolean): Promise<GlobalShortcutStatus>;
   onGlobalShortcutAction(callback: (action: GlobalShortcutAction) => void): () => void;
-  open(query: string, accompaniment: boolean, requestId?: string): Promise<boolean>;
-  openListening(track: VideoTrack, requestId: string, showVideo: boolean, origin?: PlaylistOrigin | null): Promise<boolean>;
+  open(query: string, accompaniment: boolean, requestId?: string, provider?: 'bilibili' | 'douyin'): Promise<boolean>;
+  openListening(track: VideoTrack, requestId: string, showVideo: boolean, origin?: PlaylistOrigin | null): Promise<TrackOpenResult>;
   openNetease(track: VideoTrack, requestId: string, origin?: PlaylistOrigin | null): Promise<TrackOpenResult>;
+  openQQMusic(track: VideoTrack, requestId: string, origin?: PlaylistOrigin | null): Promise<TrackOpenResult>;
+  resolveQQMusicLink(input: string): Promise<string>;
+  qqMusicLookup(query: string, page?: number, playlistAction?: boolean | 'refresh'): Promise<Playlist & {
+    partial?: boolean; page?: number; hasMore?: boolean; followedPlaylist?: boolean;
+    accountPlaylist?: { accountId: string; playlistId: string };
+  }>;
+  followQQMusicPlaylist(input: string, account?: string): Promise<{ id: string; snapshot: LibrarySnapshot }>;
+  refreshQQMusicPlaylist(id: string, visible?: boolean): Promise<{ partial: boolean; conflict?: boolean; stale?: boolean }>;
+  retryOnlineSourcesAfterReconnect(failedQQRead?: 'account' | 'preview' | 'both'): Promise<void>;
+  qqMusicAccount(): Promise<AccountState>;
+  qqMusicLogin(): Promise<AccountState>;
+  qqMusicLogout(): Promise<AccountState | null>;
+  qqMusicDirectory(force?: boolean): Promise<QQMusicDirectory>;
+  syncQQMusicAccountPlaylists(): Promise<boolean | undefined>;
+  qqMusicPreferences(account: string): Promise<{ selected: string[] | null; order: string[] }>;
+  saveQQMusicPreference(field: QQMusicPreference, account: string, values: string[]): Promise<string[]>;
+  onQQMusicPreferenceChanged(callback: (value: { field: QQMusicPreference; id: string; selected: string[] }) => void): () => void;
+  qqMusicAccountPlaylist(account: string, id: string, force?: boolean): Promise<Playlist & { partial?: boolean }>;
+  setVisibleQQMusicPlaylist(account?: string, id?: string, previewFailed?: boolean): Promise<void>;
+  qqMusicManagePlaylist(input: { account: string; operation: 'create' | 'rename' | 'delete'; id?: string; name: string }): Promise<{ refreshed: boolean; visibilityWarning?: boolean }>;
+  qqMusicChangeTracks(input: { account: string; operation: 'add' | 'del' | 'move'; id: string; target?: string; urls: string[] }): Promise<{ warning?: string }>;
+  qqMusicReorderTracks(input: { account: string; id: string; from: string; target: string; after: boolean }): Promise<{ warning?: string }>;
+  qqMusicCheckTracks(tracks: VideoTrack[]): Promise<QQMusicTrackAvailability[]>;
+  qqMusicCleanupTracks(input: { account: string; id: string; urls: string[] }): Promise<{ count?: number; warning?: string }>;
+  onQQMusicAccountChanged(callback: () => void): () => void;
+  onQQMusicDirectoryChanged(callback: (directory: QQMusicDirectory) => void): () => void;
+  onQQMusicPlaylistChanged(callback: (update: QQMusicPlaylistUpdate) => void): () => void;
+  onFollowedQQMusicRefresh(callback: (update: { id: string; failed: boolean }) => void): () => void;
+  qqMusicLyrics(url: string, refresh?: boolean): Promise<NeteaseLyrics>;
+  qqMusicComments(input: VideoCommentsRequest): Promise<VideoCommentsPage>;
   bilibiliAccount(): Promise<AccountState>;
   bilibiliLogin(): Promise<AccountState>;
   bilibiliLogout(): Promise<AccountState | null>;
@@ -298,6 +368,7 @@ export interface DesktopBridge {
   saveNeteaseOrder(accountId: string, order: string[]): Promise<string[]>;
   loadNeteaseVisibility(accountId: string): Promise<string[] | null>;
   saveNeteaseVisibility(accountId: string, selected: string[]): Promise<string[]>;
+  onNeteaseOrderChanged(callback: (value: { id: string; order: string[] }) => void): () => void;
   onNeteaseVisibilityChanged(callback: (value: { id: string; selected: string[] }) => void): () => void;
   neteaseLocalStatus(): Promise<NeteaseLocalStatus>;
   setNeteaseLocalEnabled(enabled: boolean): Promise<NeteaseLocalStatus>;
@@ -325,11 +396,12 @@ export interface DesktopBridge {
   clearAudioCache(): Promise<AudioCacheStats>;
   openLocal(path: string, title: string, identity: string, requestId?: string, origin?: PlaylistOrigin | null): Promise<boolean>;
   importAudio(): Promise<VideoTrack[]>;
-  browse(query: string): Promise<boolean>;
+  browse(query: string, provider?: 'bilibili' | 'douyin'): Promise<boolean>;
+  resolveDouyinLink(input: string): Promise<string>;
   setMode(mode: 'karaoke' | 'listen'): Promise<void>;
   onBrowserState(callback: (state: BrowserState) => void): () => void;
   onVideoSelected(callback: (url: string) => void): () => void;
-  layout(bounds: { x: number; y: number; width: number; height: number }, visible: boolean, menuOverVideo?: boolean): void;
+  layout(bounds: { x: number; y: number; width: number; height: number }, visible: boolean, menuOverVideo?: boolean, listeningVideoPage?: boolean): void;
   back(): Promise<void>;
   reload(): Promise<void>;
   control(action: 'toggle' | 'play' | 'restart' | 'pause' | 'seek' | 'volume' | 'loop' | 'rate', value?: number | boolean, requestId?: string): Promise<boolean>;
@@ -340,16 +412,25 @@ export interface DesktopBridge {
   saveRecent(tracks: RecentTrack[]): Promise<RecentTrack[]>;
   loadAudioSettings(): Promise<AudioSettings>;
   saveAudioSettings(settings: Partial<AudioSettings>): Promise<AudioSettings>;
+  listAudioOutputs(): Promise<AudioOutputs | null>;
+  loadEqualizerDevices(): Promise<EqualizerDeviceProfile[]>;
+  saveEqualizerDevice(id: string, settings: EqualizerSettings | null): Promise<EqualizerDeviceProfile[]>;
   loadLibrary(): Promise<MusicLibrary | null>;
   saveLibrary(library: MusicLibrary): Promise<MusicLibrary>;
   loadLibraryState(): Promise<LibrarySnapshot>;
   playlistBindingsStatus(): Promise<PlaylistBindingsState>;
-  listBindingSources(provider: BindingProvider): Promise<{ id: string; name: string; count: number }[]>;
-  bindPlaylistSource(input: { playlistId: string; provider: BindingProvider; source: string }): Promise<PlaylistBindingsState>;
+  listBindingSources(provider: BindingProvider, force?: boolean): Promise<{
+    items: { id: string; name: string; count?: number; accountId?: string }[]; error?: string; accountId?: string;
+  }>;
+  bindPlaylistSource(input: { playlistId: string; provider: BindingProvider; source: string; expectedQQAccount?: string;
+    expectedDouyinAccount?: string }): Promise<PlaylistBindingsState>;
   removePlaylistBinding(id: string): Promise<PlaylistBindingsState>;
   syncPlaylistBindings(playlistId: string): Promise<PlaylistBindingsState>;
+  refreshOpenedPlaylistBindings(playlistId: string): Promise<void>;
+  syncPlaylistBinding(id: string): Promise<PlaylistBindingsState>;
   onPlaylistBindingsChanged(callback: (state: PlaylistBindingsState) => void): () => void;
   saveLibraryState(library: MusicLibrary, base: MusicLibrary | null): Promise<LibrarySnapshot>;
+  appendLibraryTracks(id: string, tracks: VideoTrack[]): Promise<{ snapshot: LibrarySnapshot; added: number; skipped: number }>;
   onLibraryChanged(callback: (snapshot: LibrarySnapshot) => void): () => void;
   librarySyncStatus(): Promise<LibrarySyncStatus>;
   baiduDriveStatus(): Promise<BaiduDriveStatus>;
@@ -360,6 +441,7 @@ export interface DesktopBridge {
   onBaiduDriveStatus(callback: (state: BaiduDriveStatus) => void): () => void;
   chooseLibrarySyncDirectory(): Promise<LibrarySyncStatus | null>;
   setLibrarySyncEnabled(enabled: boolean): Promise<LibrarySyncStatus>;
+  setSyncCategory(category: SyncCategory, enabled: boolean): Promise<LibrarySyncStatus>;
   setSettingsSyncEnabled(enabled: boolean): Promise<LibrarySyncStatus>;
   syncLibrary(): Promise<LibrarySyncStatus>;
   openLibrarySyncDirectory(): Promise<void>;
@@ -375,12 +457,20 @@ export interface DesktopBridge {
   onPlaylistPlay(callback: (id: string, plays: number) => void): () => void;
   loadPlaybackHistory(): Promise<VideoTrack[]>;
   onPlaybackHistoryChanged(callback: (tracks: VideoTrack[]) => void): () => void;
+  onWorkspaceSynced(callback: (state: PortablePlayback) => void): () => void;
   saveWorkspace(state: WorkspaceState): Promise<WorkspaceState>;
   videoMetadata(url: string): Promise<VideoTrack | null>;
   checkVideo(url: string): Promise<VideoAvailability>;
   checkNeteaseTracks(tracks: Pick<VideoTrack, 'url'>[]): Promise<NeteaseTrackAvailability[]>;
   neteaseCleanupPlaylist(target: { account: string; id: string }): Promise<string[]>;
   videoComments(input: VideoCommentsRequest): Promise<VideoCommentsPage>;
+  douyinComments(input: DouyinCommentsRequest): Promise<VideoCommentsPage>;
+  openDouyinVideo(url: string): Promise<void>;
+  openDouyinComments(url: string): Promise<void>;
+  douyinAccount(): Promise<AccountState>;
+  douyinLogin(): Promise<AccountState>;
+  douyinLogout(): Promise<AccountState | null>;
+  onDouyinAccountChanged(callback: () => void): () => void;
   onPresentation(callback: (mode: Presentation) => void): () => void;
   armCapture(): Promise<boolean>;
   disarmCapture(): Promise<void>;
@@ -390,6 +480,7 @@ export interface DesktopBridge {
   saveRecording(bytes: Uint8Array, title: string): Promise<string | null>;
   downloadAudio(input: { id: string; url: string; title: string }): Promise<{ canceled: boolean; filePath?: string }>;
   listDownloadedAudio(): Promise<string[]>;
+  listDownloadedAudio(details: true): Promise<{ urls: string[]; videoUrls: string[] }>;
   openDownloadsFolder(): Promise<void>;
   downloadsDirectory(): Promise<string>;
   chooseDownloadsDirectory(): Promise<string | null>;

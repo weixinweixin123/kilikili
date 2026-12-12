@@ -2,11 +2,11 @@ const { createWorkspaceStore } = require('./workspace-store.cjs');
 
 const schema = import('../shared/netease-visibility-sync.mjs');
 
-function normalize(value, { visibilityAccountLimit, validNeteaseId, validNeteaseSelection }) {
+function normalize(value, { visibilityAccountLimit, validNeteaseSelection }, validId) {
   const accounts = new Map();
   for (const account of Array.isArray(value?.accounts) ? value.accounts.slice(-visibilityAccountLimit) : []) {
-    if (!validNeteaseId(account?.id)) continue;
-    if (!validNeteaseSelection(account.selected)) {
+    if (!validId(account?.id)) continue;
+    if (!validNeteaseSelection(account.selected, validId)) {
       throw new Error('歌单显示设置损坏，原文件已保留');
     }
     accounts.set(account.id, { id: account.id, selected: [...new Set(account.selected)] });
@@ -14,8 +14,12 @@ function normalize(value, { visibilityAccountLimit, validNeteaseId, validNetease
   return { version: 1, accounts: [...accounts.values()] };
 }
 
-function createNeteaseVisibilityStore(filePath) {
-  const ready = schema.then(tools => createWorkspaceStore(filePath, value => normalize(value, tools)));
+function createNeteaseVisibilityStore(filePath, provider = 'netease') {
+  const validator = schema.then(tools => provider === 'qqmusic' ? tools.validQQMusicId : tools.validNeteaseId);
+  const ready = schema.then(async tools => {
+    const validId = await validator;
+    return createWorkspaceStore(filePath, value => normalize(value, tools, validId));
+  });
   let pending = Promise.resolve();
   function serial(operation) {
     const result = pending.then(operation);
@@ -25,15 +29,16 @@ function createNeteaseVisibilityStore(filePath) {
   return {
     load(accountId) {
       return serial(async () => {
-        if (!(await schema).validNeteaseId(accountId)) throw new Error('无效的网易云账号');
+        if (!(await validator)(accountId)) throw new Error('无效的音乐平台账号');
         const value = await (await ready).load();
         return value.accounts.find(account => account.id === accountId)?.selected ?? null;
       });
     },
     save(accountId, selected) {
       return serial(async () => {
-        const { validNeteaseId, validNeteaseSelection } = await schema;
-        if (!validNeteaseId(accountId) || !validNeteaseSelection(selected)) {
+        const { validNeteaseSelection } = await schema;
+        const validId = await validator;
+        if (!validId(accountId) || !validNeteaseSelection(selected, validId)) {
           throw new Error('无效的歌单显示设置');
         }
         const store = await ready;
@@ -46,7 +51,7 @@ function createNeteaseVisibilityStore(filePath) {
     },
     snapshot: () => serial(async () => (await (await ready).load()).accounts),
     apply: selections => serial(async () => {
-      const incoming = (await schema).checkedVisibilityAccounts(selections);
+      const incoming = (await schema).checkedVisibilityAccounts(selections, await validator);
       const store = await ready;
       const current = (await store.load()).accounts;
       const accounts = new Map(current.map(account => [account.id, account]));

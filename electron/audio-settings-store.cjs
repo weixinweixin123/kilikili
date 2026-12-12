@@ -1,6 +1,7 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
+const { normalizeEqualizer } = require('../shared/equalizer.mjs');
 
 function normalize(value) {
   return {
@@ -9,6 +10,7 @@ function normalize(value) {
     muted: typeof value?.muted === 'boolean' ? value.muted : false,
     volumeLeveling: value?.volumeLeveling === true,
     pauseOnLeaveVideo: value?.pauseOnLeaveVideo === true,
+    equalizer: normalizeEqualizer(value?.equalizer),
   };
 }
 

@@ -28,14 +28,27 @@ try {
     $assets = New-Item -ItemType Directory -Path "$staging/assets"
     Copy-Item -LiteralPath 'release/android/web' -Destination $assets.FullName -Recurse
     Copy-Item -LiteralPath 'THIRD_PARTY_NOTICES.md' -Destination $assets.FullName
+    Copy-Item -LiteralPath "$android/douyin-collection.js" -Destination $assets.FullName
+    Copy-Item -LiteralPath "$android/douyin-search.js" -Destination $assets.FullName
+    $webkit = Join-Path $staging 'webkit.aar'
+    Invoke-WebRequest -UseBasicParsing 'https://dl.google.com/dl/android/maven2/androidx/webkit/webkit/1.12.1/webkit-1.12.1.aar' -OutFile $webkit
+    if ((Get-FileHash -LiteralPath $webkit -Algorithm SHA256).Hash -ne '18A0A51AD129E0C8563F031D46C8A7E61169F56AE84E562A0D75686941262111') {
+        throw 'AndroidX WebKit archive checksum mismatch.'
+    }
+    Push-Location $staging
+    try {
+        Invoke-Tool "$java/jar.exe" @('--extract', '--file', $webkit, 'classes.jar', 'META-INF/androidx/webkit/webkit/LICENSE.txt')
+    } finally { Pop-Location }
+    Copy-Item -LiteralPath "$staging/META-INF/androidx/webkit/webkit/LICENSE.txt" -Destination "$($assets.FullName)/androidx-webkit-LICENSE.txt"
+    $webkitClasses = "$staging/classes.jar"
     $icons = New-Item -ItemType Directory -Path "$staging/res/mipmap-xxxhdpi" -Force
     Copy-Item -LiteralPath 'assets/kilikili.png' -Destination (Join-Path $icons.FullName 'ic_launcher.png')
     New-Item -ItemType Directory -Path "$staging/classes", "$staging/dex" | Out-Null
     $sources = @(Get-ChildItem $android -Filter '*.java' | ForEach-Object FullName)
-    Invoke-Tool "$java/javac.exe" (@('--release', '8', '-encoding', 'UTF-8', '-classpath', $platform, '-d',
+    Invoke-Tool "$java/javac.exe" (@('--release', '8', '-encoding', 'UTF-8', '-classpath', "$platform;$webkitClasses", '-d',
         "$staging/classes") + $sources)
-    Invoke-Tool "$java/jar.exe" @('--create', '--file', "$staging/classes.jar", '-C', "$staging/classes", '.')
-    Invoke-Tool "$tools/d8.bat" @('--min-api', '26', '--lib', $platform, '--output', "$staging/dex", "$staging/classes.jar")
+    Invoke-Tool "$java/jar.exe" @('--create', '--file', "$staging/app.jar", '-C', "$staging/classes", '.')
+    Invoke-Tool "$tools/d8.bat" @('--min-api', '26', '--lib', $platform, '--output', "$staging/dex", "$staging/app.jar", $webkitClasses)
     Invoke-Tool "$tools/aapt2.exe" @('compile', '--dir', "$staging/res", '-o', "$staging/resources.zip")
     Invoke-Tool "$tools/aapt2.exe" @('link', '-o', "$staging/unsigned.apk", '-I', $platform, '--manifest',
         "$android/AndroidManifest.xml", "$staging/resources.zip")
@@ -43,7 +56,8 @@ try {
     Invoke-Tool "$java/jar.exe" @('--update', '--file', "$staging/unsigned.apk", '-C', "$staging/dex", 'classes.dex',
         '-C', $staging, 'assets')
     $entries = & "$java/jar.exe" tf "$staging/unsigned.apk"
-    if ($LASTEXITCODE -or 'assets/web/index.html' -notin $entries -or
+    if ($LASTEXITCODE -or 'assets/web/index.html' -notin $entries -or 'assets/douyin-collection.js' -notin $entries -or
+        'assets/douyin-search.js' -notin $entries -or
         !($entries -match '^assets/web/assets/[^/]+\.js$') -or !($entries -match '^assets/web/assets/[^/]+\.css$')) {
         throw 'APK web assets are missing or have invalid paths.'
     }

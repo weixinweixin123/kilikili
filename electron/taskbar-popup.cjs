@@ -1,7 +1,9 @@
 const { randomUUID } = require('node:crypto');
+const { qqMusicPlaylistId } = require('../shared/qqmusic.mjs');
 const { isPlayMode, normalizeTaskbarState } = require('./taskbar.cjs');
 const { normalizePopupTiming } = require('./ui-settings-store.cjs');
 const { fitWindowBounds } = require('./workspace-store.cjs');
+const { isTaskbarPreview } = require('./taskbar-popup-order.cjs');
 
 const minWidth = 340, maxWidth = 820;
 const widgetHeights = {
@@ -38,6 +40,28 @@ function normalizePopupLayout(value) {
 const contains = (rect, point, padding = 0) => point.x >= rect.x - padding && point.y >= rect.y - padding &&
   point.x <= rect.x + rect.width + padding && point.y <= rect.y + rect.height + padding;
 
+const sameBounds = (first, second) => first && second && first.x === second.x && first.y === second.y &&
+  first.width === second.width && first.height === second.height;
+
+function sameTaskbarHover(taskbar, start, cursor) {
+  if (!contains(taskbar, cursor, 2)) return false;
+  return taskbar.width > taskbar.height ? Math.abs(start.x - cursor.x) <= 12 : Math.abs(start.y - cursor.y) <= 12;
+}
+
+function previewMatchesHover(preview, taskbar, cursor) {
+  // XAML hosts also appear for Explorer panels. Match only windows adjacent to this taskbar and aligned with the hover.
+  const horizontal = taskbar.width > taskbar.height;
+  const position = horizontal ? cursor.x : cursor.y;
+  const start = horizontal ? preview.x : preview.y;
+  const length = horizontal ? preview.width : preview.height;
+  const edge = horizontal ? taskbar.y : taskbar.x;
+  const thickness = horizontal ? taskbar.height : taskbar.width;
+  const near = horizontal ? preview.y : preview.x;
+  const depth = horizontal ? preview.height : preview.width;
+  return position >= start - 12 && position <= start + length + 12 &&
+    (Math.abs(near + depth - edge) <= 32 || Math.abs(near - edge - thickness) <= 32);
+}
+
 function popupBounds(thumbnail, taskbar, workArea, size = defaultSize) {
   const width = Math.min(size.width, workArea.width), height = Math.min(size.height, workArea.height);
   let x = thumbnail.x + (thumbnail.width - width) / 2, y = thumbnail.y + thumbnail.height - height;
@@ -55,7 +79,8 @@ function normalizePopupAction(input, state) {
   const { action, value, sourceKey } = input;
   if (action === 'playMode') return isPlayMode(state.playMode) && isPlayMode(value) ? { action, value } : null;
   if (action === 'playlist') {
-    return isPlayMode(state.playMode) && !state.locked && state.playlists?.some(list => list.id === value && list.count > 0)
+    return isPlayMode(state.playMode) && (!state.locked || state.loading) && state.playlists?.some(list => list.id === value &&
+      (list.count > 0 || list.count === undefined && qqMusicPlaylistId(list.id)))
       ? { action, value } : null;
   }
   if (['volume', 'mute'].includes(action)) {
@@ -63,6 +88,8 @@ function normalizePopupAction(input, state) {
     if (action === 'mute') return typeof value === 'boolean' ? { action, value } : null;
     return typeof value === 'number' && Number.isFinite(value) ? { action, value: Math.max(0, Math.min(1, value)) } : null;
   }
+  if ((state.loading || !state.locked && !state.sourceKey) && isPlayMode(state.playMode) &&
+      (action === 'previous' && state.canPrevious || action === 'next' && state.canNext)) return { action };
   if (state.locked || !state.sourceKey || sourceKey !== state.sourceKey) return null;
   if (action === 'collect') return state.available && state.canCollect ? { action, sourceKey } : null;
   if (action === 'seek') {
@@ -82,8 +109,8 @@ function createTaskbarPopup({ host, BrowserWindow, screen, url, preload, dispatc
   let preferences = normalizePopupLayout(layout);
   let detached = false, layoutTimer;
   let state = normalizeTaskbarState(null), popup, ready = false, disposed = false, disabled = platform !== 'win32';
-  let requestedAt = 0, lastInvalidate = 0, outsideAt = 0, lastInside = 0, anchor, interacting = false, previousCursor;
-  let hoverStart = 0, hoverButton, dismissedButton;
+  let requestedAt = 0, requestCursor, requestAnchor, lastInvalidate = 0, outsideAt = 0, lastInside = 0, anchor, interacting = false;
+  let hover, dismissedHover;
   let raiseRequested = false, monitor;
   let retryTimer, failures = 0, lastErrorAt = -Infinity;
   const pending = new Map();
@@ -146,9 +173,9 @@ function createTaskbarPopup({ host, BrowserWindow, screen, url, preload, dispatc
     popup.setBounds(fitWindowBounds({ ...current, y, height }, [display]));
   }
   function hide() {
-    if (anchor?.button) dismissedButton = anchor.button;
-    hoverStart = 0; hoverButton = undefined;
-    requestedAt = 0; anchor = undefined; outsideAt = 0; interacting = false;
+    if (anchor?.button || anchor?.verified) dismissedHover = anchor;
+    hover = undefined;
+    requestedAt = 0; requestCursor = undefined; requestAnchor = undefined; anchor = undefined; outsideAt = 0; interacting = false;
     const wasVisible = visible();
     if (!spectrumKey()) spectrumGrant = undefined;
     if (wasVisible) popup.hide();
@@ -211,73 +238,135 @@ function createTaskbarPopup({ host, BrowserWindow, screen, url, preload, dispatc
     void window.loadURL(url).catch(error => { if (popup === window && !disposed) fail(error, true); });
     return window;
   }
-  function show(thumbnail, taskbar, cursor, button) {
+  function show(thumbnail, { taskbar, cursor, button, verified }, previews) {
     const window = ensureWindow();
     if (!ready) return;
     const bounds = popupBounds(thumbnail, taskbar, screen.getDisplayNearestPoint(cursor).workArea, popupSize());
-    anchor = { taskbar, cursor, button };
-    outsideAt = 0; requestedAt = 0; lastInside = Date.now();
+    anchor = { taskbar, cursor, button, verified };
+    outsideAt = 0; requestedAt = 0; requestCursor = undefined; requestAnchor = undefined; lastInside = Date.now();
     window.setBounds(bounds);
     window.showInactive();
-    window.moveTop();
+    raisePopup(previews, true);
+  }
+  function dismissPreviews(previews, target) {
+    if (!order) return;
+    const matches = new Map();
+    for (const preview of previews) {
+      if (isTaskbarPreview(preview) && (preview.verified ||
+          previewMatchesHover(screen.screenToDipRect(null, preview.bounds), target.taskbar, target.cursor))) {
+        matches.set(preview.handle, preview);
+      }
+    }
+    if (matches.size) order.dismissPreviews(matches.values());
+  }
+  function raisePopup(previews, force = false) {
+    const blockers = order?.occlusion(popup.getNativeWindowHandle()) || [];
+    dismissPreviews([...previews, ...blockers], anchor);
+    if (force || raiseRequested || blockers.length) popup.moveTop();
+    raiseRequested = false;
   }
   function tick() {
-    if (disposed || disabled || detached || !delays.enabled || host.isDestroyed()) return;
+    if (disposed || disabled || !delays.enabled || host.isDestroyed()) return;
     try {
       if (!probe && createProbe) probe = createProbe();
-      const native = probe.snapshot();
+      const native = probe.snapshot({ refreshPreviews: Boolean(!detached && (anchor || hover || requestedAt)), title: host.getTitle?.() });
       const cursor = screen.screenToDipPoint(native.cursor);
       const convert = rect => screen.screenToDipRect(null, rect);
-      const taskbars = native.taskbars.map(convert), thumbnails = native.thumbnails.map(convert);
+      const taskbars = native.taskbars.map(rect => ({ ...convert(rect), handle: rect.handle }));
+      const button = native.button && convert(native.button);
       const taskbar = taskbars.find(rect => contains(rect, cursor, 2));
-      const button = native.button ? convert(native.button) : null;
+      order?.watchTaskbarFlyout(ready && !native.pressed ? taskbar?.handle : undefined, native.button);
       const now = Date.now();
+      const confirmedPreview = taskbar && !button && !native.pressed && native.thumbnails.find(preview =>
+        preview.verified && previewMatchesHover(convert(preview.bounds), taskbar, cursor));
+      if (detached) {
+        // The pinned player stays where it is, but its taskbar button still owns this hover.
+        if (taskbar && (button || confirmedPreview) && !native.pressed) dismissPreviews(native.thumbnails, { taskbar, cursor, button });
+        return;
+      }
       if (popup?.isVisible() && anchor) {
         const bounds = popup.getBounds();
+        if (!anchor.button && button && contains(button, anchor.cursor)) anchor.button = button;
         const atAnchor = anchor.button ? contains(anchor.button, cursor) :
-          contains(anchor.taskbar, cursor, 2) && Math.abs(cursor.x - anchor.cursor.x) < 32 && Math.abs(cursor.y - anchor.cursor.y) < 32;
+          sameTaskbarHover(anchor.taskbar, anchor.cursor, cursor);
         const corridor = { x: Math.min(bounds.x, anchor.cursor.x - 24), y: Math.min(bounds.y, anchor.cursor.y - 24),
           width: Math.max(bounds.x + bounds.width, anchor.cursor.x + 24) - Math.min(bounds.x, anchor.cursor.x - 24),
           height: Math.max(bounds.y + bounds.height, anchor.cursor.y + 24) - Math.min(bounds.y, anchor.cursor.y - 24) };
         const ownHover = atAnchor || contains(bounds, cursor, 6) || interacting && native.pressed;
         if (ownHover) {
-          const blockers = order?.occlusion(popup.getNativeWindowHandle()) || [];
-          if (blockers.length) order?.dismissPreviews(blockers);
-          if (raiseRequested || blockers.length) popup.moveTop();
-          raiseRequested = false;
-        }
-        if (contains(bounds, cursor, 6) || atAnchor || interacting && native.pressed) {
+          if (!taskbar || atAnchor && !native.pressed) raisePopup(native.thumbnails);
           lastInside = now;
           outsideAt = 0;
         } else if (!contains(anchor.taskbar, cursor) && contains(corridor, cursor) && now - lastInside < 500) {
+          raisePopup(native.thumbnails);
           outsideAt = 0;
         } else {
           outsideAt ||= now;
-          if (now - outsideAt >= delays.hideDelay) hide();
+          if (now - outsideAt >= delays.hideDelay) {
+            hide();
+            dismissedHover = undefined;
+          }
         }
       } else {
-        if (dismissedButton && !contains(dismissedButton, cursor)) dismissedButton = undefined;
-        if (taskbar && now - lastInvalidate > 400) { lastInvalidate = now; preview.invalidate?.(); }
-        let candidate, bar, ownButton;
-        if (taskbar && button && contains(button, cursor)) {
-          candidate = button; bar = taskbar; ownButton = button;
-        } else if (requestedAt && now - requestedAt < Math.max(1200, delays.showDelay + 1200)) {
-          const thumbnail = thumbnails.find(rect => contains(rect, cursor, 12)) ||
-            (taskbar ? thumbnails.find(rect => cursor.x >= rect.x - 120 && cursor.x <= rect.x + rect.width + 120) : null);
-          bar = taskbar || taskbars.find(rect => contains(rect, previousCursor || cursor, 2));
-          if (bar) candidate = thumbnail;
+        if (dismissedHover && !(dismissedHover.button ? contains(dismissedHover.button, cursor)
+          : sameTaskbarHover(dismissedHover.taskbar, dismissedHover.cursor, cursor))) dismissedHover = undefined;
+        if (dismissedHover && taskbar && !native.pressed) {
+          dismissPreviews(native.thumbnails, { taskbar, cursor, button: button || dismissedHover.button });
+          return;
         }
-        if (candidate && !native.pressed && !dismissedButton) {
-          if (!hoverButton || hoverButton.x !== candidate.x || hoverButton.y !== candidate.y ||
-              hoverButton.width !== candidate.width || hoverButton.height !== candidate.height) {
-            hoverButton = candidate; hoverStart = now;
+        if (taskbar && now - lastInvalidate > 400) { lastInvalidate = now; preview.invalidate?.(); }
+        const requestPoint = requestCursor ?? cursor;
+        if (requestedAt && !requestAnchor) {
+          const requestTaskbar = taskbars.find(rect => contains(rect, requestPoint, 2));
+          if (requestTaskbar) requestAnchor = { taskbar: requestTaskbar, cursor: requestPoint };
+        }
+        let requestIsRecent = requestedAt && now - requestedAt < delays.showDelay + 1200;
+        if (confirmedPreview) {
+          if (!requestIsRecent || !requestAnchor || !sameTaskbarHover(requestAnchor.taskbar, requestAnchor.cursor, cursor)) {
+            requestedAt = now;
+            requestCursor = cursor;
+            requestAnchor = { taskbar, cursor };
+            requestIsRecent = true;
           }
-          if (now - hoverStart >= delays.showDelay) show(candidate, bar, cursor, ownButton);
+          requestAnchor.verified = true;
+        }
+        const onRequestAnchor = requestAnchor && sameTaskbarHover(requestAnchor.taskbar, requestAnchor.cursor, cursor);
+        // The accessibility result can disappear while Explorer changes the elements under the pointer.
+        const knownButton = button || (sameBounds(taskbar, hover?.taskbar) ? hover.button : null);
+        let candidate, target;
+        if (taskbar && knownButton && contains(knownButton, cursor)) {
+          candidate = knownButton; target = { taskbar, cursor, button: knownButton };
+        } else if (requestIsRecent && requestAnchor &&
+          (onRequestAnchor || !taskbar && hover && sameBounds(hover.taskbar, requestAnchor.taskbar))) {
+          const previewBounds = native.thumbnails.filter(isTaskbarPreview).map(preview => convert(preview.bounds));
+          const matchesAnchor = rect => previewMatchesHover(rect, requestAnchor.taskbar, requestAnchor.cursor) &&
+            (onRequestAnchor || contains(rect, cursor, 12));
+          candidate = confirmedPreview ? convert(confirmedPreview.bounds)
+            : previewBounds.find(matchesAnchor) || (hover?.targetBounds && matchesAnchor(hover.targetBounds) ? hover.targetBounds : null);
+          target = requestAnchor;
+        }
+        if (!onRequestAnchor && (!candidate || taskbar)) {
+          requestedAt = 0; requestCursor = undefined; requestAnchor = undefined;
+        }
+        if (candidate && !native.pressed) {
+          if (!hover || !sameBounds(hover.taskbar, target.taskbar) ||
+              !(hover.button && target.button ? sameBounds(hover.button, target.button)
+                : sameTaskbarHover(hover.taskbar, hover.cursor, target.cursor))) {
+            hover = { ...target, startedAt: now };
+          } else if (target.button) {
+            hover.button = target.button;
+          }
+          if (target.verified) hover.verified = true;
+          hover.targetBounds = candidate;
+          if (now - hover.startedAt >= delays.showDelay) {
+            show(candidate, hover, native.thumbnails);
+          } else if (ready && taskbar) {
+            dismissPreviews(native.thumbnails, hover);
+          }
         } else {
-          hoverButton = undefined; hoverStart = 0;
+          hover = undefined;
         }
       }
-      previousCursor = cursor;
       if (ready) failures = 0;
     } catch (error) {
       fail(error);
@@ -286,7 +375,7 @@ function createTaskbarPopup({ host, BrowserWindow, screen, url, preload, dispatc
   function fail(error, discardWindow = false) {
     discardWindow ||= Boolean(popup && !ready);
     stopMonitor(); clearRequests(); hide();
-    dismissedButton = undefined; previousCursor = undefined;
+    dismissedHover = undefined;
     if (discardWindow && popup) {
       const window = popup;
       popup = undefined; ready = false;
@@ -311,7 +400,11 @@ function createTaskbarPopup({ host, BrowserWindow, screen, url, preload, dispatc
     try { ensureWindow(); }
     catch (error) { fail(error, true); }
   }
-  function stopMonitor() { clearInterval(monitor); monitor = undefined; }
+  function stopMonitor() {
+    clearInterval(monitor);
+    monitor = undefined;
+    order?.unwatchFlyouts();
+  }
   function startMonitor() {
     if (disposed || disabled || !delays.enabled || monitor || retryTimer) return;
     monitor = setInterval(tick, 40);
@@ -355,7 +448,7 @@ function createTaskbarPopup({ host, BrowserWindow, screen, url, preload, dispatc
         stopMonitor(); clearRequests(); hide();
         if (hadSpectrum && !wasVisible) publish(true);
         probe?.pause?.();
-        dismissedButton = undefined; previousCursor = undefined;
+        dismissedHover = undefined;
         lastInside = 0; lastInvalidate = 0; raiseRequested = false;
       } else if (!wasEnabled && !disposed && !disabled) {
         clearTimeout(retryTimer); retryTimer = undefined; failures = 0;
@@ -366,7 +459,11 @@ function createTaskbarPopup({ host, BrowserWindow, screen, url, preload, dispatc
     thumbnailRequested() {
       if (disabled || disposed || detached || !delays.enabled) return;
       if (popup?.isVisible()) raiseRequested = true;
-      else if (!requestedAt || Date.now() - requestedAt >= Math.max(1200, delays.showDelay + 1200)) requestedAt = Date.now();
+      else if (!requestedAt || Date.now() - requestedAt >= Math.max(1200, delays.showDelay + 1200)) {
+        requestedAt = Date.now();
+        requestCursor = screen.getCursorScreenPoint?.();
+        requestAnchor = undefined;
+      }
     },
     prepare,
     isTrusted,
@@ -428,7 +525,9 @@ function createTaskbarPopup({ host, BrowserWindow, screen, url, preload, dispatc
       if (disposed || disabled || !delays.enabled || !action) return false;
       const id = randomUUID();
       return new Promise(resolve => {
-        const timeout = action.action === 'playlist' && action.value.startsWith('netease:') ? 30000 : 4500;
+        const onlinePlaylist = action.action === 'playlist' &&
+          (action.value.startsWith('netease:') || qqMusicPlaylistId(action.value));
+        const timeout = onlinePlaylist ? 30000 : 4500;
         const timer = setTimeout(() => { pending.delete(id); resolve(false); }, timeout);
         // Skip commands can replace the source before the renderer acknowledges them.
         const expiresWithSource = ['seek', 'toggle', 'collect'].includes(action.action);
@@ -445,9 +544,9 @@ function createTaskbarPopup({ host, BrowserWindow, screen, url, preload, dispatc
     resetSource(loading = false) {
       const hadSpectrum = Boolean(spectrumKey());
       spectrumGrant = undefined;
-      const { volume, muted, audioReady, playMode, playlists, playlistId, title, artist, cover } = state;
+      const { volume, muted, audioReady, playMode, playlists, playlistId, title, artist, cover, canPrevious, canNext } = state;
       state = normalizeTaskbarState({ volume, muted, audioReady, playMode, playlists, playlistId,
-        ...(loading ? { title, artist, cover, loading: true, locked: true } : {}) });
+        ...(loading ? { title, artist, cover, canPrevious, canNext, loading: true, locked: true } : {}) });
       clearRequests(true);
       publish(hadSpectrum);
     },

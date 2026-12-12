@@ -1,4 +1,5 @@
 import { normalizeFontFamily } from '../shared/fonts.mjs';
+import { normalizeShufflePrevious } from '../shared/listening.mjs';
 import type { StartupSettings } from './types';
 
 function defaults(): StartupSettings {
@@ -8,7 +9,7 @@ function defaults(): StartupSettings {
     playlistDisplay: { local: 'list', netease: 'tile' }, trackIndicators: { source: true, download: true },
     selectOnTrackLocate: false, reorderAnimation: true, playlistIconButtons: false, neteaseFullPlaylist: false,
     shufflePlaylistTracks: false, trackHoverStyle: 'highlight', recentPlaylistsFirst: false, skipUnavailable: false,
-    wheelControls: true,
+    wheelControls: true, shufflePrevious: 'history',
   };
 }
 
@@ -43,6 +44,7 @@ function browserSettings(settings: StartupSettings) {
     settings.wheelControls = preference('wheel-controls') !== 'false';
     settings.recentPlaylistsFirst = preference('recent-playlists-first') === 'true';
     settings.skipUnavailable = preference('skip-unavailable') === 'true';
+    settings.shufflePrevious = normalizeShufflePrevious(preference('shuffle-previous'));
   } catch { /* Browser preview settings are optional. */ }
   return settings;
 }

@@ -8,10 +8,16 @@ function createBilibiliCollections({ fetch: request, account, delay = ms => new 
     for (const [key, value] of Object.entries(parameters)) url.searchParams.set(key, String(value));
     let response;
     try {
-      response = await request(url.href, { credentials: 'include', redirect: 'error', signal: AbortSignal.timeout(12000),
+      response = await request(url.href, { credentials: 'include', cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(12000),
         headers: { Referer: 'https://www.bilibili.com/', 'User-Agent': 'Mozilla/5.0' } });
-    } catch { throw new Error('B站收藏夹连接失败，请稍后重试'); }
-    if (!response.ok) throw new Error([412, 429].includes(response.status) ? 'B站暂时限制了收藏夹请求，请稍后重试' : 'B站收藏夹暂不可用');
+    } catch (cause) {
+      // Preserve the network error for retry classification without showing it in the UI.
+      throw new Error('B站收藏夹连接失败，请稍后重试', { cause });
+    }
+    if (!response.ok) {
+      const message = [412, 429].includes(response.status) ? 'B站暂时限制了收藏夹请求，请稍后重试' : 'B站收藏夹暂不可用';
+      throw Object.assign(new Error(message), { httpStatus: response.status });
+    }
     let body;
     try { body = await response.json(); } catch { throw new Error('B站收藏夹返回数据异常'); }
     if (body?.code === -101) throw new Error('请先在设置中的账号控制登录B站');
@@ -30,7 +36,7 @@ function createBilibiliCollections({ fetch: request, account, delay = ms => new 
       return (data.list || []).flatMap(item => decimal(item.id) ? [{ id: decimal(item.id), name: String(item.title || 'B站收藏夹').slice(0, 100), count: Math.max(0, Number(item.media_count) || 0) }] : []);
     },
     async read(input) {
-      const { bindingSourceId, MAX_BOUND_TRACKS } = await sources;
+      const { bindingSourceId, incompleteBindingCollection, MAX_BOUND_TRACKS } = await sources;
       const id = bindingSourceId('bilibili', input);
       if (!id) throw new Error('请输入有效的B站收藏夹链接或 ID');
       const { normalizeTrack } = await library;
@@ -56,10 +62,10 @@ function createBilibiliCollections({ fetch: request, account, delay = ms => new 
         }
         if (seen.size > MAX_BOUND_TRACKS) throw new Error('收藏夹超过 10000 项，请整理后重试');
         if (!data.has_more) {
-          if (seen.size < data.info.media_count) throw new Error('B站收藏夹未完整读取，本次未导入，请重试');
+          if (seen.size < data.info.media_count) throw incompleteBindingCollection('B站收藏夹未完整读取，稍后会重新检查');
           return { id, name, tracks: [...tracks.values()], unavailable };
         }
-        if (!fresh) throw new Error('B站收藏夹分页没有新内容，本次未导入');
+        if (!fresh) throw incompleteBindingCollection('B站收藏夹分页没有新内容，稍后会重新检查');
         await delay(250);
       }
       throw new Error('B站收藏夹分页过多，本次未导入');

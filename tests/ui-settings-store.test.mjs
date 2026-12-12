@@ -7,15 +7,15 @@ import { createRequire } from 'node:module';
 
 const { createUiSettingsStore, normalizeFontScale, normalizePageScale, normalizePopupTiming, normalizePlaylistDisplay, normalizeTrackIndicators } = createRequire(import.meta.url)('../electron/ui-settings-store.cjs');
 
-test('popup theme defaults to the system and persists per device', () => fixture(async file => {
+test('popup theme defaults to the system and accepts synced changes', () => fixture(async file => {
   const store = createUiSettingsStore(file);
   await fs.writeFile(file, JSON.stringify({ fontScale: 1.2 }));
   assert.equal(await store.loadTaskbarPopupTheme(), 'system');
   await Promise.all([store.saveTaskbarPopupTheme('dark'), store.saveSynced({ fontScale: 1.1, taskbarPopupTheme: 'light' })]);
   const reopened = createUiSettingsStore(file);
-  assert.equal(await reopened.loadTaskbarPopupTheme(), 'dark');
+  assert.equal(await reopened.loadTaskbarPopupTheme(), 'light');
   await assert.rejects(store.saveTaskbarPopupTheme('auto'), /无效/);
-  assert.equal(await reopened.loadTaskbarPopupTheme(), 'dark');
+  assert.equal(await reopened.loadTaskbarPopupTheme(), 'light');
   await store.saveTaskbarPopupTheme('app');
   assert.equal(await reopened.loadTaskbarPopupTheme(), 'app');
 }));
@@ -59,15 +59,15 @@ test('reorder animation defaults on, migrates old preferences and persists off i
   assert.equal(await restored.loadReorderAnimation(), true);
 }));
 
-test('recent playlist ordering defaults off and persists separately from synced settings', () => fixture(async file => {
+test('recent playlist ordering defaults off and accepts synced changes', () => fixture(async file => {
   const store = createUiSettingsStore(file);
   assert.equal(await store.loadRecentPlaylistsFirst(), false);
   await Promise.all([store.saveRecentPlaylistsFirst(true), store.saveSynced({ recentPlaylistsFirst: false, fontScale: 1.1 })]);
   const reopened = createUiSettingsStore(file);
-  assert.equal(await reopened.loadRecentPlaylistsFirst(), true);
+  assert.equal(await reopened.loadRecentPlaylistsFirst(), false);
   assert.equal(await reopened.loadFontScale(), 1.1);
-  await reopened.saveRecentPlaylistsFirst(false);
-  assert.equal(await store.loadRecentPlaylistsFirst(), false);
+  await reopened.saveRecentPlaylistsFirst(true);
+  assert.equal(await store.loadRecentPlaylistsFirst(), true);
 }));
 
 test('automatic skipping defaults off and persists after saving', () => fixture(async file => {
@@ -111,6 +111,18 @@ test('NetEase refresh interval defaults to 30 minutes, supports disabling, clamp
   await fs.writeFile(file, JSON.stringify({ neteaseRefreshMinutes: 'bad', pageScale: 1.1 }));
   assert.equal(await store.loadNeteaseRefreshMinutes(), 30);
   assert.equal(await store.loadPageScale(), 1.1);
+}));
+
+test('QQ Music inherits the old shared refresh interval and then saves independently', () => fixture(async file => {
+  await fs.writeFile(file, JSON.stringify({ neteaseRefreshMinutes: 0 }));
+  const store = createUiSettingsStore(file);
+  assert.equal(await store.loadQQMusicRefreshMinutes(), 0);
+  await store.saveNeteaseRefreshMinutes(45);
+  assert.equal(await createUiSettingsStore(file).loadQQMusicRefreshMinutes(), 0);
+  await store.saveQQMusicRefreshMinutes(10);
+  assert.equal(await createUiSettingsStore(file).loadQQMusicRefreshMinutes(), 10);
+  assert.equal(await store.loadNeteaseRefreshMinutes(), 45);
+  await assert.rejects(store.saveQQMusicRefreshMinutes(1441), /无效/);
 }));
 
 async function fixture(run) {

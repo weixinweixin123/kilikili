@@ -40,6 +40,7 @@ export function neteaseStreamUrl(input) {
   } catch { return ''; }
 }
 
+/** @returns {import('./library.mjs').VideoTrack | null} */
 export function neteaseTrack(song) {
   const id = neteaseId(song?.id);
   if (!id || typeof song.name !== 'string') return null;

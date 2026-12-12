@@ -15,6 +15,7 @@ function createTaskbarButtonReader() {
   const pointType = koffi.struct('KilikiliButtonPoint', { x: 'int32_t', y: 'int32_t' });
   const releaseType = koffi.proto('uint32_t __stdcall KilikiliComRelease(void *self)');
   const pointMethod = koffi.proto('int32_t __stdcall KilikiliElementFromPoint(void *self, KilikiliButtonPoint point, _Out_ void **element)');
+  const windowMethod = koffi.proto('int32_t __stdcall KilikiliElementFromHandle(void *self, void *window, _Out_ void **element)');
   const stringMethod = koffi.proto('int32_t __stdcall KilikiliElementString(void *self, _Out_ void **value)');
   const rectMethod = koffi.proto('int32_t __stdcall KilikiliElementRect(void *self, _Out_ void *rectangle)');
   const objectMethod = koffi.proto('int32_t __stdcall KilikiliComObject(void *self, _Out_ void **object)');
@@ -71,6 +72,34 @@ function createTaskbarButtonReader() {
         }
         return null;
       } finally { release(element); }
+    },
+    ownsThumbnail(handle, title) {
+      if (disposed || !title) return false;
+      const root = [null];
+      if (call(client, 6, windowMethod, BigInt(handle), root) < 0 || !root[0]) return false;
+      let remaining = 80;
+      function visit(element, depth) {
+        remaining--;
+        const type = text(element, 30);
+        if (type === 'Taskbar.TaskItemThumbnailViewAutomationPeer' || type === 'Taskbar.TaskItemThumbnailView') {
+          return text(element, 23) === title;
+        }
+        if (!remaining || depth >= 12) return false;
+        const first = [null];
+        if (call(walker, 4, parentMethod, element, first) < 0) return false;
+        let child = first[0];
+        while (child) {
+          const next = [null];
+          try {
+            if (visit(child, depth + 1)) return true;
+            if (!remaining || call(walker, 6, parentMethod, child, next) < 0) return false;
+          } finally { release(child); }
+          child = next[0];
+        }
+        return false;
+      }
+      try { return visit(root[0], 0); }
+      finally { release(root[0]); }
     },
     dispose() {
       if (disposed) return;

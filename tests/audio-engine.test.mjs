@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { readFile } from 'node:fs/promises';
 import ts from 'typescript';
+import * as equalizer from '../shared/equalizer.mjs';
 
 const source = ts.transpileModule(await readFile(new URL('../src/audio.ts', import.meta.url), 'utf8'), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
@@ -37,9 +38,15 @@ function fixture() {
   }
   class Context {
     currentTime = 0;
+    sampleRate = 48000;
     destination = {};
     audioWorklet = { addModule: async () => {} };
     createGain() { const gain = new Node(this); gain.gain = new Param(); return gain; }
+    createBiquadFilter() {
+      const filter = new Node(this);
+      Object.assign(filter, { gain: new Param(), frequency: new Param(), Q: new Param() });
+      return filter;
+    }
     createMediaStreamSource(stream) { const node = new Node(this); node.mediaStream = stream; return node; }
     async close() {}
     async resume() {}
@@ -55,7 +62,8 @@ function fixture() {
     exports, DOMException, AudioContext: Context, AudioWorkletNode: Worklet,
     window: { shengban: { armCapture: async () => true, disarmCapture: async () => {} } },
     navigator: { mediaDevices: { getDisplayMedia: async () => { calls++; if (hold) await hold; return stream(); } } },
-    require: name => name === '@soundtouchjs/audio-worklet' ? { SoundTouchNode: Processor } : { default: name },
+    require: name => name === '@soundtouchjs/audio-worklet' ? { SoundTouchNode: Processor }
+      : name.endsWith('/equalizer.mjs') ? equalizer : { default: name },
   });
   const engine = new exports.KaraokeAudio();
   engine.onConnectionChange = connected => connections.push(connected);
@@ -72,7 +80,21 @@ test('capture is reused; leveling sits before user gain and outside recording ba
   const leveler = engine.processor.targets[0];
   assert.equal(leveler.name, 'kilikili-loudness');
   assert.equal(leveler.parameters.get('enabled').value, 1);
-  assert.equal(leveler.targets[0], engine.gain);
+  const [input] = leveler.targets;
+  const filters = f.nodes.filter(node => node.type === 'peaking');
+  assert.deepEqual(filters.map(filter => filter.frequency.value), equalizer.equalizerBands);
+  assert.equal(input.targets[0], filters[0]);
+  assert.equal(filters.at(-1).targets[0].targets[0], engine.gain);
+  const gains = equalizer.normalizeEqualizer(null).gains;
+  gains[1] = 6;
+  gains[5] = -4;
+  engine.setEqualizer({ enabled: true, gains });
+  assert.equal(filters[1].gain.value, 6);
+  assert.equal(filters[5].gain.value, -4);
+  assert.ok(input.gain.value < 1);
+  engine.setEqualizer({ enabled: false, gains });
+  assert.equal(filters[1].gain.value, 0);
+  assert.equal(input.gain.value, 1);
   assert.equal(engine.gain.gain.value, 0.3);
   engine.setLeveling(false);
   assert.equal(leveler.parameters.get('enabled').value, 0);

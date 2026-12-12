@@ -77,6 +77,16 @@ test('queue metadata synchronization preserves playback identity, index, history
   assert.equal(queue.tracks[0].title, song.title);
 });
 
+test('queue combines independent display edits saved under the video URL and its alias', () => {
+  const alias = 'https://www.bilibili.com/video/av123/';
+  const track = { ...song, aliases: [alias] };
+  const library = editLibraryTrack(editLibraryTrack(emptyLibrary(), url, { title: 'My title' }), alias, { artist: '' });
+  const queue = { playlistId: 'remote', tracks: [track], index: 0, past: [] };
+  const edited = syncQueueTrackEdits(queue, library);
+  assert.deepEqual(edited.tracks[0], { ...track, title: 'My title', artist: '', customTitle: true, customArtist: true });
+  assert.equal(syncQueueTrackEdits(edited, library), edited);
+});
+
 test('verified BV and av aliases synchronize across playlists, trash, future imports and offline edits', () => {
   const alias = 'https://www.bilibili.com/video/av170001/';
   const original = fixture();

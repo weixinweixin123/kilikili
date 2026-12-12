@@ -23,6 +23,7 @@
   "dependencies": {
     "electron-updater": "6.8.11",
     "koffi": "^3.3.4",
+    "mediabunny": "1.66.5",
     "music-metadata": "^11.16.1",
     "NeteaseCloudMusicApi": "4.32.0",
     "strtok3": "10.7.0"

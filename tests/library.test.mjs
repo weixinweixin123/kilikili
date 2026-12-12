@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { appendUniqueTracks, canonicalVideoUrl, resolvedVideoUrl, videoCover, normalizeLibrary, normalizeTrack, refreshTrackMetadata, reorderTracks, emptyLibrary, MAX_PLAYLISTS, MAX_PLAYLIST_TRACKS, nextTrackIndex } from '../shared/library.mjs';
+import { insertUniqueTracks, canonicalVideoUrl, resolvedVideoUrl, videoCover, normalizeLibrary, normalizeTrack, refreshTrackMetadata, reorderTracks, emptyLibrary, MAX_PLAYLISTS, MAX_PLAYLIST_TRACKS, nextTrackIndex } from '../shared/library.mjs';
 
 const url = 'https://www.bilibili.com/video/BV1xx411c7mD/';
 const track = normalizeTrack({ title: '歌', url });
@@ -107,18 +107,20 @@ test('drag ordering uses video identity and handles before after filtered target
   assert.equal(order(tracks), '1234');
 });
 
-test('bulk add preserves order and overrides skips canonical duplicates and rejects overflow atomically', () => {
+test('bulk add puts new tracks first in batch order, skips duplicates and rejects overflow atomically', () => {
   const second = normalizeTrack({ url: `${url}?p=2`, artist: '歌手', customArtist: true });
-  const result = appendUniqueTracks([track], [{ ...track, url: `${url}?from=share` }, second, second]);
-  assert.equal(result.added, 1);
+  const third = normalizeTrack({ url: `${url}?p=3` });
+  const result = insertUniqueTracks([track], [{ ...track, url: `${url}?from=share` }, third, second, second]);
+  assert.equal(result.added, 2);
   assert.equal(result.skipped, 2);
-  assert.deepEqual(result.tracks, [track, second]);
+  assert.deepEqual(result.tracks, [third, second, track]);
   assert.equal(result.tracks[1].customArtist, true);
-  assert.throws(() => appendUniqueTracks([track], [{ url: 'https://evil.test/' }]), /无效/);
+  assert.deepEqual(insertUniqueTracks([track], [third, second], { atStart: false }).tracks, [track, third, second]);
+  assert.throws(() => insertUniqueTracks([track], [{ url: 'https://evil.test/' }]), /无效/);
   const full = Array.from({ length: MAX_PLAYLIST_TRACKS }, (_, i) => normalizeTrack({ url: `https://www.bilibili.com/video/av${i + 1}/` }));
-  assert.throws(() => appendUniqueTracks(full, [track]), /空间不足/);
+  assert.throws(() => insertUniqueTracks(full, [track]), /空间不足/);
   assert.equal(full.length, MAX_PLAYLIST_TRACKS);
-  assert.equal(appendUniqueTracks(full, [full[0]]).added, 0);
+  assert.equal(insertUniqueTracks(full, [full[0]]).added, 0);
 });
 
 test('queue policies stop order at end, wrap lists and do not immediately repeat shuffle', () => {

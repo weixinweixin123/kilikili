@@ -2,8 +2,9 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { createDecipheriv } = require('node:crypto');
 const { readNcmMetadata } = require('./netease-ncm.cjs');
+const { qqMusicSongId, qqMusicSongUrl } = require('../shared/qqmusic.mjs');
 
-const SCAN_VERSION = 2;
+const SCAN_VERSION = 3;
 const EXTENSIONS = new Set(['.mp3', '.flac', '.m4a', '.aac', '.ogg', '.opus', '.wav', '.ncm']);
 const validId = value => /^[1-9]\d{0,15}$/.test(String(value || '')) && Number.isSafeInteger(Number(value));
 const key = value => String(value || '').normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase();
@@ -38,6 +39,22 @@ function embeddedId(metadata) {
       if (commentId) ids.add(commentId);
       const match = text.match(/^https:\/\/music\.163\.com\/(?:#\/)?song\?id=([1-9]\d{0,15})(?:&[^ ]*)?$/);
       if (match && validId(match[1])) ids.add(match[1]);
+    }
+  }
+  return ids.size === 1 ? [...ids][0] : ids.size > 1 ? 'conflict' : '';
+}
+
+function embeddedQQMusicId(metadata) {
+  const ids = new Set();
+  for (const tags of Object.values(metadata.native || {})) {
+    for (const { id, value } of tags) {
+      const text = typeof value === 'string' ? value.trim() : value?.text;
+      if (typeof text !== 'string' || text.length > 2000) continue;
+      if (/^(?:TXXX:)?QQMUSIC_(?:SONG_)?MID$/i.test(id) && qqMusicSongUrl(text)) ids.add(text);
+      if (/^https:\/\/\S+$/.test(text)) {
+        const mid = qqMusicSongId(text);
+        if (mid) ids.add(mid);
+      }
     }
   }
   return ids.size === 1 ? [...ids][0] : ids.size > 1 ? 'conflict' : '';
@@ -134,10 +151,12 @@ async function scanNeteaseLocal({ defaults, database, directories = [], excluded
           if (!id && databaseIds.size > 1) continue;
           const row = matching[0];
           if (!id && databaseIds.size === 1) id = [...databaseIds][0];
+          const qqMusicId = embeddedQQMusicId(metadata);
           const record = { file: real, root, size: stat.size, mtimeMs: stat.mtimeMs, id,
+            ...(qqMusicId ? { qqMusicId } : {}),
             title: title || row?.title || '', artists: artists.length ? artists : String(row?.artist || '').split(',').filter(Boolean),
             duration: Number(metadata.format.duration) || Number(row?.duration) / 1000 || 0 };
-          if (id || record.title && record.artists.length && record.duration > 0) records.push(record);
+          if (id || qqMusicSongUrl(qqMusicId) || record.title && record.artists.length && record.duration > 0) records.push(record);
         } catch { if (extension === '.ncm') encrypted++; else errors++; }
       }
     } catch { errors++; }
@@ -149,19 +168,22 @@ async function scanNeteaseLocal({ defaults, database, directories = [], excluded
   return { scanVersion: SCAN_VERSION, roots, records, encrypted, errors, truncated, scannedAt: Date.now() };
 }
 
-function matchNeteaseLocal(records, track, rejected = []) {
-  const id = String(track.url || '').match(/^kilikili-netease:([1-9]\d{0,15})$/)?.[1];
+function matchLocalMusic(records, track, rejected = []) {
+  const neteaseId = String(track.url || '').match(/^kilikili-netease:([1-9]\d{0,15})$/)?.[1];
+  const id = neteaseId || qqMusicSongId(track.url);
   if (!id) return [];
+  const idField = neteaseId ? 'id' : 'qqMusicId';
   const omitted = new Set(rejected.map(fileKey));
-  const eligible = records.filter(record => !omitted.has(fileKey(record.file)));
-  const exact = eligible.filter(record => record.id === id);
+  const isNcm = record => path.extname(record.file).toLowerCase() === '.ncm';
+  const eligible = records.filter(record => (neteaseId || !isNcm(record)) && !omitted.has(fileKey(record.file)));
+  const exact = eligible.filter(record => record[idField] === id);
   if (exact.length) return exact.sort((a, b) =>
-    Number(path.extname(a.file).toLowerCase() === '.ncm') - Number(path.extname(b.file).toLowerCase() === '.ncm') || b.size - a.size);
+    Number(isNcm(a)) - Number(isNcm(b)) || b.size - a.size);
   const artist = artistsKey(String(track.artist || '').split(' / '));
   if (!key(track.title) || !artist || !(track.duration > 0)) return [];
-  const matches = eligible.filter(record => !record.id && key(record.title) === key(track.title)
+  const matches = eligible.filter(record => !record[idField] && key(record.title) === key(track.title)
     && artistsKey(record.artists) === artist && record.duration > 0 && Math.abs(record.duration - track.duration) <= 1.5);
   return matches.length === 1 ? matches : [];
 }
 
-module.exports = { SCAN_VERSION, EXTENSIONS, inside, fileKey, scanNeteaseLocal, matchNeteaseLocal, embeddedId, readNeteaseDatabase };
+module.exports = { SCAN_VERSION, EXTENSIONS, inside, fileKey, scanNeteaseLocal, matchLocalMusic, embeddedId, embeddedQQMusicId, readNeteaseDatabase };

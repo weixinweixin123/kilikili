@@ -112,15 +112,16 @@ export function LyricsPage({ track, clock, canSeek, onSeek, onClose, onComments,
   useEffect(() => {
     let active = true;
     setLoading(true); setError('');
-    if (!window.shengban) { setLoading(false); setError('请在桌面版中查看网易云歌词'); return; }
-    void window.shengban.neteaseLyrics(track.url, revision > 0)
+    const bridge = window.shengban;
+    if (!bridge) { setLoading(false); setError('请在桌面版中查看歌词'); return; }
+    void (track.kind === 'qqmusic' ? bridge.qqMusicLyrics(track.url, revision > 0) : bridge.neteaseLyrics(track.url, revision > 0))
       .then(value => { if (active) setLyrics(value); })
       .catch(value => {
         if (active) setError(value instanceof Error
           ? value.message.replace(/^Error invoking remote method '[^']+': Error: /, '') : '歌词加载失败，请重试');
       }).finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, [track.url, revision]);
+  }, [track.url, track.kind, revision]);
   useEffect(() => {
     if (!optionsOpen) return;
     options.current?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus({ preventScroll: true });
@@ -178,9 +179,12 @@ export function LyricsPage({ track, clock, canSeek, onSeek, onClose, onComments,
       <Heart size={18} fill={favorite ? 'currentColor' : 'none'} /><span>{favorite ? '已喜欢' : '喜欢'}</span>
     </button>
     <button className="lyrics-song-action" aria-label="歌词页加入歌单" title="加入歌单" disabled={actionsDisabled} onClick={onCollect}><ListPlus size={18} /><span>加入歌单</span></button>
-    <button className="lyrics-song-action" aria-label="查看网易云评论" title="网易云评论" onClick={() => onComments(track)}><MessageCircle size={18} /><span>评论</span></button>
+    {(track.kind === 'netease' || track.kind === 'qqmusic') && <button className="lyrics-song-action"
+      aria-label={track.kind === 'netease' ? '查看网易云评论' : '查看 QQ 音乐评论'}
+      title={track.kind === 'netease' ? '网易云评论' : 'QQ 音乐评论'} onClick={() => onComments(track)}><MessageCircle size={18} /><span>评论</span></button>}
   </>;
-  return <section className="lyrics-page" data-style={display.style} data-presentation={presentation} aria-label="网易云歌词" ref={panel}
+  const lyricsLabel = track.kind === 'qqmusic' ? 'QQ 音乐歌词' : '网易云歌词';
+  return <section className="lyrics-page" data-style={display.style} data-presentation={presentation} aria-label={lyricsLabel} ref={panel}
     style={{ '--lyric-size': `${display.size / 16}rem` } as CSSProperties}>
     {display.style === 'immersive' && hasCover && <div className="lyrics-ambient" aria-hidden="true">
       <img src={track.cover} alt="" draggable={false} referrerPolicy="no-referrer" onError={() => setFailedCover(track.cover || '')} />
@@ -240,7 +244,7 @@ export function LyricsPage({ track, clock, canSeek, onSeek, onClose, onComments,
         <button className="lyrics-option-command" aria-label="复制歌词" disabled={loading || Boolean(error) || !copyText || copyState === 'busy'}
           onClick={() => void copy()}>{copyState === 'done' ? <Check size={17} /> : <Copy size={17} />}
           <span>{copyState === 'done' ? '已复制' : copyState === 'error' ? '复制失败，重试' : '复制歌词'}</span></button>
-        <button className="lyrics-option-command" aria-label="刷新网易云歌词" disabled={loading}
+        <button className="lyrics-option-command" aria-label={`刷新${lyricsLabel}`} disabled={loading}
           onClick={() => { setOptionsOpen(false); setRevision(value => value + 1); }}><RefreshCcw size={17} /><span>刷新歌词</span></button>
       </div>
     </div>}

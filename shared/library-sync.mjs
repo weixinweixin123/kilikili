@@ -1,8 +1,12 @@
-import { canonicalTrackUrl, emptyLibrary, MAX_PLAYLISTS, MAX_PLAYLIST_TRACKS, MAX_TRASH_TRACKS,
-  normalizeLibrary, normalizeTrack, trashTracks, TRASH_PLAYLIST_ID } from './library.mjs';
+import { applyTrackEdits, canonicalTrackUrl, emptyLibrary, MAX_PLAYLISTS, MAX_PLAYLIST_TRACKS, MAX_TRASH_TRACKS, MAX_TRACK_EDITS,
+  isDouyinTrack, isQQMusicTrack, normalizeLibrary, normalizeTrack, trackEditFields, trashTracks, TRASH_PLAYLIST_ID } from './library.mjs';
 import { checkedSettingsRecords, mergeSettingsRecords } from './settings-sync.mjs';
-import { checkedVisibilityRecords, mergeVisibilityRecords } from './netease-visibility-sync.mjs';
+import { checkedVisibilityRecords, mergeVisibilityRecords, validQQMusicId } from './netease-visibility-sync.mjs';
 import { checkedTrimRecords, mergeTrimRecords } from './song-trim-sync.mjs';
+import { checkedPlaybackSession, latestPlaybackSession } from './playback-sync.mjs';
+import { checkedListeningSnapshot } from './listening-sync.mjs';
+import { checkedBindingRecords, mergeBindingRecords, withBindingRecords } from './binding-sync.mjs';
+import { qqMusicPlaylistId } from './qqmusic.mjs';
 
 const FORMAT = 'kilikili-playlist-sync';
 const MAX_SYNC_RECORDS = 400000;
@@ -19,14 +23,18 @@ export function checkedLibrary(value) {
   if (new Set(value.playlists.map(item => item?.id)).size !== value.playlists.length ||
       value.playlists.length > MAX_PLAYLISTS || !value.playlists.every(item => item && Array.isArray(item.tracks) &&
         normalized.playlists.some(list => list.id === item.id && list.tracks.length === item.tracks.length)) ||
+      Object.keys(normalized.trackEdits ?? {}).length !== Object.keys(value.trackEdits ?? {}).length ||
       ('trash' in value && (!Array.isArray(value.trash) || value.trash.length !== normalized.trash.length))) throw invalid();
   return normalized;
 }
 
-/** Explicit allowlist: no local paths, recordings, account data or download locations. */
+/** Explicit allowlist: no local paths, recordings, account data or download locations.
+ * @returns {import('./library.mjs').MusicLibrary} */
 export function portableLibrary(value) {
   const library = checkedLibrary(value);
-  return { version: 1, playlists: library.playlists.map(list => ({ ...list, tracks: list.tracks.filter(portable) })), trash: [] };
+  const trackEdits = Object.fromEntries(Object.entries(library.trackEdits ?? {}).filter(([url]) => !url.startsWith('kilikili-local:')));
+  return { version: 1, playlists: library.playlists.map(list => ({ ...list, tracks: list.tracks.filter(portable) })), trash: [],
+    ...(Object.keys(trackEdits).length ? { trackEdits } : {}) };
 }
 
 export function libraryBackup(value, date = new Date()) {
@@ -86,8 +94,17 @@ export function mergeLibraryEdits(base, local, remote) {
   for (const entry of base.trash) if (!localTrash.has(entry.id)) trash.delete(entry.id);
   const oldTrash = new Set(base.trash.map(entry => entry.id));
   for (const entry of local.trash) if (!oldTrash.has(entry.id)) trash.set(entry.id, entry);
-  const result = checkedLibrary({ version: 1, playlists: [...new Set(order)].flatMap(id => lists.has(id) ? [lists.get(id)] : []),
-    trash: [...trash.values()] });
+  const trackEdits = { ...remote.trackEdits };
+  for (const [url, edits] of Object.entries(local.trackEdits ?? {})) {
+    for (const field of trackEditFields) if (edits[field] !== undefined && edits[field] !== base.trackEdits?.[url]?.[field]) {
+      trackEdits[url] = { ...trackEdits[url], [field]: edits[field] };
+    }
+  }
+  const overrides = new Map(Object.entries(trackEdits));
+  const playlists = [...new Set(order)].flatMap(id => lists.has(id) ? [lists.get(id)] : []);
+  const result = checkedLibrary({ version: 1, trackEdits,
+    playlists: playlists.map(list => ({ ...list, tracks: list.tracks.map(track => applyTrackEdits(track, overrides)) })),
+    trash: [...trash.values()].map(entry => ({ ...entry, track: applyTrackEdits(entry.track, overrides) })) });
   return equal(result, remote) ? remote : equal(result, local) ? local : result;
 }
 
@@ -140,15 +157,108 @@ function checkedRecord(record) {
   return { key: record.key, at: record.at, by: record.by, value };
 }
 
+function checkedQQMusicTrackLists(lists, clock) {
+  if (!Array.isArray(lists) || new Set(lists.map(list => list?.id)).size !== lists.length) throw invalid();
+  return lists.map(list => {
+    if (!list || !qqMusicPlaylistId(list.id) || !uuid(list.by) ||
+        !Number.isSafeInteger(list.at) || list.at < 0 || list.at > clock ||
+        !Array.isArray(list.urls) || list.urls.length > MAX_PLAYLIST_TRACKS ||
+        new Set(list.urls).size !== list.urls.length ||
+        !list.urls.every(url => canonicalTrackUrl(url) === url && url && !url.startsWith('kilikili-local:'))) throw invalid();
+    return { id: list.id, at: list.at, by: list.by, urls: list.urls };
+  }).sort((a, b) => a.id.localeCompare(b.id, 'en'));
+}
+
+function checkedTrackEditRecords(records, clock) {
+  if (!Array.isArray(records) || records.length > MAX_TRACK_EDITS * trackEditFields.length) throw invalid();
+  const seen = new Set();
+  return records.map(record => {
+    const { url, field, text, at, by } = record ?? {};
+    const id = key(url, field);
+    if (!url || canonicalTrackUrl(url) !== url || url.startsWith('kilikili-local:') || seen.has(id) ||
+        !trackEditFields.includes(field) || typeof text !== 'string' || text.trim() !== text ||
+        text.length > (field === 'title' ? 300 : 100) || field === 'title' && !text ||
+        !Number.isSafeInteger(at) || at < 0 || at > clock || !uuid(by)) throw invalid();
+    seen.add(id);
+    return { url, field, text, at, by };
+  });
+}
+
 export function checkedSyncDocument(value) {
   if (value?.format !== FORMAT || value.version !== 1 || !uuid(value.device) || !Number.isSafeInteger(value.clock) ||
       value.clock < 0 || value.clock > 8e15 || !Array.isArray(value.records) || value.records.length > MAX_SYNC_RECORDS) throw invalid();
-  const records = value.records.map(checkedRecord);
+  const extensions = [value.douyin, value.qqmusic].filter(extension => extension !== undefined);
+  if (extensions.some(extension => !extension || typeof extension !== 'object' || !Array.isArray(extension.records)) ||
+      value.records.length + extensions.reduce((count, extension) => count + extension.records.length, 0) > MAX_SYNC_RECORDS) throw invalid();
+  const records = [...value.records, ...extensions.flatMap(extension => extension.records)].map(checkedRecord);
+  if (extensions.length) records.sort((a, b) => a.key.localeCompare(b.key, 'en'));
   if (new Set(records.map(record => record.key)).size !== records.length || records.some(record => record.at > value.clock)) throw invalid();
+  const playback = value.qqmusic?.playbackSession ?? value.douyin?.playbackSession ?? value.playbackSession;
+  const trimParts = [value, ...extensions].filter(part => part.songTrims !== undefined);
+  const trims = trimParts.length ? mergeTrimRecords(trimParts.map(part =>
+    ({ songTrims: checkedTrimRecords(part.songTrims, value.clock, uuid) }))) : undefined;
+  const listening = value.qqmusic?.listening ?? value.douyin?.listening ?? value.listening;
+  const qqMusicVisibility = value.qqmusic?.qqMusicVisibility ?? value.qqMusicVisibility;
+  const qqMusicOrder = value.qqmusic?.qqMusicOrder ?? value.qqMusicOrder;
+  const qqMusicTrackLists = value.qqmusic?.qqMusicTrackLists ?? value.qqMusicTrackLists;
   return { format: FORMAT, version: 1, device: value.device, clock: value.clock, records,
+    ...(qqMusicVisibility === undefined ? {} : { qqMusicVisibility: checkedVisibilityRecords(qqMusicVisibility, value.clock, uuid, validQQMusicId) }),
+    ...(qqMusicOrder === undefined ? {} : { qqMusicOrder: checkedVisibilityRecords(qqMusicOrder, value.clock, uuid, validQQMusicId) }),
+    ...(qqMusicTrackLists === undefined ? {} : { qqMusicTrackLists: checkedQQMusicTrackLists(qqMusicTrackLists, value.clock) }),
+    ...(value.playlistBindings === undefined ? {} : { playlistBindings: checkedBindingRecords(value.playlistBindings, value.clock) }),
     ...(value.settings === undefined ? {} : { settings: checkedSettingsRecords(value.settings, value.clock, uuid) }),
+    ...(value.extraSettings === undefined ? {} : { extraSettings: checkedSettingsRecords(value.extraSettings, value.clock, uuid, 'extraSettings') }),
+    ...(value.playbackSettings === undefined ? {} : { playbackSettings: checkedSettingsRecords(value.playbackSettings, value.clock, uuid, 'playbackSettings') }),
+    ...(value.onlinePlaylistSettings === undefined ? {} : { onlinePlaylistSettings: checkedSettingsRecords(value.onlinePlaylistSettings, value.clock, uuid, 'onlinePlaylistSettings') }),
+    ...(value.audioSettings === undefined ? {} : { audioSettings: checkedSettingsRecords(value.audioSettings, value.clock, uuid, 'audioSettings') }),
+    ...(value.trackEdits === undefined ? {} : { trackEdits: checkedTrackEditRecords(value.trackEdits, value.clock) }),
+    ...(value.neteaseOrder === undefined ? {} : { neteaseOrder: checkedVisibilityRecords(value.neteaseOrder, value.clock, uuid) }),
+    ...(playback === undefined ? {} : { playbackSession: checkedPlaybackSession(playback, value.clock, uuid) }),
     ...(value.neteaseVisibility === undefined ? {} : { neteaseVisibility: checkedVisibilityRecords(value.neteaseVisibility, value.clock, uuid) }),
-    ...(value.songTrims === undefined ? {} : { songTrims: checkedTrimRecords(value.songTrims, value.clock, uuid) }) };
+    ...(trims === undefined ? {} : { songTrims: checkedTrimRecords(trims, value.clock, uuid) }),
+    ...(listening === undefined ? {} : { listening: checkedListeningSnapshot(listening) }) };
+}
+
+/** Older apps skip the extension and can still sync songs from their supported platforms. */
+export function wireSyncDocument(value) {
+  const document = checkedSyncDocument(value);
+  // Strip newer providers first so a Douyin-capable client never sees unknown QQ Music track identities.
+  for (const [name, matches] of [['qqmusic', isQQMusicTrack], ['douyin', isDouyinTrack]]) {
+    const records = document.records.filter(record => {
+      const [playlistId, trackUrl] = JSON.parse(record.key);
+      return matches(trackUrl) || name === 'qqmusic' && Boolean(qqMusicPlaylistId(playlistId));
+    });
+    const extension = { records };
+    if (name === 'qqmusic') {
+      for (const field of ['qqMusicVisibility', 'qqMusicOrder', 'qqMusicTrackLists']) {
+        if (document[field] === undefined) continue;
+        extension[field] = document[field];
+        delete document[field];
+      }
+    }
+    if (records.length) {
+      const keys = new Set(records.map(record => record.key));
+      document.records = document.records.filter(record => !keys.has(record.key));
+    }
+    const session = document.playbackSession;
+    if (session && (matches(session.state.playback?.track) || session.state.queue?.tracks.some(matches))) {
+      extension.playbackSession = session;
+      delete document.playbackSession;
+    }
+    const trims = document.songTrims?.filter(record => matches(record.url));
+    if (trims?.length) {
+      extension.songTrims = trims;
+      document.songTrims = document.songTrims.filter(record => !matches(record.url));
+    }
+    const listening = document.listening;
+    if (listening && (Object.keys(listening.tracks).some(matches) || listening.history.some(entry => matches(entry.track)))) {
+      extension.listening = listening;
+      document.listening = { ...listening, tracks: Object.fromEntries(Object.entries(listening.tracks).filter(([url]) => !matches(url))),
+        history: listening.history.filter(entry => !matches(entry.track)) };
+    }
+    if (records.length || Object.keys(extension).length > 1) document[name] = extension;
+  }
+  return document;
 }
 
 function setRecord(records, record) {
@@ -158,24 +268,64 @@ function setRecord(records, record) {
   records.set(record.key, record);
 }
 
+const newer = (record, previous) => record.at > previous.at || record.at === previous.at && record.by > previous.by;
+
 export function mergeSyncDocuments(local, documents) {
   const records = new Map(local.records.map(record => [record.key, record]));
+  const trackEdits = new Map((local.trackEdits ?? []).map(record => [key(record.url, record.field), record]));
+  const trackLists = new Map((local.qqMusicTrackLists ?? []).map(list => [list.id, list]));
   let clock = local.clock;
-  for (const input of documents) {
-    const document = checkedSyncDocument(input);
+  const validated = documents.map(checkedSyncDocument);
+  for (const document of validated) {
     clock = Math.max(clock, document.clock);
     for (const record of document.records) {
       const old = records.get(record.key);
-      if (!old || record.at > old.at || record.at === old.at && record.by > old.by) setRecord(records, record);
+      if (!old || newer(record, old)) setRecord(records, record);
       else if (record.at === old.at && record.by === old.by && !equal(record.value, old.value)) throw invalid();
     }
+    for (const record of document.trackEdits ?? []) {
+      const id = key(record.url, record.field), old = trackEdits.get(id);
+      if (!old || newer(record, old)) trackEdits.set(id, record);
+      else if (record.at === old.at && record.by === old.by && record.text !== old.text) throw invalid();
+    }
+    for (const list of document.qqMusicTrackLists ?? []) {
+      const previous = trackLists.get(list.id);
+      if (!previous || newer(list, previous)) trackLists.set(list.id, list);
+      else if (list.at === previous.at && list.by === previous.by && !equal(list.urls, previous.urls)) throw invalid();
+    }
   }
+  const peers = [local, ...validated];
+  const playbackSession = latestPlaybackSession(peers);
+  if (new Set([...trackEdits.values()].map(record => record.url)).size > MAX_TRACK_EDITS) throw invalid();
   return { ...local, clock, records: [...records.values()].sort((a, b) => a.key.localeCompare(b.key, 'en')),
-    ...([local, ...documents].some(document => document.settings) ? { settings: mergeSettingsRecords([local, ...documents]) } : {}),
-    ...([local, ...documents].some(document => document.neteaseVisibility)
-      ? { neteaseVisibility: mergeVisibilityRecords([local, ...documents]) } : {}),
-    ...([local, ...documents].some(document => document.songTrims)
-      ? { songTrims: mergeTrimRecords([local, ...documents]) } : {}) };
+    ...(trackEdits.size ? { trackEdits: [...trackEdits.entries()].sort(([a], [b]) => a.localeCompare(b, 'en')).map(([, record]) => record) } : {}),
+    ...(trackLists.size ? { qqMusicTrackLists: [...trackLists.values()].sort((a, b) => a.id.localeCompare(b.id, 'en')) } : {}),
+    ...(peers.some(document => document.playlistBindings) ? { playlistBindings: mergeBindingRecords(...peers.map(document => document.playlistBindings ?? [])) } : {}),
+    ...(peers.some(document => document.settings || document.extraSettings || document.playbackSettings || document.onlinePlaylistSettings ||
+      document.audioSettings) ? mergeSettingsRecords(peers) : {}),
+    ...(playbackSession ? { playbackSession } : {}),
+    ...(peers.some(document => document.neteaseOrder) ? { neteaseOrder: mergeVisibilityRecords(peers, 'neteaseOrder') } : {}),
+    ...(peers.some(document => document.neteaseVisibility) ? { neteaseVisibility: mergeVisibilityRecords(peers) } : {}),
+    ...(peers.some(document => document.qqMusicVisibility) ? { qqMusicVisibility: mergeVisibilityRecords(peers, 'qqMusicVisibility') } : {}),
+    ...(peers.some(document => document.qqMusicOrder) ? { qqMusicOrder: mergeVisibilityRecords(peers, 'qqMusicOrder') } : {}),
+    ...(peers.some(document => document.songTrims) ? { songTrims: mergeTrimRecords(peers) } : {}) };
+}
+
+export function retireDeletedPlaylistBindings(document) {
+  const bindings = document.playlistBindings;
+  if (!bindings?.some(record => !record.removed)) return document;
+  const deleted = new Set();
+  for (const record of document.records) {
+    if (record.value !== false) continue;
+    const parts = JSON.parse(record.key);
+    if (parts.length === 2 && parts[1] === 'present' && parts[0] !== 'favorites') deleted.add(parts[0]);
+  }
+  if (!bindings.some(record => !record.removed && deleted.has(record.playlistId))) return document;
+  const at = document.clock + 1;
+  return withBindingRecords(document, bindings.map(record => !record.removed && deleted.has(record.playlistId)
+    ? { id: record.id, playlistId: record.playlistId, provider: record.provider, sourceId: record.sourceId,
+      at, by: document.device, removed: true }
+    : record));
 }
 
 /** Record only local changes. Deletions remain as tombstones so offline peers cannot resurrect them. */
@@ -183,6 +333,8 @@ export function captureLibraryEdits(document, baseline, library, now = Date.now(
   const before = new Map((baseline?.playlists || []).map((list, index) => [list.id, { list, index }]));
   const current = portableLibrary(library);
   const records = new Map(document.records.map(record => [record.key, record]));
+  const trackEdits = new Map((document.trackEdits ?? []).map(record => [key(record.url, record.field), record]));
+  const trackLists = new Map((document.qqMusicTrackLists ?? []).map(list => [list.id, list]));
   let clock = document.clock;
   const put = (parts, value) => {
     clock = Math.max(now, clock + 1);
@@ -224,13 +376,32 @@ export function captureLibraryEdits(document, baseline, library, now = Date.now(
       if (!previous || !equal(metadata(previous), metadata(track))) put([list.id, track.url, 'metadata'], metadata(track));
       if (prior?.index !== index) put([list.id, track.url, 'position'], index);
     });
+    if (qqMusicPlaylistId(list.id) && !equal(old?.tracks.map(track => track.url), [...urls])) {
+      // Stamp the complete membership and order after the individual records retained for older clients.
+      clock = Math.max(now, clock + 1);
+      trackLists.set(list.id, { id: list.id, at: clock, by: document.device, urls: [...urls] });
+    }
   });
-  return { ...document, clock, records: [...records.values()].sort((a, b) => a.key.localeCompare(b.key, 'en')) };
+  for (const [url, edits] of Object.entries(current.trackEdits ?? {})) {
+    for (const field of trackEditFields) if (edits[field] !== undefined && edits[field] !== baseline?.trackEdits?.[url]?.[field]) {
+      clock = Math.max(now, clock + 1);
+      trackEdits.set(key(url, field), { url, field, text: edits[field], at: clock, by: document.device });
+    }
+  }
+  return { ...document, clock, records: [...records.values()].sort((a, b) => a.key.localeCompare(b.key, 'en')),
+    ...(trackEdits.size ? { trackEdits: [...trackEdits.entries()].sort(([a], [b]) => a.localeCompare(b, 'en')).map(([, record]) => record) } : {}),
+    ...(trackLists.size ? { qqMusicTrackLists: [...trackLists.values()].sort((a, b) => a.id.localeCompare(b.id, 'en')) } : {}) };
 }
 
 /** Apply the merged online view, retaining device-local audio and recovery records. */
 export function materializeLibrary(document, current) {
+  const trackEdits = { ...current.trackEdits };
+  for (const { url, field, text } of document.trackEdits ?? []) {
+    trackEdits[url] = { ...trackEdits[url], [field]: text };
+  }
+  const overrides = new Map(Object.entries(trackEdits));
   const groups = new Map();
+  const trackLists = new Map((document.qqMusicTrackLists ?? []).map(list => [list.id, list]));
   for (const record of document.records) {
     const parts = JSON.parse(record.key), id = parts[0];
     if (!groups.has(id)) groups.set(id, { fields: new Map(), tracks: new Map() });
@@ -238,7 +409,7 @@ export function materializeLibrary(document, current) {
     if (parts.length === 2) group.fields.set(parts[1], record.value);
     else {
       if (!group.tracks.has(parts[1])) group.tracks.set(parts[1], new Map());
-      group.tracks.get(parts[1]).set(parts[2], record.value);
+      group.tracks.get(parts[1]).set(parts[2], record);
     }
   }
   let recovered = current;
@@ -249,19 +420,32 @@ export function materializeLibrary(document, current) {
     const online = [];
     if (active) {
       if (!group.fields.has('name') || !group.fields.has('position')) throw invalid();
+      const trackList = trackLists.get(id);
+      const snapshotPositions = new Map(trackList?.urls.map((url, index) => [url, index]));
+      const trackPositions = new Map();
+      if (trackList?.urls.some(url => !group.tracks.has(url))) throw invalid();
       for (const [url, fields] of group.tracks) {
-        if (fields.get('present') !== true) continue;
+        const membership = fields.get('present');
+        // An older client can still publish changes newer than the complete list.
+        const fromSnapshot = trackList && (!membership || !newer(membership, trackList));
+        if (!(fromSnapshot ? snapshotPositions.has(url) : membership?.value === true)) continue;
         if (!['title', 'artist', 'metadata', 'position'].every(field => fields.has(field))) throw invalid();
-        const title = fields.get('title'), artist = fields.get('artist');
-        const track = normalizeTrack({ url, ...fields.get('metadata'), title: title.text, artist: artist.text,
+        const title = fields.get('title').value, artist = fields.get('artist').value;
+        const track = normalizeTrack({ url, ...fields.get('metadata').value, title: title.text, artist: artist.text,
           customTitle: title.custom, customArtist: artist.custom, ...(url.startsWith('kilikili-netease:') ? { kind: 'netease' } : {}) });
         if (!track) throw invalid();
         online.push(track);
+        const position = fields.get('position');
+        trackPositions.set(url, snapshotPositions.has(url) && !newer(position, trackList)
+          ? snapshotPositions.get(url) : position.value);
       }
-      online.sort((a, b) => group.tracks.get(a.url).get('position') - group.tracks.get(b.url).get('position') || a.url.localeCompare(b.url, 'en'));
+      online.sort((a, b) => trackPositions.get(a.url) - trackPositions.get(b.url) || a.url.localeCompare(b.url, 'en'));
     }
     const present = new Set(online.map(track => track.url));
-    const removed = old?.tracks.filter(track => portable(track) && !present.has(track.url)).map(track => track.url) || [];
+    const followedQQMusic = Boolean(qqMusicPlaylistId(id));
+    // A provider refresh updates the followed playlist without creating local recovery entries.
+    const removed = old?.tracks.filter(track => portable(track) &&
+      !(followedQQMusic && track.kind === 'qqmusic') && !present.has(track.url)).map(track => track.url) || [];
     if (removed.length) {
       if (recovered.trash.length + removed.length > MAX_TRASH_TRACKS) throw new Error('回收站空间不足，请整理后再同步；歌单未修改');
       recovered = trashTracks(recovered, id, removed);
@@ -276,6 +460,8 @@ export function materializeLibrary(document, current) {
   const playlists = [...result.values()].sort((a, b) => position(a.id) - position(b.id) || a.id.localeCompare(b.id, 'en'));
   if (playlists.length > MAX_PLAYLISTS || playlists.some(list => list.tracks.length > MAX_PLAYLIST_TRACKS))
     throw new Error('合并后超过歌单容量上限，请先整理歌单；本机数据已保留');
-  const merged = checkedLibrary({ version: 1, playlists, trash: recovered.trash });
+  const merged = checkedLibrary({ version: 1, trackEdits,
+    playlists: playlists.map(list => ({ ...list, tracks: list.tracks.map(track => applyTrackEdits(track, overrides)) })),
+    trash: recovered.trash.map(entry => ({ ...entry, track: applyTrackEdits(entry.track, overrides) })) });
   return equal(merged, current) ? current : merged;
 }

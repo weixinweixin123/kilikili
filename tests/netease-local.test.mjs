@@ -11,9 +11,11 @@ import { createCipheriv } from 'node:crypto';
 import { ncmFixture } from './fixtures/ncm.mjs';
 
 const require = createRequire(import.meta.url);
-const { scanNeteaseLocal, matchNeteaseLocal, embeddedId, inside } = require('../electron/netease-local-scan.cjs');
+const { SCAN_VERSION, scanNeteaseLocal, matchLocalMusic, embeddedId, embeddedQQMusicId, inside } = require('../electron/netease-local-scan.cjs');
 const { createNeteaseLocalLibrary } = require('../electron/netease-local-library.cjs');
 const track = { url: 'kilikili-netease:99', title: 'Song (Live)', artist: 'Artist', duration: 2 };
+const qqMid = '004dPfPq4VgCmz';
+const qqTrack = { ...track, kind: 'qqmusic', url: `https://y.qq.com/n/ryqq/songDetail/${qqMid}` };
 const fixture = async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'kilikili-local-'));
   const directory = path.join(root, 'music');
@@ -36,15 +38,32 @@ const fixture = async () => {
 test('local matching prefers exact IDs, retains version markers and refuses ambiguous or conflicting metadata', () => {
   const make = (file, id = '') => ({ file: path.resolve(file), id, title: track.title, artists: ['Artist'], duration: 2, size: 100 });
   const exact = make('exact.wav', '99'), other = make('other.wav', '100'), unknown = make('unknown.wav');
-  assert.deepEqual(matchNeteaseLocal([other, unknown, exact], { ...track, title: 'Custom title' }), [exact]);
-  assert.deepEqual(matchNeteaseLocal([other], track), []);
-  assert.deepEqual(matchNeteaseLocal([unknown], track), [unknown]);
-  assert.deepEqual(matchNeteaseLocal([unknown, make('duplicate.wav')], track), []);
-  assert.deepEqual(matchNeteaseLocal([unknown], { ...track, title: 'Song' }), []);
-  assert.deepEqual(matchNeteaseLocal([unknown], { ...track, artist: 'Cover artist' }), []);
-  assert.deepEqual(matchNeteaseLocal([unknown], { ...track, duration: 20 }), []);
-  assert.deepEqual(matchNeteaseLocal([unknown], { ...track, artist: '' }), []);
-  assert.deepEqual(matchNeteaseLocal([exact], track, [exact.file]), []);
+  assert.deepEqual(matchLocalMusic([other, unknown, exact], { ...track, title: 'Custom title' }), [exact]);
+  assert.deepEqual(matchLocalMusic([other], track), []);
+  assert.deepEqual(matchLocalMusic([unknown], track), [unknown]);
+  assert.deepEqual(matchLocalMusic([unknown, make('duplicate.wav')], track), []);
+  assert.deepEqual(matchLocalMusic([unknown], { ...track, title: 'Song' }), []);
+  assert.deepEqual(matchLocalMusic([unknown], { ...track, artist: 'Cover artist' }), []);
+  assert.deepEqual(matchLocalMusic([unknown], { ...track, duration: 20 }), []);
+  assert.deepEqual(matchLocalMusic([unknown], { ...track, artist: '' }), []);
+  assert.deepEqual(matchLocalMusic([exact], track, [exact.file]), []);
+});
+test('QQ music matches provider tags first and only plays unambiguous regular audio', () => {
+  const plain = { file: path.resolve('plain.wav'), id: '99', title: track.title, artists: ['Artist'], duration: 2, size: 100 };
+  const exact = { ...plain, file: path.resolve('qq.wav'), qqMusicId: qqMid };
+  const conflicting = { ...plain, qqMusicId: 'conflict' };
+  const other = { ...plain, file: path.resolve('other.wav'), qqMusicId: '000bIM8N4OJ4eR' };
+  const ncm = { ...exact, file: path.resolve('qq.ncm') };
+  const tags = (...id3) => ({ native: { id3 } });
+  const midTag = { id: 'TXXX:QQMUSIC_SONG_MID', value: qqMid };
+  assert.equal(embeddedQQMusicId(tags(midTag)), qqMid);
+  assert.equal(embeddedQQMusicId(tags({ id: 'COMM', value: { text: qqTrack.url } })), qqMid);
+  assert.equal(embeddedQQMusicId(tags(midTag, { ...midTag, value: other.qqMusicId })), 'conflict');
+  assert.equal(embeddedQQMusicId(tags({ id: 'TIT2', value: qqMid })), '');
+  assert.deepEqual(matchLocalMusic([plain, exact, ncm], { ...qqTrack, title: 'Custom title' }), [exact]);
+  assert.deepEqual(matchLocalMusic([conflicting, other, ncm], qqTrack), []);
+  assert.deepEqual(matchLocalMusic([plain, other, ncm], qqTrack), [plain]);
+  assert.deepEqual(matchLocalMusic([plain, { ...plain, file: other.file }], qqTrack), []);
 });
 test('explicit provider IDs and song URLs are supported, conflicts and numeric filenames are not inferred', () => {
   assert.equal(embeddedId({ native: { id3: [{ id: 'TXXX:NETEASE_SONG_ID', value: '99' }] } }), '99');
@@ -67,7 +86,7 @@ test('scanner reads real tags, skips damaged NCM/incomplete files, reuses unchan
   assert.deepEqual(scan.records[0].artists, ['Artist']);
   assert.equal(scan.records[0].duration, 2);
   assert.equal(scan.encrypted, 1);
-  assert.equal(matchNeteaseLocal(scan.records, track).length, 1);
+  assert.equal(matchLocalMusic(scan.records, track).length, 1);
   const cached = await scanNeteaseLocal({ defaults: [f.directory], previous: [{ ...scan.records[0], title: 'Cached' }] });
   assert.equal(cached.records[0].title, 'Cached');
   const bounded = await scanNeteaseLocal({ defaults: [f.directory], maxFiles: 0 });
@@ -95,11 +114,13 @@ test('NCM songs are indexed, persisted and matched by embedded identity without 
   assert.equal(status.ncmCount, 1);
   assert.equal(status.encrypted, 0);
   assert.equal(await service.find(track), file);
+  assert.equal(await service.find(qqTrack), f.file);
   service.reject(file);
   assert.equal(await service.find(track), f.file, 'rejected NCM falls back to another matching local candidate');
   await service.dispose();
   const restored = createNeteaseLocalLibrary({ filePath: f.index, defaults: [f.directory] });
   assert.equal(await restored.find(track), file);
+  assert.equal(await restored.find(qqTrack), f.file);
   await restored.dispose();
   assert.deepEqual(await readFile(file), original);
 });
@@ -119,7 +140,7 @@ test('a fresh legacy index upgrades in the background and discovers previously s
   assert.equal(updated.ncmCount, 1);
   assert.equal(updated.encrypted, 0);
   await service.dispose();
-  assert.equal(JSON.parse(await readFile(f.index, 'utf8')).scanVersion, 2);
+  assert.equal(JSON.parse(await readFile(f.index, 'utf8')).scanVersion, SCAN_VERSION);
 });
 test('read-only NetEase database matches moved files only with matching basename, size and title', async () => {
   const f = await fixture(), database = path.join(f.root, 'library.dat');

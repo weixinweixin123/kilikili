@@ -1,0 +1,69 @@
+select:where(:not([multiple], [size])) {
+  max-inline-size: 100%;
+  cursor: pointer;
+}
+
+select:where(:not([multiple], [size])):disabled {
+  opacity: .55;
+  cursor: default;
+}
+
+@supports (appearance: base-select) {
+  select:where(:not([multiple], [size])),
+  select:where(:not([multiple], [size]))::picker(select) {
+    appearance: base-select;
+  }
+
+  select:where(:not([multiple], [size])) {
+    align-items: center;
+    gap: 8px;
+    text-overflow: ellipsis;
+  }
+
+  select:where(:not([multiple], [size]))::picker-icon {
+    flex: none;
+    color: var(--muted);
+  }
+
+  select:where(:not([multiple], [size]))::picker(select) {
+    inline-size: anchor-size(inline);
+    max-inline-size: calc(100dvw - 24px);
+    max-block-size: min(280px, 48dvh);
+    margin-block: 4px;
+    padding: 4px;
+    border: 1px solid var(--select-border);
+    border-radius: 8px;
+    background: var(--select-surface);
+    color: var(--select-text);
+    box-shadow: 0 6px 18px var(--select-shadow);
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+  }
+
+  select:where(:not([multiple], [size])) option {
+    min-block-size: var(--select-option-height, 32px);
+    gap: 8px;
+    padding: 5px 8px;
+    border-radius: 4px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  select:where(:not([multiple], [size])) option::checkmark {
+    order: 1;
+    margin-inline-start: auto;
+  }
+
+  select:where(:not([multiple], [size])) option:checked {
+    background: var(--select-active);
+    color: var(--select-accent);
+  }
+
+  select:where(:not([multiple], [size])) option:enabled:is(:hover, :focus-visible) {
+    background: var(--select-hover);
+  }
+
+  select:where(:not([multiple], [size])) option:disabled {
+    color: var(--muted);
+  }
+}

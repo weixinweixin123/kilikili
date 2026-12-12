@@ -8,7 +8,7 @@ const bridge = window.shengban;
 const message = (error: unknown) => error instanceof Error
   ? error.message.replace(/^Error invoking remote method '[^']+': Error: /, '') : '账号操作失败，请重试';
 
-function useAccount(provider: 'bilibili' | 'netease') {
+function useAccount(provider: 'bilibili' | 'douyin' | 'netease' | 'qqmusic') {
   const [state, setState] = useState<AccountState | null>(null);
   const [error, setError] = useState('');
   const [reading, setReading] = useState(Boolean(bridge));
@@ -24,7 +24,8 @@ function useAccount(provider: 'bilibili' | 'netease') {
     const current = ++revision.current;
     setReading(true); setError('');
     try {
-      const value = await (provider === 'bilibili' ? bridge.bilibiliAccount() : bridge.neteaseAccount(true));
+      const value = await (provider === 'bilibili' ? bridge.bilibiliAccount()
+        : provider === 'douyin' ? bridge.douyinAccount() : provider === 'qqmusic' ? bridge.qqMusicAccount() : bridge.neteaseAccount(true));
       if (mounted.current && current === revision.current) apply(value);
     } catch (value) {
       if (mounted.current && current === revision.current) setError(message(value));
@@ -46,7 +47,8 @@ function useAccount(provider: 'bilibili' | 'netease') {
     mounted.current = true;
     void refresh();
     const off = provider === 'bilibili' ? bridge?.onBilibiliAccountChanged(() => void refresh())
-      : bridge?.onNeteaseAccountChanged(apply);
+      : provider === 'douyin' ? bridge?.onDouyinAccountChanged(() => void refresh())
+      : provider === 'qqmusic' ? bridge?.onQQMusicAccountChanged(() => void refresh()) : bridge?.onNeteaseAccountChanged(apply);
     return () => { mounted.current = false; revision.current++; off?.(); };
   }, [provider]);
   return { state, error, reading, busy, refresh, run };
@@ -54,14 +56,18 @@ function useAccount(provider: 'bilibili' | 'netease') {
 
 export function AccountSettings() {
   const bilibili = useAccount('bilibili');
+  const douyin = useAccount('douyin');
   const netease = useAccount('netease');
+  const qqmusic = useAccount('qqmusic');
   const [login, setLogin] = useState(false);
   useEffect(() => bridge?.onNeteaseAccountChanged(() => setLogin(false)), []);
   return <>
     <SettingsGroup id="settings-accounts-title" title="账号控制" keywords="账号 登录 退出 切换 account login">
       {([
         { key: 'bilibili', name: 'B站', aliases: '哔哩哔哩 bilibili', icon: Tv, account: bilibili },
+        { key: 'douyin', name: '抖音', aliases: 'douyin', icon: Tv, account: douyin },
         { key: 'netease', name: '网易云音乐', aliases: '网易云 netease', icon: Music2, account: netease },
+        { key: 'qqmusic', name: 'QQ 音乐', aliases: 'qqmusic', icon: Music2, account: qqmusic },
       ] as const).map(({ key, name, aliases, icon: Icon, account }) => {
         const profile = account.state?.profile;
         const disabled = !bridge || account.busy || login;
@@ -81,14 +87,22 @@ export function AccountSettings() {
             </div>
           </div>
           <div className="settings-account-actions">
+            {(key === 'douyin' || key === 'qqmusic') && profile && <button className="command" disabled={disabled || account.reading}
+              onClick={() => {
+                if (bridge) void account.run(() => key === 'douyin' ? bridge.douyinLogin() : bridge.qqMusicLogin());
+              }}>管理账号</button>}
             <button className="icon-button" title={`刷新${name}账号状态`} aria-label={`刷新${name}账号状态`}
               disabled={disabled || account.reading} onClick={() => void account.refresh()}>
               <RefreshCw size={16} className={account.reading ? 'spin' : ''} />
             </button>
             <button className="command" disabled={disabled || account.reading} onClick={() => {
               if (!bridge) return;
-              if (profile) void account.run(() => key === 'bilibili' ? bridge.bilibiliLogout() : bridge.neteaseLogoutConfirm());
+              if (profile) void account.run(() => key === 'bilibili' ? bridge.bilibiliLogout()
+                : key === 'douyin' ? bridge.douyinLogout()
+                : key === 'qqmusic' ? bridge.qqMusicLogout() : bridge.neteaseLogoutConfirm());
               else if (key === 'bilibili') void account.run(() => bridge.bilibiliLogin());
+              else if (key === 'douyin') void account.run(() => bridge.douyinLogin());
+              else if (key === 'qqmusic') void account.run(() => bridge.qqMusicLogin());
               else setLogin(true);
             }} aria-label={`${profile ? '退出' : '登录'}${name}账号`}>
               {account.busy ? <LoaderCircle size={15} className="spin" /> : profile ? <LogOut size={15} /> : <LogIn size={15} />}

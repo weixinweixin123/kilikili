@@ -1,4 +1,6 @@
-const { installWebTheme, isBilibili } = require('./web-theme-preload.cjs');
+const { installWebTheme, isBilibili, isDouyinPage } = require('./web-theme-preload.cjs');
+
+const supportsWebTheme = url => isBilibili(url) || isDouyinPage(url);
 
 function createWebThemeController({ appTheme = 'light', preference = 'app' } = {}) {
   const views = new Set();
@@ -8,12 +10,12 @@ function createWebThemeController({ appTheme = 'light', preference = 'app' } = {
     if (wc.isDestroyed()) return;
     const theme = resolved();
     view.setBackgroundColor(theme === 'dark' ? '#17181a' : '#ffffff');
-    if (isBilibili(wc.getURL())) wc.send('web-theme:changed', theme);
+    if (supportsWebTheme(wc.getURL())) wc.send('web-theme:changed', theme);
   }
   function refresh() { return Promise.all([...views].map(apply)); }
   return {
     initialTheme(event) {
-      if (![...views].some(view => view.webContents === event.sender) || !isBilibili(event.senderFrame?.url)) return null;
+      if (![...views].some(view => view.webContents === event.sender) || !supportsWebTheme(event.senderFrame?.url)) return null;
       return resolved();
     },
     attach(view) {

@@ -23,6 +23,7 @@ function createNeteaseOrderStore(filePath) {
     return result;
   }
   return {
+    snapshot: () => serial(async () => (await store.load()).accounts),
     load(accountId) {
       return serial(async () => {
         if (!validId(accountId)) throw new Error('无效的网易云账号');

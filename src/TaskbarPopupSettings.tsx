@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Clock3, Monitor, Moon, PanelTop, Sun } from 'lucide-react';
+import { qqMusicPlaylistId } from '../shared/qqmusic.mjs';
 import type { PopupTiming, TaskbarPlaylist, TaskbarPopupTheme } from './types';
 import { SettingsGroup, SettingsRow } from './SettingsSearch';
 
@@ -84,11 +85,16 @@ function TaskbarThemeSetting() {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   useEffect(() => {
-    let active = true;
+    let active = true, received = false;
+    const off = bridge?.onSyncedSettingsChanged?.(value => {
+      received = true;
+      setTheme(value.taskbarPopupTheme);
+      setError('');
+    });
     void bridge?.loadTaskbarPopupTheme?.().then(value => {
-      if (active) setTheme(value);
-    }).catch(() => { if (active) setError('无法读取悬浮窗主题'); });
-    return () => { active = false; };
+      if (active && !received) setTheme(value);
+    }).catch(() => { if (active && !received) setError('无法读取悬浮窗主题'); });
+    return () => { active = false; off?.(); };
   }, []);
   async function save(value: TaskbarPopupTheme) {
     if (!bridge || theme === value || saving) return;
@@ -117,11 +123,16 @@ function TaskbarPlaylistVisibility({ playlists }: { playlists: TaskbarPlaylist[]
   const [error, setError] = useState('');
   const savePending = useRef(false);
   useEffect(() => {
-    let active = true;
+    let active = true, received = false;
+    const off = bridge?.onSyncedSettingsChanged?.(value => {
+      received = true;
+      setHidden(value.taskbarHiddenPlaylists);
+      setError('');
+    });
     void bridge?.loadTaskbarHiddenPlaylists().then(ids => {
-      if (active) setHidden(ids);
-    }).catch(() => { if (active) setError('无法读取歌单显示设置'); });
-    return () => { active = false; };
+      if (active && !received) setHidden(ids);
+    }).catch(() => { if (active && !received) setError('无法读取歌单显示设置'); });
+    return () => { active = false; off?.(); };
   }, []);
   async function save(ids: string[]) {
     if (!bridge || savePending.current) return;
@@ -144,15 +155,18 @@ function TaskbarPlaylistVisibility({ playlists }: { playlists: TaskbarPlaylist[]
         onClick={() => void save([])}>恢复全部显示</button>
     </div>
     {playlists.length > 0 ? <div className="settings-popup-playlist-list" role="group" aria-labelledby="taskbar-playlist-picker-title">
-      {playlists.map(list => <label key={list.id} title={list.name}>
-        <input type="checkbox" checked={hidden !== null && !hiddenIds.has(list.id)} disabled={hidden === null || saving}
-          aria-label={`${list.id.startsWith('netease:') ? '网易云' : '本地'}歌单 ${list.name}`}
-          onChange={event => {
-            if (hidden) void save(event.target.checked ? hidden.filter(id => id !== list.id) : [...hidden, list.id]);
-          }} />
-        <span>{list.name}</span>
-        <small>{list.id.startsWith('netease:') ? '网易云' : '本地'} · {list.count} 首</small>
-      </label>)}
+      {playlists.map(list => {
+        const provider = list.id.startsWith('netease:') ? '网易云' : qqMusicPlaylistId(list.id) ? 'QQ 音乐' : '本地';
+        return <label key={list.id} title={list.name}>
+          <input type="checkbox" checked={hidden !== null && !hiddenIds.has(list.id)} disabled={hidden === null || saving}
+            aria-label={`${provider}歌单 ${list.name}`}
+            onChange={event => {
+              if (hidden) void save(event.target.checked ? hidden.filter(id => id !== list.id) : [...hidden, list.id]);
+            }} />
+          <span>{list.name}</span>
+          <small>{provider} · {list.count === undefined ? '曲目数待确认' : `${list.count} 首`}</small>
+        </label>;
+      })}
     </div> : <p className="settings-popup-playlists-status">{bridge ? '暂无可设置的歌单' : '仅桌面版可用'}</p>}
     {hidden !== null && playlists.length > 0 && <p className="settings-popup-playlists-status" role="status">
       显示 {visibleCount} / {playlists.length} 个歌单

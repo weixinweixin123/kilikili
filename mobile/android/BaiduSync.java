@@ -174,7 +174,8 @@ final class BaiduSync {
 
     private static URI endpoint(URI uri, boolean download) throws IOException {
         String host = uri.getHost(), path = uri.getPath();
-        boolean api = "pan.baidu.com".equals(host) && ("/rest/2.0/xpan/file".equals(path) || "/rest/2.0/xpan/multimedia".equals(path));
+        boolean api = "pan.baidu.com".equals(host) && ("/rest/2.0/xpan/file".equals(path) || "/rest/2.0/xpan/multimedia".equals(path)
+            || ("/rest/2.0/xpan/nas".equals(path) && "method=uinfo".equals(uri.getRawQuery())));
         boolean upload = within(host, "pcs.baidu.com") && ("/rest/2.0/pcs/file".equals(path) || "/rest/2.0/pcs/superfile2".equals(path));
         if (!"https".equals(uri.getScheme()) || uri.getPort() != -1 || uri.getUserInfo() != null ||
             !(download ? within(host, "pcs.baidu.com") || within(host, "baidupcs.com") : api || upload)) throw new IOException();

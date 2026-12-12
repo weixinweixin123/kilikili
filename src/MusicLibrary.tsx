@@ -1,39 +1,43 @@
 import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import type { MouseEvent, ReactNode, RefObject, UIEvent } from 'react';
-import { ArrowDown, ArrowUp, Check, CheckCheck, Cloud, Download, Heart, History, Link2, ListMusic, ListPlus, LoaderCircle, MessageCircle, MoreHorizontal, MoveRight, Music2, Pencil, Play, Plus, RefreshCcw, RotateCcw, Search, SkipForward, Trash2, X, ListX } from 'lucide-react';
+import { ArrowDown, ArrowUp, ArrowUpRight, Check, CheckCheck, Cloud, Download, Heart, History, Link2, ListMusic, ListPlus, LoaderCircle, MessageCircle, MoreHorizontal, MoveRight, Music2, Pencil, Play, Plus, RefreshCcw, RotateCcw, Search, SkipForward, Trash2, X, ListX } from 'lucide-react';
 import { ActionMenu } from './ActionMenu';
 import { formatTime } from '../shared/bilibili.mjs';
-import { isBilibiliTrack, MAX_PLAYLIST_TRACKS, TRASH_PLAYLIST_ID } from '../shared/library.mjs';
+import { hasTrackLyrics, isDouyinTrack, isWebVideoTrack, MAX_PLAYLIST_TRACKS, TRASH_PLAYLIST_ID } from '../shared/library.mjs';
 import { PLAYBACK_HISTORY_ID } from '../shared/listening.mjs';
 import type { Playlist, TrashEntry, VideoTrack } from '../shared/library.mjs';
-import type { NeteaseCollection, PlaylistDisplayMode, TrackIndicators } from './types';
+import type { PlaylistDisplayMode, TrackIndicators } from './types';
 import { TrackBadges } from './TrackBadges';
 import { playlistTracksType, remoteTracksType, remoteTrackDrag } from '../shared/remote-track-drag.mjs';
 import { neteaseSongId } from '../shared/netease.mjs';
+import { qqMusicPlaylistId, qqMusicSongId } from '../shared/qqmusic.mjs';
 import { loadNeteaseDirectory } from '../shared/netease-directory.mjs';
 import { useReorderPreview } from './useReorderPreview';
 import { useEventCallback } from './useEventCallback';
+import { PlaylistPagination } from './PlaylistPagination';
 
 const playlistOrderType = 'application/x-kilikili-playlist-order';
 
 export type LibraryDialog =
   | { type: 'create' }
   | { type: 'bindings'; playlist: Playlist }
+  | { type: 'bind-online-playlist'; provider: 'qqmusic' | 'netease'; id: string; name: string; account?: string }
   | { type: 'rename'; playlist: Playlist }
-  | { type: 'rename-track'; playlist: Playlist; track: VideoTrack }
-  | { type: 'rename-artist'; playlist: Playlist; track: VideoTrack }
+  | { type: 'rename-track'; track: VideoTrack }
+  | { type: 'rename-artist'; track: VideoTrack }
   | { type: 'delete'; playlist: Playlist }
   | { type: 'cleanup'; playlist: Playlist }
-  | { type: 'cloud-cleanup'; account: string; id: string; name: string }
+  | { type: 'cloud-cleanup'; provider?: 'qqmusic'; account: string; id: string; name: string }
   | { type: 'empty-trash'; entries: TrashEntry[] }
   | { type: 'link'; playlist: Playlist }
   | { type: 'collect'; track: VideoTrack; selectedId: string }
   | { type: 'collect-many'; tracks: VideoTrack[]; selectedId: string }
-  | { type: 'cloud-remove'; account: string; id: string; name: string; tracks: VideoTrack[] }
-  | { type: 'cloud-move'; account: string; id: string; name: string; tracks: VideoTrack[]; targetId?: string }
-  | { type: 'cloud-create'; account: string }
-  | { type: 'cloud-rename' | 'cloud-delete' | 'cloud-add'; account: string; id: string; name: string };
+  | { type: 'cloud-remove'; account: string; id: string; name: string; tracks: VideoTrack[]; provider?: 'qqmusic' }
+  | { type: 'cloud-move'; account: string; id: string; name: string; tracks: VideoTrack[]; targetId?: string; provider?: 'qqmusic' }
+  | { type: 'cloud-create'; account: string; provider?: 'qqmusic' }
+  | { type: 'cloud-rename' | 'cloud-delete'; account: string; id: string; name: string; provider?: 'qqmusic' }
+  | { type: 'cloud-add'; account: string; id: string; name: string; provider?: 'qqmusic' };
 
 interface SidebarProps {
   playlists: Playlist[];
@@ -196,11 +200,17 @@ export function PlaylistAction({ label, primary, disabled, onClick, children }: 
 
 interface ViewProps {
   displayTracks?: VideoTrack[];
+  pageSize?: number;
+  onPagePlaylistChange?(page: { source: Playlist; playlist: Playlist }): void;
+  onlinePlaylistPlayback?: { shuffle: boolean; onPlay(playlist: Playlist, currentPage: boolean, index?: number): void };
+  searchPage?: { number: number; rowOffset: number; footer: ReactNode };
   playlist: Playlist;
+  playlistCover?: string;
   playCount?: number;
   reorderAnimation: boolean;
   ready: boolean;
   loadError?: string;
+  onRetryLoad?(): void;
   activeUrl: string;
   playing: boolean;
   reveal?: TrackReveal | null;
@@ -214,11 +224,21 @@ interface ViewProps {
   onImport?(): void;
   onDownload?(track: VideoTrack): void;
   onComments?(track: VideoTrack): void;
+  onOpenDouyinVideo?(track: VideoTrack): void;
   onLyrics?(track: VideoTrack): void;
   onDownloadMany?(tracks: VideoTrack[]): void;
   downloading?: boolean;
   downloadedUrls: Set<string>;
+  downloadedVideoUrls?: Set<string>;
   indicators: TrackIndicators;
+  readOnly?: boolean;
+  remoteTrackProvider?: 'qqmusic';
+  emptyMessage?: string;
+  extraActions?: ReactNode;
+  qqTrackActions?: {
+    onRemove(tracks: VideoTrack[]): void;
+    onMoveTracks(tracks: VideoTrack[]): void;
+  };
   remote?: {
     resetKey: string;
     rowOffset: number;
@@ -236,17 +256,24 @@ interface ViewProps {
     total?: number;
   };
 }
-export const PlaylistView = memo(function PlaylistView({ playlist, displayTracks, playCount, reorderAnimation, ready, loadError, activeUrl, playing, reveal, onRevealComplete, onPlay, onDialog, onRemove, onMove, onReorder, onPlayNext, onImport, onDownload, onComments, onLyrics, onDownloadMany, downloading, downloadedUrls, indicators, remote }: ViewProps) {
+export const PlaylistView = memo(function PlaylistView({ playlist, playlistCover, displayTracks, pageSize, onPagePlaylistChange, onlinePlaylistPlayback, searchPage, playCount, reorderAnimation, ready, loadError, onRetryLoad, activeUrl, playing, reveal, onRevealComplete, onPlay, onDialog, onRemove, onMove, onReorder, onPlayNext, onImport, onDownload, onComments, onOpenDouyinVideo, onLyrics, onDownloadMany, downloading, downloadedUrls, downloadedVideoUrls, indicators, remote, qqTrackActions, readOnly, remoteTrackProvider, extraActions, emptyMessage }: ViewProps) {
   const isHistory = playlist.id === PLAYBACK_HISTORY_ID;
-  const editable = !remote && !isHistory;
+  const editable = !readOnly && !remote && !isHistory;
+  const onlineTrackActions = qqTrackActions ?? remote;
+  const onlinePlatform = qqTrackActions ? 'QQ 音乐' : '网易云';
+  const dragProvider = remote ? 'netease' : remoteTrackProvider;
   const localPageRef = useRef<HTMLElement>(null);
   const pageRef = remote?.scrollRef || localPageRef;
+  const searchPageNumber = searchPage?.number;
+  const rowOffset = remote?.rowOffset ?? searchPage?.rowOffset ?? 0;
+  const pageScoped = Boolean(pageSize || searchPage || remote && !remote.fullPlaylist);
   const headerRef = useRef<HTMLDivElement>(null);
   const toolbarRef = useRef<HTMLDivElement>(null);
   const tableRef = useRef<HTMLTableElement>(null);
   const [listGeometry, setListGeometry] = useState({ top: 0, toolbar: 0 });
   const [rowToFocus, setRowToFocus] = useState<{ url: string; center: boolean; reveal?: TrackReveal } | null>(null);
   const [filter, setFilter] = useState('');
+  const [page, setPage] = useState(1);
   const [selection, setSelection] = useState(new Set<string>());
   const [dragging, setDragging] = useState('');
   const [drop, setDrop] = useState<{ url: string; after: boolean } | null>(null);
@@ -263,18 +290,72 @@ export const PlaylistView = memo(function PlaylistView({ playlist, displayTracks
     window.clearTimeout(pendingTrackClick.current?.timer);
     pendingTrackClick.current = null;
   }, []);
-  useLayoutEffect(() => cancelTrackClick, [cancelTrackClick, playlist.id, remote?.resetKey, filter, ready]);
+  useLayoutEffect(() => cancelTrackClick, [cancelTrackClick, playlist.id, remote?.resetKey, searchPageNumber, filter, ready]);
   function clearSelection() { cancelTrackClick(); setSelection(new Set()); selectionAnchor.current = ''; }
-  useLayoutEffect(() => { setFilter(''); setSelection(new Set()); selectionAnchor.current = ''; setFocusedUrl(''); setLocated(null); setRowToFocus(null); clearDrag(); setMenu(null); }, [playlist.id, remote?.resetKey]);
+  useLayoutEffect(() => {
+    setPage(1); setFilter(''); setSelection(new Set()); selectionAnchor.current = ''; setFocusedUrl('');
+    setLocated(null); setRowToFocus(null); clearDrag(); setMenu(null);
+  }, [playlist.id, remote?.resetKey, pageSize, searchPageNumber]);
+  useLayoutEffect(() => {
+    if (searchPageNumber !== undefined && localPageRef.current) localPageRef.current.scrollTop = 0;
+  }, [searchPageNumber]);
   useEffect(() => {
     if (!located) return;
     const timer = setTimeout(() => setLocated(null), 1800);
     return () => clearTimeout(timer);
   }, [located]);
   useEffect(() => () => remoteTrackDrag.clear(), [playlist.id, remote?.resetKey]);
+  useEffect(() => {
+    setSelection(previous => {
+      if (!previous.size) return previous;
+      const valid = new Set(playlist.tracks.map(track => track.url));
+      return [...previous].every(url => valid.has(url)) ? previous : new Set([...previous].filter(url => valid.has(url)));
+    });
+  }, [playlist.tracks]);
+  const cover = playlistCover || playlist.tracks.find(track => track.cover)?.cover;
+  const ordered = useMemo(() => {
+    if (!displayTracks) return playlist.tracks.map((track, index) => ({ track, index, number: index + 1 }));
+    const indices = new Map(playlist.tracks.map((track, index) => [track.url, index]));
+    return displayTracks.map((track, position) => ({ track, index: indices.get(track.url)!, number: position + 1 }));
+  }, [playlist.tracks, displayTracks]);
+  const filtered = useMemo(() => {
+    const query = filter.trim().toLocaleLowerCase();
+    return query ? ordered.filter(({ track }) => `${track.title} ${track.artist}`.toLocaleLowerCase().includes(query)) : ordered;
+  }, [ordered, filter]);
+  const totalPages = pageSize ? Math.max(1, Math.ceil(filtered.length / pageSize)) : 1;
+  const visiblePage = Math.min(page, totalPages);
+  const tracks = useMemo(() => pageSize ? filtered.slice((visiblePage - 1) * pageSize, visiblePage * pageSize) : filtered,
+    [filtered, pageSize, visiblePage]);
+  const pagePlaylist = useMemo(() => pageSize ? { ...playlist, tracks: tracks.map(row => row.track) } : playlist,
+    [pageSize, playlist, tracks]);
+  useLayoutEffect(() => {
+    if (pageSize) onPagePlaylistChange?.({ source: playlist, playlist: pagePlaylist });
+  }, [onPagePlaylistChange, pageSize, playlist, pagePlaylist]);
+  const playCurrentPage = Boolean(onlinePlaylistPlayback && pageSize && !onlinePlaylistPlayback.shuffle);
+  const playLabel = onlinePlaylistPlayback?.shuffle ? '随机播放歌单' : searchPage || playCurrentPage ? '播放当前页' : '播放全部';
+  function playTracks(index?: number) {
+    if (!onlinePlaylistPlayback) { onPlay(index); return; }
+    if (!playCurrentPage) { onlinePlaylistPlayback.onPlay(playlist, false, index); return; }
+    const pageIndex = index === undefined ? undefined : tracks.findIndex(row => row.index === index);
+    if (pageIndex === -1) return;
+    onlinePlaylistPlayback.onPlay(pagePlaylist, true, pageIndex);
+  }
+  function changePage(next: number) {
+    clearSelection();
+    setMenu(null);
+    setPage(next);
+    if (pageRef.current) pageRef.current.scrollTop = 0;
+  }
+  useLayoutEffect(() => {
+    if (page !== visiblePage) setPage(visiblePage);
+  }, [page, visiblePage]);
   useLayoutEffect(() => {
     if (!ready || !reveal || reveal.playlistId !== playlist.id) return;
     setFilter('');
+    if (pageSize) {
+      const position = ordered.findIndex(({ track }) => track.url === reveal.url);
+      if (position >= 0) setPage(Math.floor(position / pageSize) + 1);
+    }
     if (reveal.select) {
       cancelTrackClick();
       setSelection(new Set([reveal.url]));
@@ -283,24 +364,7 @@ export const PlaylistView = memo(function PlaylistView({ playlist, displayTracks
     setFocusedUrl(reveal.url);
     setMenu(null);
     setRowToFocus({ url: reveal.url, center: true, reveal });
-  }, [ready, reveal, playlist.id, cancelTrackClick]);
-  useEffect(() => {
-    setSelection(previous => {
-      if (!previous.size) return previous;
-      const valid = new Set(playlist.tracks.map(track => track.url));
-      return [...previous].every(url => valid.has(url)) ? previous : new Set([...previous].filter(url => valid.has(url)));
-    });
-  }, [playlist.tracks]);
-  const cover = playlist.tracks.find(track => track.cover)?.cover;
-  const ordered = useMemo(() => {
-    if (!displayTracks) return playlist.tracks.map((track, index) => ({ track, index, number: index + 1 }));
-    const indices = new Map(playlist.tracks.map((track, index) => [track.url, index]));
-    return displayTracks.map((track, position) => ({ track, index: indices.get(track.url)!, number: position + 1 }));
-  }, [playlist.tracks, displayTracks]);
-  const tracks = useMemo(() => {
-    const query = filter.trim().toLocaleLowerCase();
-    return query ? ordered.filter(({ track }) => `${track.title} ${track.artist}`.toLocaleLowerCase().includes(query)) : ordered;
-  }, [ordered, filter]);
+  }, [ready, reveal, playlist.id, cancelTrackClick, pageSize, ordered]);
   const reorderIds = useMemo(() => tracks.map(item => item.track.url), [tracks]);
   const reorder = displayTracks || isHistory ? undefined : remote ? remote.onReorder : onReorder;
   const orderRoot = useRef<HTMLTableSectionElement>(null);
@@ -366,8 +430,9 @@ export const PlaylistView = memo(function PlaylistView({ playlist, displayTracks
     return () => { cancelAnimationFrame(frame); cancelAnimationFrame(focusFrame); };
   }, [rowToFocus, tracks, virtualRows, virtualized, virtualizer, listGeometry, onRevealComplete]);
   const total = useMemo(() => playlist.tracks.reduce((sum, track) => sum + track.duration, 0), [playlist.tracks]);
-  const selected = useMemo(() => selection.size ? (displayTracks || playlist.tracks).filter(track => selection.has(track.url)) : [],
-    [displayTracks, playlist.tracks, selection]);
+  const selected = useMemo(() => selection.size
+    ? (pageSize ? tracks.map(row => row.track) : displayTracks || playlist.tracks).filter(track => selection.has(track.url)) : [],
+    [displayTracks, pageSize, playlist.tracks, selection, tracks]);
   const tabStop = rows.some(({ track }) => track.url === focusedUrl) ? focusedUrl : rows[0]?.track.url;
   const selectTrack = useEventCallback((url: string, modifiers: { shiftKey?: boolean; ctrlKey?: boolean; metaKey?: boolean } = {}, toggleSelected = false) => {
     if (!ready) return;
@@ -432,36 +497,47 @@ export const PlaylistView = memo(function PlaylistView({ playlist, displayTracks
       <div className="playlist-toolbar-actions">
         <div className="playlist-commands" hidden={selected.length > 0}>
           {remote ? remote.commands : <>
-            <PlaylistAction label="播放全部" primary disabled={!ready || !playlist.tracks.length} onClick={() => onPlay()}><Play size={15} fill="currentColor" /></PlaylistAction>
+            <PlaylistAction label={playLabel} primary disabled={!ready || !(playCurrentPage ? tracks.length : playlist.tracks.length)}
+              onClick={() => playTracks()}><Play size={15} fill="currentColor" /></PlaylistAction>
             {editable && <>
-              <PlaylistAction label="添加视频" disabled={!ready} onClick={() => onDialog({ type: 'link', playlist })}><Plus size={16} /></PlaylistAction>
+              <PlaylistAction label="添加链接" disabled={!ready} onClick={() => onDialog({ type: 'link', playlist })}><Plus size={16} /></PlaylistAction>
               <PlaylistAction label="导入本地歌曲" disabled={!ready} onClick={onImport}><Music2 size={16} /></PlaylistAction>
               <PlaylistAction label="绑定歌单" disabled={!ready || !window.shengban} onClick={() => onDialog({ type: 'bindings', playlist })}><Link2 size={16} /></PlaylistAction>
-              <PlaylistAction label="清除失效歌曲" disabled={!ready || !window.shengban || !playlist.tracks.some(track => isBilibiliTrack(track) || track.kind === 'netease')}
+              <PlaylistAction label="清除失效歌曲" disabled={!ready || !window.shengban || !playlist.tracks.some(track => isWebVideoTrack(track) || track.kind === 'netease' || track.kind === 'qqmusic')}
                 onClick={() => onDialog({ type: 'cleanup', playlist })}><ListX size={16} /></PlaylistAction>
               {playlist.id !== 'favorites' && <>
                 <PlaylistAction label="重命名歌单" onClick={() => onDialog({ type: 'rename', playlist })}><Pencil size={16} /></PlaylistAction>
                 <PlaylistAction label="删除歌单" onClick={() => onDialog({ type: 'delete', playlist })}><Trash2 size={16} /></PlaylistAction>
               </>}
             </>}
+            {extraActions}
           </>}
         </div>
         {selected.length > 0 && <div className="track-selection-bar" role="region" aria-label="批量操作">
           <span>已选 {selected.length} 首</span>
-          <button className="icon-button" disabled={!ready || selected.length === playlist.tracks.length}
-            aria-label={remote && !remote.fullPlaylist ? '全选当前页歌曲' : '全选所有歌曲'} title={remote && !remote.fullPlaylist ? '全选当前页歌曲' : '全选所有歌曲'}
-            onClick={() => { cancelTrackClick(); setSelection(new Set(playlist.tracks.map(track => track.url))); }}><CheckCheck size={16} /></button>
-          {!remote && <button className="icon-button" disabled={!ready || downloading || !selected.some(track => isBilibiliTrack(track) && !downloadedUrls.has(track.url))}
+          <button className="icon-button" disabled={!ready || selected.length === (pageSize ? tracks.length : playlist.tracks.length)}
+            aria-label={pageScoped ? '全选当前页歌曲' : '全选所有歌曲'}
+            title={pageScoped ? '全选当前页歌曲' : '全选所有歌曲'}
+            onClick={() => {
+              if (pageSize) selectVisible();
+              else { cancelTrackClick(); setSelection(new Set(playlist.tracks.map(track => track.url))); }
+            }}><CheckCheck size={16} /></button>
+          {!remote && onDownloadMany && <button className="icon-button" disabled={!ready || downloading || !selected.some(track => isWebVideoTrack(track) && (!downloadedUrls.has(track.url) || downloadedVideoUrls?.has(track.url)))}
             aria-label="下载所选歌曲" title="下载所选歌曲" onClick={() => onDownloadMany?.(selected)}><Download size={16} /></button>}
           <button className="icon-button" disabled={!ready} aria-label="将所选歌曲加入歌单" title="加入歌单" onClick={() => onDialog({ type: 'collect-many', tracks: selected, selectedId: playlist.id })}><ListPlus size={16} /></button>
           {editable && <button className="icon-button" disabled={!ready} aria-label="将所选歌曲移入回收站" title="移入回收站" onClick={() => onRemove?.(selected.map(track => track.url))}><Trash2 size={16} /></button>}
-          {remote?.onRemove && <button className="icon-button" disabled={!ready} aria-label="从网易云歌单移除所选歌曲" title="从网易云歌单移除" onClick={() => remote.onRemove?.(selected)}><Trash2 size={16} /></button>}
-          {remote?.onMoveTracks && <button className="icon-button" disabled={!ready} aria-label="将所选歌曲移动到网易云歌单" title="移动到其他歌单" onClick={() => remote.onMoveTracks?.(selected)}><MoveRight size={16} /></button>}
+          {onlineTrackActions?.onRemove && <button className="icon-button" disabled={!ready} aria-label={`从${onlinePlatform}歌单移除所选歌曲`} title={`从${onlinePlatform}歌单移除`} onClick={() => onlineTrackActions.onRemove?.(selected)}><Trash2 size={16} /></button>}
+          {onlineTrackActions?.onMoveTracks && <button className="icon-button" disabled={!ready} aria-label={`将所选歌曲移动到${onlinePlatform}歌单`} title="移动到其他歌单" onClick={() => onlineTrackActions.onMoveTracks?.(selected)}><MoveRight size={16} /></button>}
           <button className="icon-button" aria-label="取消选择" title="取消选择" onClick={clearSelection}><X size={16} /></button>
         </div>}
       </div>
       <div className="playlist-toolbar-controls">
-        <label className="playlist-filter"><Search size={14} /><input aria-label={remote && !remote.fullPlaylist ? '筛选当前页歌曲' : '搜索歌单'} value={filter} onChange={event => setFilter(event.target.value)} placeholder={remote && !remote.fullPlaylist ? '筛选当前页' : '搜索歌单'} maxLength={200} /></label>
+        <label className="playlist-filter"><Search size={14} /><input aria-label={remote && !remote.fullPlaylist ? '筛选当前页歌曲' : '搜索歌单'} value={filter} onChange={event => {
+          setFilter(event.target.value);
+          if (pageSize) changePage(1);
+        }} placeholder={searchPage || remote && !remote.fullPlaylist ? '筛选当前页' : '搜索歌单'} maxLength={200} /></label>
+        {totalPages > 1 && <PlaylistPagination label="QQ 音乐歌曲" page={visiblePage} totalPages={totalPages}
+          hasMore={visiblePage < totalPages} disabled={!ready} onChange={changePage} />}
         {remote?.pagination}
       </div>
     </div>
@@ -488,11 +564,12 @@ export const PlaylistView = memo(function PlaylistView({ playlist, displayTracks
           cancelTrackClick();
           drag.current = { playlistId: playlist.id, url: track.url }; setDragging(track.url);
           const urls = selection.has(track.url) ? selected.map(item => item.url) : [track.url];
-          const payload = remote ? remoteTrackDrag.start(playlist, urls) : { playlistId: playlist.id, urls };
+          const payload = dragProvider ? remoteTrackDrag.start(playlist, urls, dragProvider) : { playlistId: playlist.id, urls };
           if (!payload) { event.preventDefault(); clearDrag(); return; }
-          event.dataTransfer.effectAllowed = remote && !remote.onReorder ? 'copy' : 'copyMove';
+          const copyOnly = remote ? !remote.onReorder : dragProvider && !qqTrackActions?.onMoveTracks;
+          event.dataTransfer.effectAllowed = copyOnly ? 'copy' : 'copyMove';
           event.dataTransfer.setData('application/x-kilikili-track', track.url);
-          if (remote) event.dataTransfer.setData(remoteTracksType, 'true');
+          if (dragProvider) event.dataTransfer.setData(remoteTracksType, 'true');
           event.dataTransfer.setData(playlistTracksType, JSON.stringify(payload));
           event.dataTransfer.setDragImage(event.currentTarget, 20, 20);
         }} onDragEnd={clearDrag}
@@ -520,7 +597,7 @@ export const PlaylistView = memo(function PlaylistView({ playlist, displayTracks
             setMenu({ url: track.url, x: rect.right - 190, y: rect.top });
           }
           if (event.target !== event.currentTarget) return;
-          if (event.key === 'Enter') { event.preventDefault(); cancelTrackClick(); if (ready) onPlay(index); }
+          if (event.key === 'Enter') { event.preventDefault(); cancelTrackClick(); if (ready) playTracks(index); }
           if (event.key === ' ') { event.preventDefault(); commitTrackClick(); selectTrack(track.url, event, true); }
           if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
             event.preventDefault();
@@ -535,23 +612,23 @@ export const PlaylistView = memo(function PlaylistView({ playlist, displayTracks
         }} onDoubleClick={event => {
           if (!ready || (event.target as HTMLElement).closest('button, input')) return;
           if (pendingTrackClick.current?.url === track.url) cancelTrackClick();
-          onPlay(index);
+          playTracks(index);
         }}>
-        <td className="track-number"><button aria-label={`播放第 ${(remote?.rowOffset || 0) + number} 首歌曲`} title="播放" disabled={!ready} onClick={event => { if (event.detail < 2) onPlay(index); }}><span>{!isHistory && track.url === activeUrl && playing ? <span className="playing-bars"><i /><i /><i /></span> : String((remote?.rowOffset || 0) + number).padStart(2, '0')}</span><Play size={13} /></button></td>
+        <td className="track-number"><button aria-label={`播放第 ${rowOffset + number} 首歌曲`} title="播放" disabled={!ready} onClick={event => { if (event.detail < 2) playTracks(index); }}><span>{!isHistory && track.url === activeUrl && playing ? <span className="playing-bars"><i /><i /><i /></span> : String(rowOffset + number).padStart(2, '0')}</span><Play size={13} /></button></td>
         <td><div className="track-title" title={track.title}>
-          {track.kind === 'netease' && onLyrics ? <button className="track-cover" title="查看歌词" aria-label={`查看歌词：${track.title}`}
+          {hasTrackLyrics(track) && onLyrics ? <button className="track-cover" title="查看歌词" aria-label={`查看歌词：${track.title}`}
             onClick={() => onLyrics(track)}>
             {track.cover ? <img draggable={false} src={track.cover} alt="" referrerPolicy="no-referrer" loading="lazy" /> : <Music2 size={17} />}
           </button> : <span className="track-cover">
             {track.cover ? <img draggable={false} src={track.cover} alt="" referrerPolicy="no-referrer" loading="lazy" /> : <Music2 size={17} />}
           </span>}
           <TrackBadges track={track} indicators={indicators} downloaded={downloadedUrls.has(track.url)} />
-          <span className="track-title-name"><span className="track-title-text">{track.title}</span>{editable && <button className="track-title-edit" disabled={!ready} title="重命名歌曲" aria-label={`重命名歌曲：${track.title}`} onClick={() => onDialog({ type: 'rename-track', playlist, track })}><Pencil size={11} /></button>}</span>
+          <span className="track-title-name"><span className="track-title-text">{track.title}</span><button className="track-title-edit" disabled={!ready} title="重命名歌曲" aria-label={`重命名歌曲：${track.title}`} onClick={() => onDialog({ type: 'rename-track', track })}><Pencil size={11} /></button></span>
         </div></td>
-        <td className="track-artist">{editable ? <button className="track-artist-edit" title={track.artist || '编辑 UP主 / 歌手'} aria-label={`编辑 UP主 / 歌手：${track.title}`} onClick={() => onDialog({ type: 'rename-artist', playlist, track })}>{track.artist || '-'}<Pencil size={11} /></button> : <span title={track.artist}>{track.artist || '-'}</span>}</td>
+        <td className="track-artist"><button className="track-artist-edit" disabled={!ready} title={track.artist || '编辑 UP主 / 歌手'} aria-label={`编辑 UP主 / 歌手：${track.title}`} onClick={() => onDialog({ type: 'rename-artist', track })}>{track.artist || '-'}<Pencil size={11} /></button></td>
         <td className="track-duration">{track.duration ? formatTime(track.duration) : '--:--'}</td>
         <td className="track-menu-cell"><div className="track-actions">
-          <button className="icon-button track-quick" title="播放" aria-label={`${remote ? '播放网易云歌曲' : '快捷播放'}：${track.title}`} disabled={!ready} onClick={() => onPlay(index)}><Play size={15} /></button>
+          <button className="icon-button track-quick" title="播放" aria-label={`${remote ? '播放网易云歌曲' : '快捷播放'}：${track.title}`} disabled={!ready} onClick={() => playTracks(index)}><Play size={15} /></button>
           <button className="icon-button track-quick" title="下一首播放" aria-label={`下一首播放：${track.title}`} disabled={!ready} onClick={() => onPlayNext(track)}><SkipForward size={15} /></button>
           <button className="icon-button" title="歌曲操作" aria-label={`歌曲操作：${track.title}`} aria-haspopup="menu" aria-expanded={menu?.url === track.url} disabled={!ready} onClick={event => {
             const rect = event.currentTarget.getBoundingClientRect();
@@ -562,34 +639,40 @@ export const PlaylistView = memo(function PlaylistView({ playlist, displayTracks
       {paddingBottom > 0 && <tr className="virtual-spacer" aria-hidden="true" style={{ height: paddingBottom }}><td colSpan={5} /></tr>}
       </tbody>
     </table>
-    {!tracks.length && <div className="playlist-empty"><Music2 size={36} strokeWidth={1.2} /><p role={loadError ? 'alert' : undefined}>{loadError || (!ready ? '正在读取歌单' : filter ? '没有匹配的歌曲' : isHistory ? '暂无播放记录' : '暂无歌曲')}</p></div>}
-    {remote?.footer}
+    {!tracks.length && <div className="playlist-empty"><Music2 size={36} strokeWidth={1.2} />
+      <p role={loadError ? 'alert' : undefined}>{loadError || (!ready ? '正在读取歌单' : filter ? '没有匹配的歌曲' : emptyMessage || (isHistory ? '暂无播放记录' : '暂无歌曲'))}</p>
+      {loadError && onRetryLoad && <button className="command" onClick={onRetryLoad}>重试</button>}
+    </div>}
+    {remote?.footer ?? searchPage?.footer}
     {menu && menuTrack && <ActionMenu position={menu} onClose={closeMenu} actions={[
-      { label: '播放', icon: Play, run: () => onPlay(menuIndex) },
+      { label: '播放', icon: Play, run: () => playTracks(menuIndex) },
       { label: '下一首播放', icon: SkipForward, run: () => onPlayNext(menuTrack) },
-      ...(isBilibiliTrack(menuTrack) ? [{ label: '查看B站评论', icon: MessageCircle, run: () => onComments?.(menuTrack) }] : []),
-      ...(menuTrack.kind === 'netease' ? [
-        { label: '查看歌词', icon: Music2, run: () => onLyrics?.(menuTrack) },
-        { label: '查看网易云评论', icon: MessageCircle, run: () => onComments?.(menuTrack) },
+      ...(isWebVideoTrack(menuTrack) ? [{ label: isDouyinTrack(menuTrack) ? '查看抖音评论' : '查看B站评论',
+        icon: MessageCircle, run: () => onComments?.(menuTrack) }] : []),
+      ...(onOpenDouyinVideo && isDouyinTrack(menuTrack) ? [{ label: '打开抖音原视频', icon: ArrowUpRight,
+        run: () => onOpenDouyinVideo(menuTrack) }] : []),
+      ...(hasTrackLyrics(menuTrack) ? [{ label: '查看歌词', icon: Music2, run: () => onLyrics?.(menuTrack) }] : []),
+      ...(menuTrack.kind === 'netease' || menuTrack.kind === 'qqmusic' ? [
+        { label: menuTrack.kind === 'netease' ? '查看网易云评论' : '查看 QQ 音乐评论', icon: MessageCircle, run: () => onComments?.(menuTrack) },
       ] : []),
-      ...(isBilibiliTrack(menuTrack) ? [{ label: downloadedUrls.has(menuTrack.url) ? '已下载' : '下载歌曲', icon: Download,
-        disabled: downloading || downloadedUrls.has(menuTrack.url), run: () => onDownload?.(menuTrack) }] : []),
+      ...(onDownload && isWebVideoTrack(menuTrack) ? [{ label: downloadedVideoUrls?.has(menuTrack.url) ? '从已下载视频提取音频' : downloadedUrls.has(menuTrack.url) ? '已下载' : '下载歌曲', icon: Download,
+        disabled: downloading || downloadedUrls.has(menuTrack.url) && !downloadedVideoUrls?.has(menuTrack.url), run: () => onDownload(menuTrack) }] : []),
       { label: menuHasSelection ? '将所选歌曲加入歌单' : '加入其他歌单', icon: ListPlus,
         run: () => onDialog(menuHasSelection ? { type: 'collect-many', tracks: selected, selectedId: playlist.id }
           : { type: 'collect', track: menuTrack, selectedId: playlist.id }) },
-      ...(editable ? [{ label: '重命名歌曲', icon: Pencil, run: () => onDialog({ type: 'rename-track', playlist, track: menuTrack }) },
-      { label: '编辑 UP主 / 歌手', icon: Pencil, run: () => onDialog({ type: 'rename-artist', playlist, track: menuTrack }) }] : []),
-      ...(editable && !displayTracks ? [
-      { label: '上移', icon: ArrowUp, disabled: menuIndex === 0, run: () => onMove?.(menuIndex, -1) },
-      { label: '下移', icon: ArrowDown, disabled: menuIndex === playlist.tracks.length - 1, run: () => onMove?.(menuIndex, 1) }] : []),
+      { label: '重命名歌曲', icon: Pencil, disabled: !ready, run: () => onDialog({ type: 'rename-track', track: menuTrack }) },
+      { label: '编辑 UP主 / 歌手', icon: Pencil, disabled: !ready, run: () => onDialog({ type: 'rename-artist', track: menuTrack }) },
+      ...((editable || onMove) && !displayTracks ? [
+      { label: '上移', icon: ArrowUp, disabled: !ready || menuIndex === 0, run: () => onMove?.(menuIndex, -1) },
+      { label: '下移', icon: ArrowDown, disabled: !ready || menuIndex === playlist.tracks.length - 1, run: () => onMove?.(menuIndex, 1) }] : []),
       { label: remote ? '全选当前页歌曲' : '全选当前列表', icon: CheckCheck, run: selectVisible },
       ...(selected.length ? [{ label: '取消选择', icon: X, run: clearSelection }] : []),
       ...(editable ? [{ label: menuHasSelection ? '将所选歌曲移入回收站' : '移入回收站', icon: Trash2, danger: true,
         run: () => onRemove?.(menuHasSelection ? selected.map(track => track.url) : [menuTrack.url]) }] : []),
-      ...(remote?.onRemove ? [{ label: menuHasSelection ? '从网易云歌单移除所选歌曲' : '从网易云歌单移除', icon: Trash2, danger: true,
-        run: () => remote.onRemove?.(menuHasSelection ? selected : [menuTrack]) }] : []),
-      ...(remote?.onMoveTracks ? [{ label: menuHasSelection ? '将所选歌曲移动到网易云歌单' : '移动到网易云歌单', icon: MoveRight,
-        run: () => remote.onMoveTracks?.(menuHasSelection ? selected : [menuTrack]) }] : []),
+      ...(onlineTrackActions?.onRemove ? [{ label: `从${onlinePlatform}歌单移除${menuHasSelection ? '所选歌曲' : ''}`, icon: Trash2, danger: true,
+        run: () => onlineTrackActions.onRemove?.(menuHasSelection ? selected : [menuTrack]) }] : []),
+      ...(onlineTrackActions?.onMoveTracks ? [{ label: `${menuHasSelection ? '将所选歌曲' : ''}移动到${onlinePlatform}歌单`, icon: MoveRight,
+        run: () => onlineTrackActions.onMoveTracks?.(menuHasSelection ? selected : [menuTrack]) }] : []),
       ...(remote?.onMove && !displayTracks ? [
         { label: '上移', icon: ArrowUp, disabled: !ready || (remote.rowOffset + menuIndex === 0), run: () => remote.onMove?.(menuIndex, -1) },
         { label: '下移', icon: ArrowDown, disabled: !ready || (remote.rowOffset + menuIndex >= (remote.total || 0) - 1), run: () => remote.onMove?.(menuIndex, 1) },
@@ -689,13 +772,13 @@ export const TrashView = memo(function TrashView({ entries, playlists, ready, lo
 });
 
 interface DialogProps {
-  dialog: Exclude<LibraryDialog, { type: 'cleanup' | 'cloud-cleanup' | 'bindings' }>;
+  dialog: Exclude<LibraryDialog, { type: 'cleanup' | 'cloud-cleanup' | 'bindings' | 'bind-online-playlist' }>;
   playlists: Playlist[];
   onClose(): void;
   onCreate(name: string): void;
   onRename(id: string, name: string): void;
-  onRenameTrack(id: string, url: string, title: string): void | Promise<void>;
-  onRenameArtist(id: string, url: string, artist: string): void | Promise<void>;
+  onRenameTrack(track: VideoTrack, title: string): void | Promise<void>;
+  onRenameArtist(track: VideoTrack, artist: string): void | Promise<void>;
   onDelete(id: string): void;
   onEmptyTrash(ids: string[]): Promise<void>;
   onAdd(id: string, track: Partial<VideoTrack>): void | Promise<void>;
@@ -706,8 +789,9 @@ export function PlaylistDialog({ dialog, playlists, onClose, onCreate, onRename,
   const [name, setName] = useState(dialog.type === 'rename' ? dialog.playlist.name : dialog.type === 'rename-track' ? dialog.track.title : dialog.type === 'rename-artist' ? dialog.track.artist : dialog.type === 'cloud-rename' ? dialog.name : '');
   const [url, setUrl] = useState('');
   const [playlistId, setPlaylistId] = useState(dialog.type === 'collect' || dialog.type === 'collect-many' ? (playlists.find(item => item.id !== dialog.selectedId)?.id || dialog.selectedId) : playlists[0]?.id || '');
+  const unfollowingQQ = dialog.type === 'delete' && Boolean(qqMusicPlaylistId(dialog.playlist.id));
   const [destination, setDestination] = useState<'local' | 'cloud'>(dialog.type === 'cloud-move' ? 'cloud' : 'local');
-  const [cloudLists, setCloudLists] = useState<NeteaseCollection[]>([]);
+  const [cloudLists, setCloudLists] = useState<{ id: string; name: string }[]>([]);
   const [cloudAccount, setCloudAccount] = useState('account' in dialog ? dialog.account : '');
   const [cloudId, setCloudId] = useState('');
   const [cloudLoading, setCloudLoading] = useState(false);
@@ -719,12 +803,16 @@ export function PlaylistDialog({ dialog, playlists, onClose, onCreate, onRename,
   const [partialMove, setPartialMove] = useState(false);
   const submitting = useRef(false);
   const panel = useRef<HTMLElement>(null);
-  const title = { create: '新建歌单', rename: '重命名歌单', 'rename-track': '重命名歌曲', 'rename-artist': '编辑 UP主 / 歌手', delete: '删除歌单', 'empty-trash': '清空回收站', link: '添加视频', collect: '加入歌单', 'collect-many': '批量加入歌单', 'cloud-remove': '从网易云歌单移除',
-    'cloud-create': '新建网易云歌单', 'cloud-rename': '重命名网易云歌单', 'cloud-delete': '删除网易云歌单', 'cloud-move': '移动到网易云歌单', 'cloud-add': '添加网易云歌曲' }[dialog.type];
   const collecting = dialog.type === 'collect' || dialog.type === 'collect-many';
   const moving = dialog.type === 'cloud-move';
   const collectTracks = dialog.type === 'collect' ? [dialog.track] : dialog.type === 'collect-many' || dialog.type === 'cloud-move' ? dialog.tracks : [];
-  const supportsCloud = (collecting || moving) && collectTracks.length > 0 && collectTracks.every(track => track.kind === 'netease' && neteaseSongId(track.url));
+  const qqManagement = ('provider' in dialog && dialog.provider === 'qqmusic') ||
+    (collecting && collectTracks.length > 0 && collectTracks.every(track => qqMusicSongId(track.url)));
+  const platform = qqManagement ? 'QQ 音乐' : '网易云';
+  const title = { create: '新建歌单', rename: '重命名歌单', 'rename-track': '重命名歌曲', 'rename-artist': '编辑 UP主 / 歌手', delete: unfollowingQQ ? '取消关注 QQ 音乐歌单' : '删除歌单', 'empty-trash': '清空回收站', link: '添加链接', collect: '加入歌单', 'collect-many': '批量加入歌单', 'cloud-remove': `从${platform}歌单移除`,
+    'cloud-create': `新建${platform}歌单`, 'cloud-rename': `重命名${platform}歌单`, 'cloud-delete': `删除${platform}歌单`, 'cloud-move': `移动到${platform}歌单`, 'cloud-add': `添加${platform}歌曲` }[dialog.type];
+  const supportsCloud = (collecting || moving) && collectTracks.length > 0 && collectTracks.every(track =>
+    qqManagement ? qqMusicSongId(track.url) : track.kind === 'netease' && neteaseSongId(track.url));
   const cloudWrite = dialog.type.startsWith('cloud-') || collecting && destination === 'cloud';
   const targetRequired = (collecting || moving) && destination === 'cloud';
   const destructive = dialog.type === 'delete' || dialog.type === 'empty-trash' || dialog.type === 'cloud-remove' || dialog.type === 'cloud-delete';
@@ -737,23 +825,30 @@ export function PlaylistDialog({ dialog, playlists, onClose, onCreate, onRename,
     void (async () => {
       try {
         const bridge = window.shengban;
-        if (!bridge) throw new Error('网易云歌单同步需要 Windows 桌面版');
-        const state = await bridge.neteaseAccount(true);
+        if (!bridge) throw new Error(`${platform}歌单同步需要 Windows 桌面版`);
+        const state = qqManagement ? await bridge.qqMusicAccount() : await bridge.neteaseAccount(true);
         if (!current || revision !== cloudRevision.current) return;
-        if (!state.profile) throw new Error('请先在账号控制中登录网易云音乐');
+        if (!state.profile) throw new Error(`请先在账号控制中登录${platform}`);
         const account = state.profile.id;
-        if ('account' in dialog && dialog.account !== account) throw new Error('网易云账号已变更，请关闭窗口后重新选择');
-        const items = await loadNeteaseDirectory(page => bridge.neteasePlaylists(page, true),
-          () => current && revision === cloudRevision.current);
+        if ('account' in dialog && dialog.account !== account) throw new Error(`${platform}账号已变更，请关闭窗口后重新选择`);
+        let items;
+        if (qqManagement) {
+          const directory = await bridge.qqMusicDirectory(true);
+          if (directory.accountId !== account) throw new Error('QQ 音乐账号已变更，请重新选择');
+          items = directory.items.filter(item => item.canManage || item.canEditTracks);
+        } else {
+          items = (await loadNeteaseDirectory(page => bridge.neteasePlaylists(page, true),
+            () => current && revision === cloudRevision.current))?.filter(item => item.creatorId === account);
+        }
         if (!items || !current || revision !== cloudRevision.current) return;
-        const owned = items.filter(item => item.creatorId === account && (dialog.type !== 'cloud-move' || item.id !== dialog.id));
+        const owned = items.filter(item => dialog.type !== 'cloud-move' || item.id !== dialog.id);
         const preferred = dialog.type === 'cloud-move' ? dialog.targetId : undefined;
         setCloudAccount(account); setCloudLists(owned);
         setCloudId(preferred ? owned.find(item => item.id === preferred)?.id || '' : owned[0]?.id || '');
         if (preferred && !owned.some(item => item.id === preferred)) {
           setCloudError('目标歌单已不可编辑，请重新选择');
         }
-        if (!owned.length) setCloudError('当前账号没有可编辑的网易云歌单');
+        if (!owned.length) setCloudError(`当前账号没有可编辑的${platform}歌单`);
       } catch (value) {
         if (current && revision === cloudRevision.current) setCloudError(dialogError(value));
       } finally {
@@ -761,17 +856,22 @@ export function PlaylistDialog({ dialog, playlists, onClose, onCreate, onRename,
       }
     })();
     return () => { current = false; };
-  }, [destination, supportsCloud, cloudAttempt]);
-  useEffect(() => window.shengban?.onNeteaseAccountChanged(() => {
-    cloudRevision.current++;
-    setCloudAccount(''); setCloudId(''); setCloudLists([]); setCloudLoading(false);
-    setCloudError('网易云账号已变更，请重新读取目标歌单');
-  }), []);
+  }, [destination, supportsCloud, cloudAttempt, qqManagement, platform]);
+  useEffect(() => {
+    const bridge = window.shengban;
+    const changed = () => {
+      cloudRevision.current++;
+      setCloudAccount(''); setCloudId(''); setCloudLists([]); setCloudLoading(false);
+      setCloudError(`${platform}账号已变更，请重新读取目标歌单`);
+    };
+    return qqManagement ? bridge?.onQQMusicAccountChanged(changed) : bridge?.onNeteaseAccountChanged(changed);
+  }, [qqManagement, platform]);
   useEffect(() => {
     const before = document.activeElement as HTMLElement;
     (panel.current?.querySelector<HTMLElement>('input, select') || panel.current?.querySelector<HTMLElement>('button'))?.focus();
     const key = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
+        if (panel.current?.querySelector('select:where(:open)')) return;
         event.preventDefault();
         if (!submitting.current) onClose();
       }
@@ -793,11 +893,26 @@ export function PlaylistDialog({ dialog, playlists, onClose, onCreate, onRename,
     try {
       if (cloudWrite) {
         const bridge = window.shengban;
-        if (!bridge || !cloudAccount || targetRequired && (!cloudId || cloudLoading)) throw new Error('请先读取并选择可编辑的网易云歌单');
+        if (!bridge || !cloudAccount || targetRequired && (!cloudId || cloudLoading)) throw new Error(`请先读取并选择可编辑的${platform}歌单`);
         if (dialog.type === 'cloud-create' || dialog.type === 'cloud-rename' || dialog.type === 'cloud-delete') {
           const operation = dialog.type === 'cloud-create' ? 'create' : dialog.type === 'cloud-rename' ? 'rename' : 'delete';
-          await bridge.neteaseManagePlaylist({ account: cloudAccount, operation, id: 'id' in dialog ? dialog.id : undefined, name });
-          onNotice(operation === 'create' ? '已在网易云新建歌单' : operation === 'rename' ? '已同步重命名网易云歌单' : '已删除网易云歌单');
+          const input = { account: cloudAccount, operation, id: 'id' in dialog ? dialog.id : undefined, name } as const;
+          if (qqManagement) {
+            const result = await bridge.qqMusicManagePlaylist(input);
+            const notice = result.refreshed ? 'QQ 音乐歌单已同步' : 'QQ 音乐已接受修改，歌单目录将在下次刷新时更新';
+            onNotice(result.visibilityWarning ? `${notice}，侧栏显示名单更新失败` : notice);
+          } else {
+            await bridge.neteaseManagePlaylist(input);
+            onNotice(operation === 'create' ? '已在网易云新建歌单' : operation === 'rename' ? '已同步重命名网易云歌单' : '已删除网易云歌单');
+          }
+        } else if (qqManagement) {
+          const operation = moving ? 'move' : dialog.type === 'cloud-remove' ? 'del' : 'add';
+          const urls = dialog.type === 'cloud-add' ? [url.trim()]
+            : (dialog.type === 'cloud-remove' ? dialog.tracks : collectTracks).map(track => track.url);
+          const result = await bridge.qqMusicChangeTracks({ account: cloudAccount, operation,
+            id: 'id' in dialog ? dialog.id : cloudId, target: moving ? cloudId : undefined, urls });
+          if (result.warning) { setError(result.warning); setPartialMove(true); return; }
+          onNotice(operation === 'move' ? '已同步移动到目标 QQ 音乐歌单' : operation === 'del' ? '已从 QQ 音乐歌单移除' : '已加入 QQ 音乐歌单');
         } else if (dialog.type === 'cloud-move') {
           const result = await bridge.neteaseMoveTracks({ account: cloudAccount, source: dialog.id, target: cloudId, urls: dialog.tracks.map(track => track.url) });
           if (result.warning) {
@@ -818,8 +933,8 @@ export function PlaylistDialog({ dialog, playlists, onClose, onCreate, onRename,
       }
       else if (dialog.type === 'create') onCreate(name);
       else if (dialog.type === 'rename') onRename(dialog.playlist.id, name);
-      else if (dialog.type === 'rename-track') await onRenameTrack(dialog.playlist.id, dialog.track.url, name);
-      else if (dialog.type === 'rename-artist') await onRenameArtist(dialog.playlist.id, dialog.track.url, name);
+      else if (dialog.type === 'rename-track') await onRenameTrack(dialog.track, name);
+      else if (dialog.type === 'rename-artist') await onRenameArtist(dialog.track, name);
       else if (dialog.type === 'delete') onDelete(dialog.playlist.id);
       else if (dialog.type === 'empty-trash') await onEmptyTrash(dialog.entries.map(entry => entry.id));
       else if (dialog.type === 'link') await onAdd(dialog.playlist.id, { url, title: name, customTitle: Boolean(name.trim()) });
@@ -833,47 +948,46 @@ export function PlaylistDialog({ dialog, playlists, onClose, onCreate, onRename,
     <section className="modal library-modal" ref={panel} role="dialog" aria-modal="true" aria-labelledby="library-modal-title">
       <div className="modal-heading"><h2 id="library-modal-title">{title}</h2><button className="icon-button" aria-label="关闭歌单窗口" title="关闭" disabled={locked} onClick={onClose}><X size={18} /></button></div>
       <form onSubmit={submit} className="library-form">
-        {dialog.type === 'delete' ? <p>删除“{dialog.playlist.name}”？歌单中的歌曲将移入回收站。</p>
+        {dialog.type === 'delete' ? <p>{unfollowingQQ ? '取消关注' : '删除'}「{dialog.playlist.name}」？歌单中的歌曲将移入回收站。</p>
           : dialog.type === 'empty-trash' ? <p>确定清空回收站中的 {dialog.entries.length} 首歌曲记录？清空后无法通过回收站恢复。本地音乐文件和已下载的歌曲文件会保留。</p>
-          : dialog.type === 'cloud-delete' ? <p>删除网易云歌单“{dialog.name}”？这会删除你账号中真正的网易云歌单，不会进入本地回收站，也不会删除本地音乐文件。</p>
+          : dialog.type === 'cloud-delete' ? <p>确认从你的{platform}账号删除「{dialog.name}」？</p>
           : dialog.type === 'cloud-add' ? <>
-            <p>加入网易云歌单“{dialog.name}”</p>
-            <label>歌曲链接<input aria-label="网易云歌曲链接" value={url} disabled={locked} onChange={event => setUrl(event.target.value)}
-              placeholder="https://music.163.com/song?id=..." required maxLength={1000} /></label>
-            <p>确定后会同步加入你真正的网易云音乐歌单。</p>
+            <p>加入{platform}歌单「{dialog.name}」</p>
+            <label>歌曲链接<input aria-label={`${platform}歌曲链接`} value={url} disabled={locked} onChange={event => setUrl(event.target.value)}
+              placeholder={qqManagement ? '粘贴 QQ 音乐单曲分享链接' : 'https://music.163.com/song?id=...'} required maxLength={1000} /></label>
           </>
           : dialog.type === 'cloud-remove' ? <>
-            <p>从网易云歌单“{dialog.name}”移除 {dialog.tracks.length} 首歌曲？这会同步修改你真正的网易云歌单，不会进入本地回收站。</p>
+            <p>确认从你账号的{platform}歌单「{dialog.name}」移除 {dialog.tracks.length} 首歌曲？</p>
             {cloudError && <p className="form-error" role="alert">{cloudError}</p>}
           </>
           : dialog.type === 'collect' || dialog.type === 'collect-many' || dialog.type === 'cloud-move' ? <>
             <p className="collect-track-title">{dialog.type === 'collect' ? dialog.track.title : `已选择 ${dialog.tracks.length} 首歌曲`}</p>
-            {moving && <p>从“{dialog.name}”移动到目标网易云歌单。确认加入目标后，才会从原歌单移除。</p>}
+            {moving && <p>从「{dialog.name}」移动到目标{platform}歌单。确认加入目标后，才会从原歌单移除。</p>}
             {supportsCloud && !moving && <div className="collect-destinations" role="group" aria-label="歌单位置">
               <button type="button" className={`command ${destination === 'local' ? 'primary' : ''}`} aria-pressed={destination === 'local'} disabled={locked}
                 onClick={() => { setDestination('local'); setError(''); }}><ListMusic size={15} />本地歌单</button>
               <button type="button" className={`command ${destination === 'cloud' ? 'primary' : ''}`} aria-pressed={destination === 'cloud'} disabled={locked}
-                onClick={() => setDestination('cloud')}><Cloud size={15} />网易云歌单</button>
+                onClick={() => setDestination('cloud')}><Cloud size={15} />{platform}歌单</button>
             </div>}
             {destination === 'local' ? <label>歌单<select aria-label="目标歌单" value={playlistId} disabled={locked} onChange={event => setPlaylistId(event.target.value)}>{playlists.map(playlist => <option key={playlist.id} value={playlist.id}>{playlist.name}</option>)}</select></label>
               : <>
-                <label>网易云歌单<select aria-label="目标网易云歌单" value={cloudId} disabled={locked || cloudLoading || !cloudLists.length} onChange={event => setCloudId(event.target.value)}>
+                <label>{platform}歌单<select aria-label={`目标${platform}歌单`} value={cloudId} disabled={locked || cloudLoading || !cloudLists.length} onChange={event => setCloudId(event.target.value)}>
                   {!cloudLists.length && <option value="">{cloudLoading ? '正在读取歌单' : '暂无可编辑歌单'}</option>}
                   {cloudLists.length > 0 && !cloudId && <option value="" disabled>请选择可编辑的歌单</option>}
                   {cloudLists.map(playlist => <option key={playlist.id} value={playlist.id}>{playlist.name}</option>)}
                 </select></label>
-                <p className="collect-cloud-note">{cloudLoading ? <><LoaderCircle className="spin" size={14} />正在读取网易云歌单</> : '仅列出自己创建的歌单，确定后会同步到网易云音乐。'}</p>
+                <p className="collect-cloud-note">{cloudLoading ? <><LoaderCircle className="spin" size={14} />正在读取{platform}歌单</> : `仅列出自己创建的歌单，确定后会同步到${platform}。`}</p>
                 {cloudError && <div className="collect-cloud-error"><p className="form-error" role="alert">{cloudError}</p>
-                  <button type="button" className="icon-button" title="重新读取" aria-label="重新读取网易云目标歌单" disabled={locked} onClick={() => setCloudAttempt(value => value + 1)}><RefreshCcw size={16} /></button></div>}
+                  <button type="button" className="icon-button" title="重新读取" aria-label={`重新读取${platform}目标歌单`} disabled={locked} onClick={() => setCloudAttempt(value => value + 1)}><RefreshCcw size={16} /></button></div>}
               </>}
-          </> : dialog.type === 'rename-artist' ? <label>UP主 / 歌手<input aria-label="UP主 / 歌手" value={name} onChange={event => setName(event.target.value)} maxLength={100} /></label> : <>
-            {dialog.type === 'link' && <label>B站链接<input aria-label="B站视频链接" value={url} onChange={event => setUrl(event.target.value)} placeholder="https://www.bilibili.com/video/..." required maxLength={1000} /></label>}
-            <label>{dialog.type === 'link' ? '视频名称（可选）' : dialog.type === 'rename-track' ? '歌曲名称' : '歌单名称'}<input aria-label={dialog.type === 'link' ? '视频名称' : dialog.type === 'rename-track' ? '歌曲名称' : '歌单名称'} value={name} disabled={locked} onChange={event => setName(event.target.value)} required={dialog.type !== 'link'} maxLength={dialog.type === 'link' || dialog.type === 'rename-track' ? 300 : 80} /></label>
-            {(dialog.type === 'cloud-create' || dialog.type === 'cloud-rename') && <p>此操作会同步修改你真正的网易云音乐歌单。</p>}
+          </> : dialog.type === 'rename-artist' ? <label>UP主 / 歌手<input aria-label="UP主 / 歌手" value={name} disabled={locked} onChange={event => setName(event.target.value)} maxLength={100} /></label> : <>
+            {dialog.type === 'link' && <label>歌曲或视频链接<input value={url} onChange={event => setUrl(event.target.value)} placeholder="B站、抖音或 QQ 音乐分享链接" required maxLength={1000} /></label>}
+            <label>{dialog.type === 'link' ? '名称（可选）' : dialog.type === 'rename-track' ? '歌曲名称' : '歌单名称'}<input value={name} disabled={locked} onChange={event => setName(event.target.value)} required={dialog.type !== 'link'} maxLength={dialog.type === 'link' || dialog.type === 'rename-track' ? 300 : 80} /></label>
+            {(dialog.type === 'cloud-create' || dialog.type === 'cloud-rename') && <p>修改会同步到你的{platform}账号。</p>}
           </>}
         {cloudWrite && !targetRequired && cloudError && dialog.type !== 'cloud-remove' && <p className="form-error" role="alert">{cloudError}</p>}
         {error && <p className="form-error" role="alert">{error}</p>}
-        <div className="form-actions"><button type="button" className="command" disabled={locked} onClick={onClose}>{partialMove ? '关闭' : '取消'}</button><button type="submit" disabled={saving || partialMove || dialog.type === 'empty-trash' && !dialog.entries.length || cloudWrite && (!cloudAccount || targetRequired && (!cloudId || cloudLoading))} className={`command ${destructive ? 'danger' : 'primary'}`}>{destructive ? <Trash2 size={15} /> : <Check size={15} />}{saving ? cloudWrite ? '正在同步' : '正在保存' : dialog.type === 'delete' ? '删除' : dialog.type === 'cloud-delete' ? '确认删除' : dialog.type === 'empty-trash' ? '确认清空' : dialog.type === 'cloud-remove' ? '确认移除' : '确定'}</button></div>
+        <div className="form-actions"><button type="button" className="command" disabled={locked} onClick={onClose}>{partialMove ? '关闭' : '取消'}</button><button type="submit" disabled={saving || partialMove || dialog.type === 'empty-trash' && !dialog.entries.length || cloudWrite && (!cloudAccount || targetRequired && (!cloudId || cloudLoading))} className={`command ${destructive ? 'danger' : 'primary'}`}>{destructive ? <Trash2 size={15} /> : <Check size={15} />}{saving ? cloudWrite ? '正在同步' : '正在保存' : unfollowingQQ ? '取消关注' : dialog.type === 'delete' ? '删除' : dialog.type === 'cloud-delete' ? '确认删除' : dialog.type === 'empty-trash' ? '确认清空' : dialog.type === 'cloud-remove' ? '确认移除' : '确定'}</button></div>
       </form>
     </section>
   </div>;

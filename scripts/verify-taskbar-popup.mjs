@@ -80,8 +80,10 @@ try {
     const cursor = { x: bar.x + bar.width / 2, y: bar.y + bar.height / 2 };
     const thumbnail = { x: cursor.x - 150, y: work.y + work.height - 220, width: 300, height: 220 };
     const sample = { ...detected, cursor: screen.dipToScreenPoint(cursor), pressed: false,
-      thumbnails: [screen.dipToScreenRect(null, thumbnail)] };
-    globalThis.popupHoverQA = { probe, original, sample, startedAt: Date.now(), shownAt: 0, scans: 0 };
+      thumbnails: [{ handle: '0', className: 'TaskListThumbnailWnd', bounds: screen.dipToScreenRect(null, thumbnail) }] };
+    const originalCursor = screen.getCursorScreenPoint;
+    screen.getCursorScreenPoint = () => screen.screenToDipPoint(sample.cursor);
+    globalThis.popupHoverQA = { probe, original, originalCursor, sample, startedAt: Date.now(), shownAt: 0, scans: 0 };
     BrowserWindow.getAllWindows().find(win => win.webContents.getURL().endsWith('#taskbar-popup'))
       .once('show', () => { globalThis.popupHoverQA.shownAt = Date.now(); });
     probe.snapshot = () => {
@@ -165,8 +167,10 @@ try {
     assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find(win =>
       win.webContents.getURL().endsWith('#taskbar-popup')).isVisible()), false, 'dismissed button hover does not reopen');
   } finally {
-    await app.evaluate(() => {
-      globalThis.popupHoverQA.probe.snapshot = globalThis.popupHoverQA.original;
+    await app.evaluate(({ screen }) => {
+      const qa = globalThis.popupHoverQA;
+      qa.probe.snapshot = qa.original;
+      screen.getCursorScreenPoint = qa.originalCursor;
       delete globalThis.popupHoverQA;
     });
     await page.evaluate(() => window.shengban.savePopupTiming({ showDelay: 60, hideDelay: 260 }));

@@ -1,4 +1,4 @@
-const { safeCover } = require('./taskbar.cjs');
+const { taskbarCover } = require('./taskbar.cjs');
 
 const THUMBNAIL_MESSAGE = 0x0323;
 
@@ -39,10 +39,24 @@ function createWindowsThumbnailApi() {
   };
 }
 
-async function loadCover(url, nativeImage, request, signal) {
-  const response = await request(url, { redirect: 'error', signal, headers: {
-    Referer: new URL(url).hostname.endsWith('.music.126.net') ? 'https://music.163.com/' : 'https://www.bilibili.com/',
-  } });
+async function decodeBrowserCover(contents, bytes) {
+  const base64 = JSON.stringify(bytes.toString('base64'));
+  return contents.executeJavaScriptInIsolatedWorld(1001, [{ code: `(async () => {
+    const bytes = Uint8Array.from(atob(${base64}), value => value.charCodeAt(0));
+    const image = await createImageBitmap(new Blob([bytes]));
+    try {
+      const scale = Math.min(1, 640 / image.width, 640 / image.height);
+      const canvas = new OffscreenCanvas(Math.max(1, Math.round(image.width * scale)), Math.max(1, Math.round(image.height * scale)));
+      canvas.getContext('2d').drawImage(image, 0, 0, canvas.width, canvas.height);
+      return new Uint8Array(await (await canvas.convertToBlob({ type: 'image/png' })).arrayBuffer());
+    } finally { image.close(); }
+  })()` }]);
+}
+
+async function loadCover(input, nativeImage, request, signal, decodeCover) {
+  const cover = taskbarCover(input);
+  if (!cover) throw new Error('Invalid cover URL');
+  const response = await request(cover.url, { redirect: 'error', signal, headers: { Referer: cover.referer } });
   if (!response.ok || !/^image\//i.test(response.headers.get('content-type') || '')) throw new Error('Invalid cover response');
   const chunks = [];
   let size = 0;
@@ -51,7 +65,14 @@ async function loadCover(url, nativeImage, request, signal) {
     if (size > 5 * 1024 * 1024) throw new Error('Cover image exceeds 5 MB');
     chunks.push(chunk);
   }
-  const image = nativeImage.createFromBuffer(Buffer.concat(chunks));
+  const bytes = Buffer.concat(chunks);
+  let image = nativeImage.createFromBuffer(bytes);
+  if (image.isEmpty() && decodeCover) {
+    signal?.throwIfAborted();
+    const decoded = await decodeCover(bytes);
+    signal?.throwIfAborted();
+    image = nativeImage.createFromBuffer(Buffer.from(decoded));
+  }
   if (image.isEmpty()) throw new Error('Cannot decode video cover');
   return image.resize({ width: Math.min(640, image.getSize().width), quality: 'best' });
 }
@@ -98,7 +119,7 @@ function createTaskbarPreview(window, { nativeImage, platform = process.platform
   return {
     invalidate: refresh,
     update(value) {
-      const url = safeCover(value);
+      const url = taskbarCover(value)?.url ?? '';
       if (disposed || window.isDestroyed() || current === url) return;
       current = url;
       pending?.abort();
@@ -113,7 +134,8 @@ function createTaskbarPreview(window, { nativeImage, platform = process.platform
       const controller = new AbortController();
       pending = controller;
       const timeout = setTimeout(() => controller.abort(), 8000);
-      void loadCover(url, nativeImage, request, controller.signal).then(cover => {
+      const decodeCover = window.webContents && (bytes => decodeBrowserCover(window.webContents, bytes));
+      void loadCover(url, nativeImage, request, controller.signal, decodeCover).then(cover => {
         if (disposed || controller.signal.aborted || pending !== controller || window.isDestroyed()) return;
         image = cover;
         api.enable(handle, true);

@@ -4,6 +4,15 @@ import { SettingsGroup, SettingsRow } from './SettingsSearch';
 
 const bridge = window.shengban;
 export function NeteaseRefreshSettings() {
+  return <SettingsGroup id="settings-netease-refresh-title" title="在线歌单刷新" keywords="网易云 QQ 音乐 自动 同步 更新 后台 启动 缓存">
+    <RefreshPreference provider="netease" />
+    <RefreshPreference provider="qqmusic" />
+  </SettingsGroup>;
+}
+
+function RefreshPreference({ provider }: { provider: 'netease' | 'qqmusic' }) {
+  const qq = provider === 'qqmusic';
+  const name = qq ? 'QQ 音乐' : '网易云';
   const [minutes, setMinutes] = useState(30);
   const [draft, setDraft] = useState('30');
   const [ready, setReady] = useState(!bridge);
@@ -13,20 +22,23 @@ export function NeteaseRefreshSettings() {
   const lastInterval = useRef(30);
   useEffect(() => {
     mounted.current = true;
-    void bridge?.loadNeteaseRefreshMinutes().then(value => {
-      if (!mounted.current) return;
+    const started = revision.current;
+    const read = qq ? bridge?.loadQQMusicRefreshMinutes() : bridge?.loadNeteaseRefreshMinutes();
+    void read?.then(value => {
+      if (!mounted.current || started !== revision.current) return;
       setMinutes(value);
       if (value) lastInterval.current = value;
       setDraft(String(lastInterval.current)); setReady(true);
     }).catch(() => { if (mounted.current) setError('无法读取歌单刷新设置'); });
     const off = bridge?.onSyncedSettingsChanged?.(settings => {
       revision.current++;
-      setMinutes(settings.neteaseRefreshMinutes);
-      if (settings.neteaseRefreshMinutes) lastInterval.current = settings.neteaseRefreshMinutes;
+      const value = qq ? settings.qqMusicRefreshMinutes : settings.neteaseRefreshMinutes;
+      setMinutes(value);
+      if (value) lastInterval.current = value;
       setDraft(String(lastInterval.current)); setReady(true);
     });
     return () => { mounted.current = false; off?.(); };
-  }, []);
+  }, [qq]);
   async function save(value: number) {
     const id = ++revision.current;
     setError('');
@@ -35,10 +47,13 @@ export function NeteaseRefreshSettings() {
     setMinutes(next);
     if (next) { lastInterval.current = next; setDraft(String(next)); }
     try {
-      await bridge?.saveNeteaseRefreshMinutes(next);
+      if (qq) await bridge?.saveQQMusicRefreshMinutes(next);
+      else await bridge?.saveNeteaseRefreshMinutes(next);
     } catch {
       if (mounted.current && id === revision.current) {
-        setMinutes(previous); setError('歌单刷新设置保存失败');
+        setMinutes(previous);
+        if (previous) { lastInterval.current = previous; setDraft(String(previous)); }
+        setError('歌单刷新设置保存失败');
       }
     }
   }
@@ -49,21 +64,21 @@ export function NeteaseRefreshSettings() {
     if (value !== minutes) void save(value);
     else setDraft(String(minutes));
   }
-  return <SettingsGroup id="settings-netease-refresh-title" title="网易云歌单刷新" keywords="自动 同步 更新 后台 启动 缓存">
-    <SettingsRow searchText="自动刷新网易云歌单 开启 关闭 开关">
-      <div className="settings-label"><strong>自动刷新歌单</strong></div>
-      <button className={`toggle ${minutes ? 'on' : ''}`} role="switch" aria-label="自动刷新网易云歌单"
+  return <>
+    <SettingsRow searchText={`自动刷新${name}歌单 开启 关闭 开关`}>
+      <div className="settings-label"><strong>自动刷新{name}歌单</strong><span>{qq ? '更新账号歌单和已关注歌单' : '更新账号歌单和已浏览的歌曲页'}</span></div>
+      <button className={`toggle ${minutes ? 'on' : ''}`} role="switch" aria-label={`自动刷新${name}歌单`}
         aria-checked={Boolean(minutes)} disabled={!ready} onClick={() => void save(minutes ? 0 : lastInterval.current)}><span /></button>
     </SettingsRow>
-    <SettingsRow searchText="自动刷新间隔 时间 分钟 周期">
-      <div className="settings-label"><strong>刷新间隔</strong></div>
+    <SettingsRow searchText={`${name}自动刷新间隔 时间 分钟 周期`}>
+      <div className="settings-label"><strong>{name}刷新间隔</strong></div>
       <label className="settings-number-control"><Clock3 size={15} aria-hidden="true" />
-        <input type="number" min="1" max="1440" step="1" aria-label="网易云歌单自动刷新间隔"
+        <input type="number" min="1" max="1440" step="1" aria-label={`${name}刷新间隔`}
           disabled={!ready || !minutes} value={draft} onChange={event => setDraft(event.target.value)}
           onBlur={commit} onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur(); }} />
         <span>分钟</span>
       </label>
     </SettingsRow>
     {error && <p className="netease-error" role="alert">{error}</p>}
-  </SettingsGroup>;
+  </>;
 }

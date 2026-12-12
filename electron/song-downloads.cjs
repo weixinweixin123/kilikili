@@ -4,10 +4,11 @@ const { createHash, randomUUID } = require('node:crypto');
 const { audioFilename, MAX_AUDIO_BYTES } = require('./audio-download.cjs');
 const { readJson, writeJson } = require('./library-sync.cjs');
 
-function createSongDownloads({ directory, canonicalVideoUrl, transfer, onProgress = () => {}, onChange = () => {},
+function createSongDownloads({ directory, canonicalVideoUrl, transfer, acceptsLegacyVideo = () => false, onProgress = () => {}, onChange = () => {},
   saveDirectory = async () => {} }) {
   let indexPath = path.join(directory, '.downloads.json');
   const hash = url => createHash('sha256').update(url).digest('hex').slice(0, 16);
+  const isVideo = filename => path.extname(filename) === '.mp4';
   let entries = new Map(), active, switching = false, disposed = false, tail = Promise.resolve();
   async function readIndex(folder) {
     await fs.mkdir(folder, { recursive: true });
@@ -19,9 +20,11 @@ function createSongDownloads({ directory, canonicalVideoUrl, transfer, onProgres
     const result = new Map();
     for (const item of saved?.entries || []) {
       const url = canonicalVideoUrl(item?.url);
+      const extension = typeof item?.filename === 'string' ? path.extname(item.filename) : '';
       if (!url || url !== item.url || typeof item.filename !== 'string' ||
           path.basename(item.filename) !== item.filename || /[<>:"/\\|?*\x00-\x1f]/.test(item.filename) ||
-          !item.filename.endsWith(`--${hash(url)}-${item.token}.m4a`) ||
+          !(extension === '.m4a' || extension === '.mp4' && acceptsLegacyVideo(url)) ||
+          !item.filename.endsWith(`--${hash(url)}-${item.token}${extension}`) ||
           !/^[a-f0-9-]{36}$/.test(item.token) || !Number.isSafeInteger(item.bytes) ||
           item.bytes < 12 || item.bytes > MAX_AUDIO_BYTES) continue;
       result.set(url, { ...item, aliases: [...new Set((Array.isArray(item.aliases) ? item.aliases : [])
@@ -54,10 +57,10 @@ function createSongDownloads({ directory, canonicalVideoUrl, transfer, onProgres
     finally { await handle?.close(); }
   }
   const matches = (item, url) => item.url === url || item.aliases.includes(url);
-  async function find(url) {
+  async function findEntry(url) {
     const item = [...entries.values()].find(item => matches(item, url));
     if (!item) return null;
-    if (await valid(item)) return path.join(directory, item.filename);
+    if (await valid(item)) return item;
     const next = new Map(entries);
     next.delete(item.url);
     await persist(next);
@@ -94,13 +97,21 @@ function createSongDownloads({ directory, canonicalVideoUrl, transfer, onProgres
       onChange();
       return directory;
     },
-    find(input) { return serial(() => find(canonicalVideoUrl(input))); },
-    list() {
+    find(input) {
+      return serial(async () => {
+        const entry = await findEntry(canonicalVideoUrl(input));
+        return entry && path.join(directory, entry.filename);
+      });
+    },
+    list(details = false) {
       return serial(async () => {
         const next = new Map(entries);
         for (const item of entries.values()) if (!await valid(item)) next.delete(item.url);
         if (next.size !== entries.size) { await persist(next); onChange(); }
-        return [...new Set([...entries.values()].flatMap(item => [item.url, ...item.aliases]))];
+        const urls = [...new Set([...entries.values()].flatMap(item => [item.url, ...item.aliases]))];
+        if (!details) return urls;
+        const videoUrls = [...new Set([...entries.values()].filter(item => isVideo(item.filename)).flatMap(item => [item.url, ...item.aliases]))];
+        return { urls, videoUrls };
       });
     },
     invalidate(input) {
@@ -116,31 +127,33 @@ function createSongDownloads({ directory, canonicalVideoUrl, transfer, onProgres
       if (switching) throw new Error('正在更改下载文件夹，请稍候');
       if (active) throw new Error('已有歌曲正在下载，请等待完成或取消');
       const url = canonicalVideoUrl(input?.url);
-      if (!url || typeof input?.id !== 'string' || !/^[a-zA-Z0-9_-]{1,80}$/.test(input.id)) throw new Error('请选择有效的 B站歌曲');
+      if (!url || typeof input?.id !== 'string' || !/^[a-zA-Z0-9_-]{1,80}$/.test(input.id)) throw new Error('请选择有效的视频');
       const task = { id: input.id, controller: new AbortController() };
       task.onProgress = (phase, received = 0, total = 0) => onProgress({ id: task.id, phase, received, total });
       task.finished = new Promise(resolve => { task.finish = resolve; });
       active = task;
       let destination, committed = false;
       try {
-        const existing = await serial(() => find(url));
+        const existing = await serial(() => findEntry(url));
         task.controller.signal.throwIfAborted();
-        if (existing) return { canceled: false, filePath: existing };
+        if (existing && !isVideo(existing.filename)) return { canceled: false, filePath: path.join(directory, existing.filename) };
         task.onProgress('resolving');
-        const audio = await transfer.resolve(url, task);
+        const audio = existing ? { localVideo: path.join(directory, existing.filename), aliases: existing.aliases }
+          : await transfer.resolve(url, task);
         task.controller.signal.throwIfAborted();
+        const identity = existing?.url ?? url;
         const token = randomUUID();
-        const filename = `${audioFilename(input.title || audio.title).slice(0, -4)}--${hash(url)}-${token}.m4a`;
+        const filename = `${audioFilename(input.title || audio.title).slice(0, -4)}--${hash(identity)}-${token}.m4a`;
         destination = path.join(directory, filename);
         await transfer.save(audio, destination, task);
         task.controller.signal.throwIfAborted();
-        const item = { url, filename, token, bytes: (await fs.stat(destination)).size,
+        const item = { url: identity, filename, token, bytes: (await fs.stat(destination)).size,
           aliases: [...new Set((audio.aliases || []).map(canonicalVideoUrl).filter(Boolean))].slice(0, 2) };
         if (!await valid(item)) throw new Error('下载文件不完整，请重试');
         await serial(async () => {
           task.controller.signal.throwIfAborted();
           const next = new Map(entries);
-          next.set(url, item);
+          next.set(identity, item);
           await persist(next);
           committed = true;
         });
@@ -149,7 +162,7 @@ function createSongDownloads({ directory, canonicalVideoUrl, transfer, onProgres
       } catch (error) {
         if (task.controller.signal.aborted) return { canceled: true };
         if (['ENOSPC', 'EACCES', 'EPERM'].includes(error.code)) throw new Error('无法保存歌曲，请检查磁盘空间和目录权限');
-        if (error.name === 'TimeoutError') throw new Error('B站响应超时，请稍后重试');
+        if (error.name === 'TimeoutError') throw new Error('视频平台响应超时，请稍后重试');
         throw error;
       } finally {
         if (destination && !committed) await fs.unlink(destination).catch(() => {});

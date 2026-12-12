@@ -1,4 +1,4 @@
-import { checkedSyncDocument } from './library-sync.mjs';
+import { checkedSyncDocument, wireSyncDocument } from './library-sync.mjs';
 
 const FILE = 'https://pan.baidu.com/rest/2.0/xpan/file';
 const BLOCK_BYTES = 4 * 1024 * 1024;
@@ -51,7 +51,7 @@ export function createBaiduTransport({ appName, token = '', request, md5 }) {
       return documents;
     },
     async write(document) {
-      const checked = checkedSyncDocument(document);
+      const checked = wireSyncDocument(document);
       const content = new TextEncoder().encode(JSON.stringify(checked));
       if (content.length > MAX_BYTES) throw new Error('百度网盘同步数据超过 32 MB，请先整理歌单');
       const target = `${directory}/${checked.device}.json`;

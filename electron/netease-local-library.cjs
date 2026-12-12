@@ -2,7 +2,8 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { Worker } = require('node:worker_threads');
 const { createWorkspaceStore } = require('./workspace-store.cjs');
-const { SCAN_VERSION, EXTENSIONS, inside, fileKey, matchNeteaseLocal } = require('./netease-local-scan.cjs');
+const { SCAN_VERSION, EXTENSIONS, inside, fileKey, matchLocalMusic } = require('./netease-local-scan.cjs');
+const { qqMusicSongId, qqMusicSongUrl } = require('../shared/qqmusic.mjs');
 
 const paths = value => [...new Set((Array.isArray(value) ? value : []).filter(item =>
   typeof item === 'string' && item.length <= 2048 && path.isAbsolute(item)).map(fileKey))].slice(0, 50);
@@ -17,6 +18,8 @@ function normalize(value) {
       && inside(record.root, record.file) && EXTENSIONS.has(path.extname(record.file).toLowerCase())
       && Number.isFinite(record.size) && record.size >= 12 && Number.isFinite(record.mtimeMs)
       && typeof record.id === 'string' && (!record.id || /^[1-9]\d{0,15}$/.test(record.id))
+      && (record.qqMusicId === undefined || record.qqMusicId === 'conflict' ||
+        typeof record.qqMusicId === 'string' && qqMusicSongUrl(record.qqMusicId))
       && typeof record.title === 'string' && Array.isArray(record.artists) && record.artists.every(artist => typeof artist === 'string')
       && Number.isFinite(record.duration)),
     encrypted: Math.max(0, Number(value?.encrypted) || 0), errors: Math.max(0, Number(value?.errors) || 0),
@@ -24,8 +27,9 @@ function normalize(value) {
   };
 }
 
-function defaultNeteaseDirectories({ music, home, platform = process.platform }) {
-  const roots = [path.join(music, 'CloudMusic'), path.join(home, 'CloudMusic'), path.join(home, 'Downloads', 'CloudMusic')];
+function defaultLocalMusicDirectories({ music, home, platform = process.platform }) {
+  const roots = [path.join(music, 'CloudMusic'), path.join(home, 'CloudMusic'), path.join(home, 'Downloads', 'CloudMusic'),
+    path.join(music, 'QQMusic'), path.join(music, 'QQ音乐'), path.join(home, 'Downloads', 'QQMusic')];
   if (platform === 'win32') {
     for (const letter of 'CDEFGHIJKLMNOPQRSTUVWXYZ') {
       roots.push(`${letter}:\\CloudMusic`, `${letter}:\\网易云下载音乐`, `${letter}:\\网易云音乐`);
@@ -96,7 +100,7 @@ function createNeteaseLocalLibrary({ filePath, defaults = [], database, WorkerCl
     return status();
   }
   async function locate(track) {
-    for (const record of matchNeteaseLocal(value.records, track, [...rejected])) {
+    for (const record of matchLocalMusic(value.records, track, [...rejected])) {
       if (value.excluded.includes(fileKey(record.root))) continue;
       const [real, root, stat] = await Promise.all([
         fs.realpath(record.file).catch(() => ''), fs.realpath(record.root).catch(() => ''), fs.stat(record.file).catch(() => null),
@@ -110,11 +114,13 @@ function createNeteaseLocalLibrary({ filePath, defaults = [], database, WorkerCl
   async function find(track) {
     await load();
     if (!value.enabled || disposed) return null;
-    const cached = await locate(track);
+    const requiresUpgrade = value.scanVersion !== SCAN_VERSION;
+    const isQQMusic = Boolean(qqMusicSongId(track.url));
+    const cached = requiresUpgrade && isQQMusic ? null : await locate(track);
     if (cached) return cached;
-    if ((value.scanVersion !== SCAN_VERSION || !value.scannedAt || Date.now() - value.scannedAt > 300000)
+    if ((requiresUpgrade || !value.scannedAt || Date.now() - value.scannedAt > 300000)
       && (!error || Date.now() - lastAttempt > 30000)) await scan();
-    return value.enabled && !disposed ? locate(track) : null;
+    return value.enabled && !disposed && (value.scanVersion === SCAN_VERSION || !isQQMusic) ? locate(track) : null;
   }
   function configure(change) {
     const result = configTail.then(async () => {
@@ -168,4 +174,4 @@ function createNeteaseLocalLibrary({ filePath, defaults = [], database, WorkerCl
   };
 }
 
-module.exports = { createNeteaseLocalLibrary, defaultNeteaseDirectories };
+module.exports = { createNeteaseLocalLibrary, defaultLocalMusicDirectories };

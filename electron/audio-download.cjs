@@ -22,7 +22,7 @@ function audioUrl(value) {
   } catch { return ''; }
 }
 
-function createAudioTransfer({ fetch: request, files = fs, idleMs = 30000, metadataMs = 15000 }) {
+function createAudioTransfer({ fetch: request, files = fs, idleMs = 30000, metadataMs = 15000, resolveDouyin, extractDouyinAudio }) {
   const emit = (task, phase, received = 0, total = 0) => task.onProgress?.(phase, received, total);
   async function json(endpoint, task) {
     const response = await request(endpoint, { redirect: 'error', credentials: 'include',
@@ -33,6 +33,15 @@ function createAudioTransfer({ fetch: request, files = fs, idleMs = 30000, metad
     return body.data;
   }
   async function resolve(url, task) {
+    if (resolveDouyin) {
+      const { canonicalDouyinUrl, douyinMediaUrl } = await import('../shared/douyin.mjs');
+      if (canonicalDouyinUrl(url)) {
+        const media = await resolveDouyin(url, task.controller.signal);
+        const source = douyinMediaUrl(media?.source);
+        if (!source) throw new Error('这个抖音视频暂时未提供可保存的 MP4');
+        return { urls: [source], title: media.title, referer: 'https://open.douyin.com/', extractAudio: Boolean(extractDouyinAudio) };
+      }
+    }
     const video = new URL(url), id = video.pathname.split('/')[2];
     const endpoint = new URL('https://api.bilibili.com/x/web-interface/view');
     endpoint.searchParams.set(id.startsWith('BV') ? 'bvid' : 'aid', id.startsWith('BV') ? id : id.slice(2));
@@ -56,7 +65,7 @@ function createAudioTransfer({ fetch: request, files = fs, idleMs = 30000, metad
     }
     throw new Error('该视频暂未提供可下载的独立音轨');
   }
-  async function transfer(url, temporary, task) {
+  async function transfer(url, temporary, task, sourceReferer) {
     const controller = new AbortController();
     let timer;
     const resetTimeout = () => { clearTimeout(timer); timer = setTimeout(() => controller.abort(), idleMs); };
@@ -64,7 +73,7 @@ function createAudioTransfer({ fetch: request, files = fs, idleMs = 30000, metad
     try {
       resetTimeout();
       const response = await request(url, { redirect: 'error', credentials: 'omit',
-        headers: { Referer: referer }, signal: AbortSignal.any([task.controller.signal, controller.signal]) });
+        headers: { Referer: sourceReferer }, signal: AbortSignal.any([task.controller.signal, controller.signal]) });
       if (!response.ok || !response.body) throw new Error('音轨下载失败');
       const contentType = response.headers.get('content-type') || '';
       if (!/^(audio\/|video\/mp4|application\/(octet-stream|mp4))/i.test(contentType)) throw new Error('音轨格式无效');
@@ -85,7 +94,7 @@ function createAudioTransfer({ fetch: request, files = fs, idleMs = 30000, metad
         if (!verified) {
           prefix = Buffer.concat([prefix, Buffer.from(value.subarray(0, Math.max(0, 12 - prefix.length)))]);
           if (prefix.length >= 12) {
-            if (prefix.toString('ascii', 4, 8) !== 'ftyp') throw new Error('服务器返回的不是 M4A 音频');
+            if (prefix.toString('ascii', 4, 8) !== 'ftyp') throw new Error('服务器未返回有效的 MP4 媒体');
             verified = true;
           }
         }
@@ -106,20 +115,30 @@ function createAudioTransfer({ fetch: request, files = fs, idleMs = 30000, metad
     resolve,
     async save(audio, destination, task) {
       const temporary = `${destination}.${randomUUID()}.part`;
+      const extracted = `${temporary}.m4a`;
       try {
-        let complete = false;
-        for (const candidate of audio.urls) {
-          task.controller.signal.throwIfAborted();
-          try { await transfer(candidate, temporary, task); complete = true; break; }
-          catch (error) {
-            if (task.controller.signal.aborted || ['ENOSPC', 'EACCES', 'EPERM'].includes(error.code)) throw error;
+        if (!audio.localVideo) {
+          let complete = false;
+          for (const candidate of audio.urls) {
+            task.controller.signal.throwIfAborted();
+            try { await transfer(candidate, temporary, task, audio.referer || referer); complete = true; break; }
+            catch (error) {
+              if (task.controller.signal.aborted || ['ENOSPC', 'EACCES', 'EPERM'].includes(error.code)) throw error;
+            }
           }
+          if (!complete) throw new Error('音轨下载失败，请检查网络或稍后重试');
         }
-        if (!complete) throw new Error('音轨下载失败，请检查网络或稍后重试');
         task.controller.signal.throwIfAborted();
         emit(task, 'saving');
-        await files.rename(temporary, destination);
-      } finally { await files.unlink(temporary).catch(() => {}); }
+        if (audio.extractAudio || audio.localVideo) {
+          await extractDouyinAudio(audio.localVideo || temporary, extracted, task.controller.signal);
+          task.controller.signal.throwIfAborted();
+          await files.rename(extracted, destination);
+        } else await files.rename(temporary, destination);
+      } finally {
+        await files.unlink(temporary).catch(() => {});
+        if (audio.extractAudio || audio.localVideo) await files.unlink(extracted).catch(() => {});
+      }
     },
   };
 }

@@ -45,6 +45,21 @@ test('button checks are single-flight, cache briefly and clear on pointer leave'
   assert.equal(f.probe.read(), undefined);
 });
 
+test('XAML preview results expire and apply only to the window title that was verified', t => {
+  const f = fixture(t);
+  f.probe.check(point, ['10', '20'], 'song - kilikili');
+  const worker = f.workers[0];
+  assert.deepEqual(worker.messages[0], {
+    point, appId: 'local.shengban.karaoke', popupHandles: ['10', '20'], title: 'song - kilikili',
+  });
+  worker.emit('message', { point, button, title: 'song - kilikili', verified: ['20'] });
+  assert.equal(f.probe.verifiedPreview('10', 'song - kilikili'), false);
+  assert.equal(f.probe.verifiedPreview('20', 'another - kilikili'), false);
+  assert.equal(f.probe.verifiedPreview('20', 'song - kilikili'), true);
+  f.advance(600);
+  assert.equal(f.probe.verifiedPreview('20', 'song - kilikili'), false);
+});
+
 test('initialization failure retries with bounded backoff and throttled diagnostics', t => {
   const f = fixture(t, { initFailures: 20 });
   f.probe.check(point);

@@ -6,16 +6,31 @@ import type { NeteaseCollection, NeteaseProfile } from './types';
 const message = (error: unknown) => error instanceof Error
   ? error.message.replace(/^Error invoking remote method '[^']+': Error: /, '') : '读取失败，请重试';
 
-interface Props {
-  profile: NeteaseProfile;
+interface PlaylistPickerItem {
+  id: string;
+  name: string;
+  count?: number;
+  cover?: string;
+  owner?: string;
+}
+
+interface Props<T extends PlaylistPickerItem> {
+  platform: string;
+  profileName?: string;
   selected: string[] | null;
-  directory?: NeteaseCollection[];
-  onSave(ids: string[], directory: NeteaseCollection[]): Promise<void>;
+  directory?: T[];
+  loadDirectory?(isCurrent: () => boolean): Promise<T[] | null>;
+  onSave(ids: string[], directory: T[]): Promise<void>;
   onClose(): void;
 }
 
-export function NeteasePlaylistPicker({ profile, selected, directory, onSave, onClose }: Props) {
-  const [items, setItems] = useState<NeteaseCollection[]>(directory || []);
+export function NeteasePlaylistPicker({ profile, ...props }: Omit<Props<NeteaseCollection>, 'platform' | 'profileName' | 'loadDirectory'> & { profile: NeteaseProfile }) {
+  return <OnlinePlaylistPicker {...props} platform="网易云" profileName={profile.name}
+    loadDirectory={isCurrent => loadNeteaseDirectory(page => window.shengban!.neteasePlaylists(page), isCurrent)} />;
+}
+
+export function OnlinePlaylistPicker<T extends PlaylistPickerItem>({ platform, profileName, selected, directory, loadDirectory, onSave, onClose }: Props<T>) {
+  const [items, setItems] = useState<T[]>(directory || []);
   const [draft, setDraft] = useState(() => new Set(selected || directory?.map(item => item.id) || []));
   const [loaded, setLoaded] = useState(Boolean(directory));
   const [loading, setLoading] = useState(!directory);
@@ -44,10 +59,10 @@ export function NeteasePlaylistPicker({ profile, selected, directory, onSave, on
     };
   }, []);
   useEffect(() => {
-    if (directory && !attempt) return;
+    if (!loadDirectory || directory && !attempt) return;
     let current = true;
     setLoading(true); setError(''); setLoaded(false);
-    void loadNeteaseDirectory(page => window.shengban!.neteasePlaylists(page), () => current).then(result => {
+    void loadDirectory(() => current).then(result => {
       if (!current || !result) return;
       setItems(result);
       if (selected === null) setDraft(new Set(result.map(item => item.id)));
@@ -58,7 +73,7 @@ export function NeteasePlaylistPicker({ profile, selected, directory, onSave, on
   }, [attempt]);
   const filtered = useMemo(() => {
     const text = query.trim().toLocaleLowerCase();
-    return text ? items.filter(item => `${item.name} ${item.owner}`.toLocaleLowerCase().includes(text)) : items;
+    return text ? items.filter(item => `${item.name} ${item.owner ?? ''}`.toLocaleLowerCase().includes(text)) : items;
   }, [items, query]);
   const count = items.filter(item => draft.has(item.id)).length;
   async function save() {
@@ -68,14 +83,14 @@ export function NeteasePlaylistPicker({ profile, selected, directory, onSave, on
     catch (value) { if (mounted.current) setError(message(value)); }
     finally { if (mounted.current) setSaving(false); }
   }
-  return <section ref={panel} className="playlist-page netease-page netease-picker" aria-label="管理网易云歌单">
+  return <section ref={panel} className="playlist-page netease-page netease-picker" aria-label={`管理${platform}歌单`}>
     <header className="netease-picker-heading">
-      <button className="icon-button" title="返回歌单" aria-label="返回网易云歌单" disabled={saving} onClick={onClose}><ArrowLeft size={20} /></button>
-      <div><h1>显示的网易云歌单</h1><p>{profile.name}</p></div>
+      <button className="icon-button" title="返回歌单" aria-label={`返回${platform}歌单`} disabled={saving} onClick={onClose}><ArrowLeft size={20} /></button>
+      <div><h1>显示的{platform}歌单</h1>{profileName && <p>{profileName}</p>}</div>
     </header>
     <div className="netease-picker-tools">
       <label className="netease-picker-search"><Search size={16} />
-        <input type="search" placeholder="搜索歌单" aria-label="搜索网易云歌单" value={query} onChange={event => setQuery(event.target.value)} />
+        <input type="search" placeholder="搜索歌单" aria-label={`搜索${platform}歌单`} value={query} onChange={event => setQuery(event.target.value)} />
         {query && <button className="icon-button" title="清除搜索" aria-label="清除歌单搜索" onClick={() => setQuery('')}><X size={14} /></button>}
       </label>
       <div className="netease-picker-selection">
@@ -96,8 +111,10 @@ export function NeteasePlaylistPicker({ profile, selected, directory, onSave, on
               if (event.target.checked) next.add(item.id); else next.delete(item.id);
               return next;
             })} />
-          <PickerCover cover={item.cover} />
-          <span className="netease-picker-name"><strong title={item.name}>{item.name}</strong><small>{item.count} 首 · {item.owner}</small></span>
+          <PickerCover cover={item.cover ?? ''} />
+          <span className="netease-picker-name"><strong title={item.name}>{item.name}</strong>
+            <small>{item.count === undefined ? '曲目数待确认' : `${item.count} 首`}{item.owner && ` · ${item.owner}`}</small>
+          </span>
         </label>)}
       {loaded && !filtered.length && <div className="playlist-empty"><Music2 size={28} /><p>{query ? '没有匹配的歌单' : '暂无歌单'}</p></div>}
     </div>

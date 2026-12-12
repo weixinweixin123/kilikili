@@ -62,7 +62,7 @@ try {
     await writeFile(path.join(output, `${name}.png`), Buffer.from(data, 'base64'));
   };
   const themeButton = name => page.getByRole('group', { name: '颜色主题', exact: true }).getByRole('button', { name, exact: true });
-  const webThemeButton = name => page.getByRole('group', { name: 'B站网页外观', exact: true }).getByRole('button', { name, exact: true });
+  const webThemeButton = name => page.getByRole('group', { name: '视频网页外观', exact: true }).getByRole('button', { name, exact: true });
   const enter = async () => { await button('设置').click(); await page.getByRole('main', { name: '设置' }).waitFor(); };
   const leave = async () => { await button('返回主页面').click(); await page.getByRole('main', { name: '设置' }).waitFor({ state: 'hidden' }); };
   const checkFits = async () => page.evaluate(() => {
@@ -82,7 +82,7 @@ try {
   const rows = page.locator('.settings-row:visible');
   await page.getByRole('slider', { name: '悬浮窗出现延时', exact: true }).waitFor({ state: 'visible' });
   await page.waitForFunction(() => !document.querySelector('[aria-label="悬浮窗出现延时"]').disabled);
-  await page.waitForFunction(() => !document.querySelector('[aria-label="优先使用网易云本地音乐"]').disabled);
+  await page.waitForFunction(() => !document.querySelector('[aria-label="优先使用本地音乐"]').disabled);
   const initialRows = await rows.count();
   assert.equal(await groups.count(), 11);
   await search.fill('应用字体');

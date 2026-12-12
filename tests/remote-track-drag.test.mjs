@@ -39,3 +39,15 @@ test('remote drag clears cancelled/stale sessions and only registers normalized 
   assert.equal(drag.start({ ...playlist, tracks: [{ url: 'kilikili-local:fake', kind: 'local', localPath: 'C:\\private.wav' }] }, ['kilikili-local:fake']), null);
   assert.deepEqual(drag.resolve(third), []);
 });
+
+test('QQ Music drag registers QQ tracks and keeps the source identity for cross-playlist drops', () => {
+  const drag = createRemoteTrackDrag();
+  const qqTrack = { url: 'https://y.qq.com/n/ryqq/songDetail/004dPfPq4VgCmz', title: 'QQ song' };
+  const source = { id: 'qqmusic-100', name: 'Source', tracks: [qqTrack, song(1)] };
+  const payload = drag.start(source, [qqTrack.url, song(1).url], 'qqmusic');
+  assert.deepEqual(payload.urls, [qqTrack.url]);
+  assert.equal(drag.hasSource(source.id), true);
+  assert.deepEqual(drag.resolve(payload).map(track => track.kind), ['qqmusic']);
+  assert.deepEqual(drag.resolve({ ...payload, urls: [song(1).url] }), []);
+  assert.deepEqual(drag.resolve({ ...payload, playlistId: 'qqmusic-200' }), []);
+});

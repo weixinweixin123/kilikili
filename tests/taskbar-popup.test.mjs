@@ -6,6 +6,7 @@ import { createRequire } from 'node:module';
 const { createTaskbarPopup, popupBounds, normalizePopupAction } = createRequire(import.meta.url)('../electron/taskbar-popup.cjs');
 const state = { sourceKey: 'song:1', available: true, duration: 200, time: 10, volume: .75,
   audioReady: true, canPrevious: true, canNext: true, canCollect: true };
+const systemPreview = { handle: '1', className: 'TaskListThumbnailWnd', bounds: { x: 550, y: 620, width: 300, height: 220 } };
 
 test('popup only accepts finite named actions with current source identity and independent output readiness', () => {
   assert.deepEqual(normalizePopupAction({ action: 'seek', value: 900, sourceKey: 'song:1' }, state), { action: 'seek', value: 200, sourceKey: 'song:1' });
@@ -48,13 +49,14 @@ function fixture(t, options = {}) {
   let closeRequests = 0;
   const host = { isDestroyed: () => false, close: () => { closeRequests++; } };
   const requests = [], windows = [], errors = [], layouts = [];
-  const display = { workArea: { x: 0, y: 0, width: 1600, height: 850 } };
+  const display = { bounds: { x: 0, y: 0, width: 1600, height: 900 }, workArea: { x: 0, y: 0, width: 1600, height: 850 } };
   let invalidations = 0, snapshots = 0;
-  let blockers = [], dismissals = 0;
+  let blockers = [];
+  const dismissed = [], dismissedFlyouts = [];
   let failure, factoryAttempts = 0, pauses = 0, resets = 0;
   const desktop = { cursor: { x: 700, y: 880 }, pressed: false,
     taskbars: [{ x: 0, y: 850, width: 1600, height: 50 }],
-    thumbnails: [{ x: 550, y: 620, width: 300, height: 220 }] };
+    thumbnails: [systemPreview] };
   class Window extends EventEmitter {
     constructor(options) {
       super(); this.options = options; this.visible = false; this.dead = false; this.messages = [];
@@ -96,9 +98,14 @@ function fixture(t, options = {}) {
       return probe;
     } } : { probe }),
     preview: { invalidate: () => { invalidations++; } },
-    order: { protectFromPeek: () => {}, occlusion: () => blockers, dismissPreviews: () => { dismissals++; } },
+    order: { protectFromPeek: () => {}, occlusion: () => blockers, unwatchFlyouts: () => {},
+      watchTaskbarFlyout: (handle, button) => { if (handle && button) dismissedFlyouts.push(handle); }, dismissPreviews: previews => {
+      const handles = [...previews].map(preview => preview.handle);
+      dismissed.push(handles);
+      desktop.thumbnails = desktop.thumbnails.filter(preview => !handles.includes(preview.handle));
+    } },
     screen: { screenToDipPoint: value => value, screenToDipRect: (_host, value) => value,
-      getDisplayNearestPoint: () => display, getAllDisplays: () => [display] },
+      getDisplayNearestPoint: () => display, getAllDisplays: () => [display], getCursorScreenPoint: () => desktop.cursor },
     dispatch: request => requests.push(request), onError: (...error) => errors.push(error),
   });
   t.after(() => controller.dispose());
@@ -106,7 +113,10 @@ function fixture(t, options = {}) {
   return { controller, host, desktop, requests, windows, errors, layouts, closeRequests: () => closeRequests, invalidations: () => invalidations,
     snapshots: () => snapshots, factoryAttempts: () => factoryAttempts, pauses: () => pauses, resets: () => resets,
     fail(value = true) { failure = value ? new Error('temporary desktop failure') : undefined; },
-    block() { blockers = [{ className: 'TaskListThumbnailWnd' }]; }, dismissals: () => dismissals,
+    block(className = 'TaskListThumbnailWnd', bounds = { x: 550, y: 620, width: 300, height: 220 }) {
+      blockers = [{ handle: '99', className, bounds }];
+    },
+    dismissed, dismissedFlyouts, dismissals: () => dismissed.length,
     advance: time => { while (time > 0) { const step = Math.min(40, time); t.mock.timers.tick(step); time -= step; } },
     ready() { controller.prepare(); windows.at(-1).webContents.emit('did-finish-load'); } };
 }
@@ -196,6 +206,7 @@ test('detached popup stays visible, remembers resized geometry, and returns to t
   assert.equal(popup.visible, false);
   assert.equal(popup.movable, false);
   f.desktop.cursor = { x: 700, y: 880 };
+  f.desktop.thumbnails = [systemPreview];
   f.controller.thumbnailRequested(); f.advance(120);
   assert.equal(popup.visible, true);
   assert.equal(popup.bounds.width, 495);
@@ -257,7 +268,9 @@ test('lyrics widget remembers its layout and loads lyrics only for its current v
 
 test('playlist switching is restricted to playable lists and survives a source change', async t => {
   const f = fixture(t);
-  const playlists = [{ id: 'mix', name: 'Mix', count: 3 }, { id: 'empty', name: 'Empty', count: 0 }];
+  const qqUnknown = { id: 'qqmusic-42', name: 'QQ 歌单' };
+  const qqEmpty = { id: 'qqmusic-43', name: 'QQ 空歌单', count: 0 };
+  const playlists = [{ id: 'mix', name: 'Mix', count: 3 }, { id: 'empty', name: 'Empty', count: 0 }, qqUnknown, qqEmpty];
   f.controller.update({ playMode: 'order', playlists });
   const request = f.controller.request({ action: 'playlist', value: 'mix' });
   const { id, ...payload } = f.requests.at(-1);
@@ -266,10 +279,31 @@ test('playlist switching is restricted to playable lists and survives a source c
   assert.deepEqual(f.controller.snapshot().playlists, playlists);
   f.controller.acknowledge(id, true);
   assert.equal(await request, true);
+  const qqRequest = f.controller.request({ action: 'playlist', value: qqUnknown.id });
+  assert.equal(f.requests.at(-1).value, qqUnknown.id);
+  f.controller.acknowledge(f.requests.at(-1).id, true);
+  assert.equal(await qqRequest, true);
+  assert.equal(await f.controller.request({ action: 'playlist', value: qqEmpty.id }), false);
   assert.equal(await f.controller.request({ action: 'playlist', value: 'empty' }), false);
   assert.equal(await f.controller.request({ action: 'playlist', value: 'missing' }), false);
   f.controller.update({ playMode: 'order', playlists, locked: true });
   assert.equal(await f.controller.request({ action: 'playlist', value: 'mix' }), false);
+});
+
+test('taskbar playlist switching allows the same loading time for QQ Music and NetEase', async t => {
+  const f = fixture(t);
+  const ids = ['qqmusic-2180241470', 'netease:123', 'local'];
+  f.controller.update({ playMode: 'order', playlists: ids.map(id => ({ id, name: id, count: 1 })) });
+  const requests = ids.map(value => f.controller.request({ action: 'playlist', value }));
+  const [qq, netease, local] = f.requests;
+  f.advance(5000);
+  for (const { id } of [qq, netease, local]) f.controller.acknowledge(id, true);
+  assert.deepEqual(await Promise.all(requests), [true, true, false]);
+
+  const expired = f.controller.request({ action: 'playlist', value: ids[0] });
+  f.advance(30000);
+  f.controller.acknowledge(f.requests.at(-1).id, true);
+  assert.equal(await expired, false);
 });
 
 test('playlist visibility filters the live widget and its actions without changing the playing playlist', async t => {
@@ -294,7 +328,8 @@ test('playlist visibility filters the live widget and its actions without changi
 
 test('skipping updates the visible popup in place and keeps the normal pointer dismissal', async t => {
   const f = fixture(t);
-  f.controller.update({ ...state, title: 'Song 1', artist: 'Artist' });
+  const queueState = { ...state, playMode: 'order' };
+  f.controller.update({ ...queueState, title: 'Song 1', artist: 'Artist' });
   f.ready(); f.controller.thumbnailRequested(); f.advance(120);
   const popup = f.windows[0];
   f.desktop.cursor = { x: popup.bounds.x + 100, y: popup.bounds.y + 180 };
@@ -313,9 +348,13 @@ test('skipping updates the visible popup in place and keeps the normal pointer d
     assert.equal(popup.messages.at(-1)[1].locked, true);
     assert.equal(popup.messages.at(-1)[1].volume, state.volume);
     assert.equal(popup.messages.at(-1)[1].audioReady, true);
-    assert.equal(await f.controller.request({ action: 'next', sourceKey }), false);
+    assert.equal(await f.controller.request({ action: 'seek', sourceKey, value: 10 }), false);
+    const skipWhileLoading = f.controller.request({ action: 'next', sourceKey: '' });
+    assert.equal(f.requests.at(-1).action, 'next');
+    f.controller.acknowledge(f.requests.at(-1).id, true);
+    assert.equal(await skipWhileLoading, true);
     f.advance(600);
-    f.controller.update({ ...state, sourceKey: `song:${to}`, title: `Song ${to}` });
+    f.controller.update({ ...queueState, sourceKey: `song:${to}`, title: `Song ${to}` });
     f.controller.acknowledge(id, true);
     assert.equal(await skip, true);
     assert.equal(popup.visible, true);
@@ -493,6 +532,7 @@ test('prewarmed popup announces hiding once, then caches updates until reopened'
   assert.equal(window.messages.at(-1)[1].visible, false);
   f.controller.update({ ...state, sourceKey: 'song:2', time: 50 });
   assert.equal(window.messages.length, sent + 1);
+  f.desktop.thumbnails = [systemPreview];
   f.controller.thumbnailRequested(); f.advance(120);
   assert.equal(window.messages.at(-1)[1].sourceKey, 'song:2');
   assert.equal(window.messages.at(-1)[1].visible, true);
@@ -576,21 +616,174 @@ test('popup uses topmost controls and raises again when a late native preview co
   const window = f.windows[0];
   assert.deepEqual(window.level, [true, 'screen-saver']);
   const raises = window.raises;
+  const dismissals = f.dismissals();
   f.block(); f.advance(40);
   assert.equal(window.raises, raises + 1);
-  assert.equal(f.dismissals(), 1);
+  assert.equal(f.dismissals(), dismissals + 1);
   f.advance(80);
   assert.equal(window.raises, raises + 1, 'unobscured popup is not continually reordered');
   f.controller.thumbnailRequested(); f.advance(40);
   assert.equal(window.raises, raises + 2);
 });
 
+test('a matching preview is dismissed during the dwell and its disappearance does not cancel fallback hover', t => {
+  const f = fixture(t);
+  f.ready();
+  f.controller.thumbnailRequested();
+  f.advance(40);
+  assert.equal(f.windows[0].visible, false);
+  assert.deepEqual(f.dismissed, [['1']]);
+  assert.equal(f.desktop.thumbnails.length, 0);
+  f.advance(80);
+  assert.equal(f.windows[0].visible, true);
+  assert.equal(f.dismissals(), 1);
+});
+
+test('the identified XAML thumbnail replaces an expired DWM request when button lookup is unavailable', t => {
+  const f = fixture(t);
+  f.desktop.thumbnails = [];
+  f.ready();
+  f.controller.thumbnailRequested();
+  f.advance(1600);
+  assert.equal(f.windows[0].visible, false);
+
+  const owned = { ...systemPreview, handle: '2', className: 'Xaml_WindowedPopupClass', verified: true };
+  const neighbor = { ...owned, handle: '3', verified: false };
+  f.desktop.thumbnails = [neighbor, owned];
+  f.advance(40);
+  assert.deepEqual(f.dismissed, [['2']]);
+  assert.deepEqual(f.desktop.thumbnails, [neighbor]);
+  f.advance(80);
+  assert.equal(f.windows[0].visible, true);
+
+  f.controller.hide();
+  f.desktop.thumbnails.push(owned);
+  f.advance(120);
+  assert.equal(f.windows[0].visible, false);
+  assert.deepEqual(f.dismissed, [['2'], ['2']]);
+});
+
+test('an unrelated XAML panel does not open or get dismissed by the taskbar popup', t => {
+  const f = fixture(t);
+  f.ready();
+  const panel = { x: 400, y: 100, width: 800, height: 500 };
+  f.desktop.thumbnails = [{ handle: '2', className: 'XamlExplorerHostIslandWindow', bounds: panel }];
+  f.controller.thumbnailRequested();
+  f.advance(160);
+  assert.equal(f.windows[0].visible, false);
+  f.desktop.button = { x: 680, y: 850, width: 44, height: 50 };
+  f.block('XamlExplorerHostIslandWindow', panel);
+  f.advance(120);
+  assert.equal(f.windows[0].visible, true);
+  assert.equal(f.dismissals(), 0);
+});
+
+test('transient loss of button recognition preserves the hover without waiting for the Windows preview', t => {
+  const f = fixture(t);
+  f.ready();
+  f.desktop.thumbnails = [];
+  f.desktop.button = { x: 680, y: 850, width: 44, height: 50 };
+  f.advance(80);
+  f.desktop.button = undefined;
+  f.advance(40);
+  assert.equal(f.windows[0].visible, true);
+});
+
+test('fallback hover rejects a stale DWM request after moving to a neighboring icon', t => {
+  const f = fixture(t);
+  f.ready();
+  f.controller.thumbnailRequested();
+  f.advance(80);
+  f.desktop.cursor = { x: 732, y: 880 };
+  f.advance(400);
+  assert.equal(f.windows[0].visible, false);
+});
+
+test('native previews that appear alongside the popup are dismissed during the whole hover', t => {
+  const f = fixture(t);
+  f.desktop.thumbnails = [];
+  f.desktop.button = { x: 680, y: 850, width: 44, height: 50 };
+  f.ready(); f.advance(120);
+  f.desktop.cursor = { x: 700, y: 800 };
+  f.desktop.thumbnails = [
+    { handle: '2', className: 'Xaml_WindowedPopupClass', verified: true, bounds: { x: 698, y: 650, width: 350, height: 190 } },
+    { handle: '3', className: 'TaskListThumbnailWnd', bounds: { x: 1050, y: 650, width: 300, height: 190 } },
+  ];
+  f.advance(40);
+  assert.deepEqual(f.dismissed, [['2']]);
+  assert.deepEqual(f.desktop.thumbnails.map(preview => preview.handle), ['3']);
+  f.desktop.thumbnails.push({ handle: '4', className: 'TaskListThumbnailWnd', bounds: { x: 590, y: 645, width: 300, height: 190 } });
+  f.advance(40);
+  assert.deepEqual(f.dismissed, [['2'], ['4']]);
+  assert.equal(f.windows[0].visible, true);
+});
+
+test('a verified Windows thumbnail is dismissed even when the XAML host rectangle misses the hover', t => {
+  const f = fixture(t);
+  f.ready();
+  f.desktop.button = { x: 680, y: 850, width: 44, height: 50 };
+  const bounds = { x: 0, y: 0, width: 1600, height: 900 };
+  const shellPanel = { handle: '2', className: 'XamlExplorerHostIslandWindow', bounds };
+  const preview = { handle: '3', className: 'Xaml_WindowedPopupClass', bounds, verified: true };
+  f.desktop.thumbnails = [shellPanel, preview];
+  f.advance(120);
+  assert.deepEqual(f.dismissed, [['3']]);
+  assert.deepEqual(f.desktop.thumbnails, [shellPanel]);
+  assert.equal(f.windows[0].visible, true);
+});
+
+test('the native thumbnail stays hidden when hovering over the taskbar button with the player detached', t => {
+  const f = fixture(t, { layout: { position: { x: 100, y: 100 } } });
+  f.desktop.button = { x: 680, y: 850, width: 44, height: 50 };
+  f.ready(); f.advance(120);
+  const popup = f.windows[0];
+  assert.equal(f.controller.setDetached(true), true);
+  const pinnedBounds = popup.bounds;
+  const unrelated = { ...systemPreview, handle: '2', bounds: { ...systemPreview.bounds, x: 950 } };
+  f.desktop.thumbnails = [systemPreview, unrelated];
+  f.advance(40);
+  assert.deepEqual(f.desktop.thumbnails, [unrelated]);
+  assert.deepEqual(popup.bounds, pinnedBounds);
+  assert.equal(popup.visible, true);
+});
+
+test('the DWM request is bound to the pointer position when it was received', t => {
+  const f = fixture(t);
+  f.ready(); f.controller.thumbnailRequested();
+  f.desktop.cursor = { x: 732, y: 880 };
+  f.advance(200);
+  assert.equal(f.windows[0].visible, false);
+  assert.deepEqual(f.dismissed, []);
+});
+
 test('moving onto another taskbar icon never dismisses that app preview', t => {
   const f = fixture(t);
   f.ready(); f.controller.thumbnailRequested(); f.advance(120);
-  f.desktop.cursor = { x: 100, y: 880 };
+  const dismissals = f.dismissals();
+  f.desktop.cursor = { x: 726, y: 880 };
   f.block(); f.advance(80);
-  assert.equal(f.dismissals(), 0);
+  assert.equal(f.dismissals(), dismissals);
+});
+
+test('a recognized button dismisses the XAML flyout even when the desktop scan reports no preview', t => {
+  const f = fixture(t, { timing: { showDelay: 400, hideDelay: 600 } });
+  f.desktop.taskbars[0].handle = '20';
+  f.desktop.thumbnails = [];
+  f.desktop.button = { x: 680, y: 850, width: 44, height: 50 };
+  f.ready(); f.advance(40);
+  assert.equal(f.windows[0].visible, false);
+  assert.deepEqual(f.dismissedFlyouts, ['20']);
+  f.advance(400);
+  assert.equal(f.windows[0].visible, true);
+
+  f.desktop.cursor = { x: 730, y: 880 };
+  f.desktop.button = undefined;
+  const count = f.dismissedFlyouts.length;
+  f.advance(200);
+  assert.equal(f.windows[0].visible, true);
+  assert.equal(f.dismissedFlyouts.length, count);
+  f.advance(600);
+  assert.equal(f.windows[0].visible, false);
 });
 
 test('popup retains interaction across native thumbnail disappearance and out-of-window dragging', t => {
@@ -704,7 +897,10 @@ test('configured delays apply equally to native button and thumbnail hover, incl
     f.controller.setTiming({ showDelay: 0, hideDelay: 0 });
     f.advance(40);
     f.desktop.cursor = { x: 700, y: 880 };
-    if (!button) f.controller.thumbnailRequested();
+    if (!button) {
+      f.desktop.thumbnails = [systemPreview];
+      f.controller.thumbnailRequested();
+    }
     f.advance(40);
     assert.equal(f.windows[0].visible, true);
     f.desktop.cursor = { x: 50, y: 50 };

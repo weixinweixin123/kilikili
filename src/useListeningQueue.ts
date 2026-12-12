@@ -1,18 +1,25 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { canonicalVideoUrl, isBilibiliTrack, nextTrackIndex, resolvedVideoUrl, refreshTrackMetadata, trackIdentity } from '../shared/library.mjs';
+import { isWebVideoTrack, resolvedVideoUrl, refreshTrackMetadata, trackIdentity } from '../shared/library.mjs';
 import type { MusicLibrary, Playlist, VideoTrack } from '../shared/library.mjs';
-import { enqueueNext, expandNeteaseQueue, MULTI_PLAYLIST_QUEUE_ID, nextAfterUnavailable, normalizePlaylistOrigin, normalizeQueue, playTrackInMixedQueue, queuePlaylistOrigin, reorderQueue, replaceQueueTracks, selectQueueTrack, syncQueueTrackEdits, upcomingTrackIndex } from '../shared/listening.mjs';
-import type { ListeningQueue, PlaylistOrigin, PlaylistOrigins } from '../shared/listening.mjs';
+import { advanceListeningQueue, enqueueNext, expandNeteaseQueue, expandQQMusicQueue, MULTI_PLAYLIST_QUEUE_ID, nextAfterUnavailable, normalizePlaylistOrigin, normalizeQueue, playTrackInMixedQueue, queuePastAfterSelection, queuePlaylistOrigin, reorderQueue, replaceQueueTracks, selectQueueTrack, syncQueueTrackEdits, upcomingTrackIndex } from '../shared/listening.mjs';
+import type { ListeningQueue, PlaylistOrigin, PlaylistOrigins, QQMusicPageSource, ShufflePrevious } from '../shared/listening.mjs';
 import type { PlayMode, TrackOpenResult } from './types';
 import type { PlaybackSource } from './playback-source';
 
 type Queue = ListeningQueue;
+export interface PlaylistPlaybackOptions {
+  neteasePartial?: boolean;
+  qqMusicPageSource?: QQMusicPageSource;
+  preserveMixedQueue?: boolean;
+}
 interface Pending { token: string; expectedUrl: string; position?: number; attempts: number; inFlight: boolean; timer: ReturnType<typeof setTimeout>; }
 interface Options {
   active: boolean;
   source: PlaybackSource;
   skipUnavailable: boolean;
+  shufflePrevious: ShufflePrevious;
   open(track: VideoTrack, token: string, resume: boolean, origin: PlaylistOrigin | null): Promise<TrackOpenResult>;
+  loadQQMusicPlaylist(id: string, source: QQMusicPageSource): Promise<Playlist & { partial?: boolean }>;
   onPlaylistPlayed(id: string): void;
   showVideo(): void;
   inform(message: string): void;
@@ -31,6 +38,7 @@ export function useListeningQueue(options: Options) {
   const current = useRef<Queue | null>(null);
   const pending = useRef<Pending | null>(null);
   const armed = useRef(false);
+  const playedUrl = useRef('');
   const activeToken = useRef('');
   const stoppedToken = useRef('');
   const completionHeld = useRef(false);
@@ -60,6 +68,7 @@ export function useListeningQueue(options: Options) {
     if (stopPlayback) stoppedToken.current = activeToken.current;
     clearPending();
     armed.current = false;
+    playedUrl.current = '';
     activeToken.current = '';
     current.current = null;
     setQueue(null);
@@ -89,7 +98,7 @@ export function useListeningQueue(options: Options) {
     armed.current = false;
     if (!bridge) { callbacks.current.inform('视频播放需要 Windows 桌面版'); return; }
     const token = crypto.randomUUID();
-    const video = isBilibiliTrack(next.tracks[next.index]);
+    const video = isWebVideoTrack(next.tracks[next.index]);
     stoppedToken.current = '';
     activeToken.current = token;
     const task: Pending = {
@@ -98,7 +107,7 @@ export function useListeningQueue(options: Options) {
         if (pending.current !== task) return;
         clearPending();
         if (video) callbacks.current.showVideo();
-        callbacks.current.inform(video ? '视频未能就绪，请检查 B站页面、登录状态或手动选择下一首' : '歌曲未能就绪，请检查网络或播放权限后重试');
+        callbacks.current.inform(video ? '视频未能就绪，请检查视频页面、登录状态或手动选择下一首' : '歌曲未能就绪，请检查网络或播放权限后重试');
       }, 30000),
     };
     pending.current = task;
@@ -106,9 +115,9 @@ export function useListeningQueue(options: Options) {
     void callbacks.current.open(next.tracks[next.index], token, position !== undefined, queuePlaylistOrigin(next)).then(opened => {
       if (pending.current !== task || opened === true) return;
       clearPending();
-      if (opened && opened.unavailable) {
+      if (opened) {
         const latest = current.current;
-        if (latest && callbacks.current.active && callbacks.current.skipUnavailable && !completionHeld.current) {
+        if (opened.unavailable && latest && callbacks.current.active && callbacks.current.skipUnavailable && !completionHeld.current) {
           failed.add(task.expectedUrl);
           const index = nextAfterUnavailable(latest, mode.current, failed);
           if (index >= 0) {
@@ -117,7 +126,10 @@ export function useListeningQueue(options: Options) {
             callbacks.current.inform(`已跳过无法播放的歌曲「${next.tracks[next.index].title}」`);
             start({ ...target, nextUrl: scheduled || failed.has(latest.nextUrl ?? '') ? undefined : latest.nextUrl }, failed);
           } else callbacks.current.inform('已跳过失效歌曲，当前没有下一首可播放的歌曲');
-        } else callbacks.current.inform(opened.message);
+        } else {
+          if (video && !opened.unavailable) callbacks.current.showVideo();
+          callbacks.current.inform(opened.message);
+        }
         return;
       }
       if (video) callbacks.current.showVideo();
@@ -134,19 +146,11 @@ export function useListeningQueue(options: Options) {
     if (completionHeld.current) return;
     const previous = current.current;
     if (!previous) return;
-    const past = [...previous.past];
-    const scheduled = previous.tracks.findIndex(track => track.url === previous.nextUrl);
-    const shuffle = mode.current === 'shuffle';
-    const backtrack = direction < 0 && past.length > 0;
-    const index = backtrack ? past.pop()!
-      : direction > 0 ? upcoming(previous, automatic)
-      : shuffle ? upcoming({ ...previous, nextUrl: undefined }, automatic)
-      : nextTrackIndex(previous.tracks, previous.index, mode.current, { direction, automatic });
-    if (index < 0) { armed.current = false; return; }
-    if (direction > 0 && index !== previous.index) past.push(previous.index);
-    const draw = !backtrack && (direction < 0 || scheduled < 0);
-    start({ ...selectQueueTrack(previous, index, shuffle, draw), past: past.slice(-500),
-      nextUrl: index === scheduled ? undefined : previous.nextUrl });
+    const next = advanceListeningQueue(previous, mode.current, {
+      direction, automatic, shufflePrevious: callbacks.current.shufflePrevious, playedUrl: playedUrl.current,
+      useHistoryOutsideShuffle: !pending.current, next: upcoming,
+    });
+    if (next) start(next);
   }, [start, upcoming]);
 
   const pageUrls = queue?.neteasePageUrls;
@@ -167,6 +171,23 @@ export function useListeningQueue(options: Options) {
     return () => { active = false; };
   }, [options.active, playMode, pageUrls, playlistId, update]);
 
+  const qqMusicPage = queue?.qqMusicPage;
+  useEffect(() => {
+    if (!options.active || playMode !== 'shuffle' || !qqMusicPage || !playlistId) return;
+    let active = true;
+    const stillCurrent = (latest: Queue | null): latest is Queue => active && mode.current === 'shuffle' &&
+      latest?.playlistId === playlistId && latest.qqMusicPage === qqMusicPage;
+    void callbacks.current.loadQQMusicPlaylist(playlistId, qqMusicPage).then(result => {
+      const latest = current.current;
+      if (!stillCurrent(latest)) return;
+      if (result.id !== playlistId || result.partial) throw new Error('QQ 音乐歌单未完整读取');
+      update(expandQQMusicQueue(latest, result.tracks));
+    }).catch(() => {
+      if (stillCurrent(current.current)) callbacks.current.inform('QQ 音乐歌单暂未读完，当前页仍可随机播放');
+    });
+    return () => { active = false; };
+  }, [options.active, playMode, qqMusicPage, playlistId, update]);
+
   const prefetchCurrent = queue?.tracks[queue.index]?.url || '';
   const upcomingIndex = useMemo(() => queue ? upcoming(queue, true) : -1, [queue, playMode, upcoming]);
   const prefetchNext = queue?.tracks[upcomingIndex]?.url || '';
@@ -180,7 +201,7 @@ export function useListeningQueue(options: Options) {
     }
     // Let the current player buffer before competing for network bandwidth.
     const timer = setTimeout(() => {
-      void bridge.planAudioCache([prefetchNext, prefetchCurrent].filter(url => canonicalVideoUrl(url))).catch(() => {});
+      void bridge.planAudioCache([prefetchNext, prefetchCurrent].filter(isWebVideoTrack)).catch(() => {});
     }, 2500);
     return () => clearTimeout(timer);
   }, [options.active, options.source.available, options.source.requestId, loading, prefetchCurrent, prefetchNext, hasBuffer]);
@@ -202,7 +223,7 @@ export function useListeningQueue(options: Options) {
     if (!options.active || !current.current || !bridge) return;
     const source = options.source;
     const task = pending.current;
-    const video = isBilibiliTrack(current.current.tracks[current.current.index]);
+    const video = isWebVideoTrack(current.current.tracks[current.current.index]);
     if (task) {
       if (source.requestId !== task.token) return;
       if (source.error) {
@@ -230,7 +251,7 @@ export function useListeningQueue(options: Options) {
             if (++task.attempts >= 3) {
               clearPending();
               if (video) callbacks.current.showVideo();
-              callbacks.current.inform(video ? 'B站未能自动播放，请在视频画面中点击播放' : '歌曲未能自动播放，请重试或选择下一首');
+              callbacks.current.inform(video ? '未能自动播放，请在视频画面中点击播放' : '歌曲未能自动播放，请重试或选择下一首');
             }
             return;
           }
@@ -249,6 +270,7 @@ export function useListeningQueue(options: Options) {
               delete origins[track.url];
             }
             current.current = { ...previous, tracks, shuffleSeen, origins };
+            playedUrl.current = updatedUrl;
             setQueue(current.current);
             callbacks.current.onPlaylistPlayed(previous.playlistId);
           }
@@ -270,6 +292,7 @@ export function useListeningQueue(options: Options) {
     if (trackIdentity(source.url) !== expected && !resolvedVideoUrl(source, expected)) { cancel(); return; }
     if (!source.ended && !source.paused && !armed.current) {
       armed.current = true;
+      playedUrl.current = expected;
       if (source.paused === false) callbacks.current.onPlaylistPlayed(current.current.playlistId);
     }
     if (source.ended && armed.current && !completionHeld.current) {
@@ -278,28 +301,38 @@ export function useListeningQueue(options: Options) {
     }
   }, [options.active, options.source, advance, cancel, clearPending]);
 
-  function play(playlist: Playlist & { origins?: PlaylistOrigins }, index?: number, neteasePartial = false, keepMixedQueue = false) {
+  function play(playlist: Playlist & { origins?: PlaylistOrigins }, index?: number,
+    { neteasePartial, qqMusicPageSource, preserveMixedQueue }: PlaylistPlaybackOptions = {}) {
     const initialIndex = index ?? (mode.current === 'shuffle' ? Math.floor(Math.random() * playlist.tracks.length) : 0);
     const track = playlist.tracks[initialIndex];
     if (!track) return;
     const previous = current.current;
-    if (index !== undefined && keepMixedQueue && previous?.playlistId === MULTI_PLAYLIST_QUEUE_ID) {
+    if (index !== undefined && preserveMixedQueue && previous?.playlistId === MULTI_PLAYLIST_QUEUE_ID) {
       try {
-        const next = playTrackInMixedQueue(previous, track, mode.current === 'shuffle');
+        const next = playTrackInMixedQueue(previous, track, mode.current === 'shuffle', playedUrl.current);
         start({ ...next, origins: { ...next.origins, [next.tracks[next.index].url]: normalizePlaylistOrigin(playlist) } });
       }
       catch (error) { callbacks.current.inform(error instanceof Error ? error.message : '无法加入当前队列'); }
       return;
     }
-    start({ playlistId: playlist.id, playlistOrigin: normalizePlaylistOrigin(playlist), origins: playlist.origins,
-      tracks: [...playlist.tracks], index: initialIndex, past: [],
-      ...(neteasePartial ? { neteasePageUrls: playlist.tracks.map(track => track.url) } : {}) });
+    const tracks = [...playlist.tracks];
+    const playlistOrigin = normalizePlaylistOrigin(playlist);
+    const samePlaylist = mode.current === 'shuffle' && previous?.playlistId === playlist.id &&
+      tracks.some(item => item.url === previous.tracks[previous.index]?.url);
+    const existing = samePlaylist ? replaceQueueTracks(previous, tracks) : null;
+    const base = existing
+      ? { ...selectQueueTrack(existing, initialIndex, mode.current === 'shuffle'),
+        past: queuePastAfterSelection(existing, initialIndex, playedUrl.current) }
+      : { playlistId: playlist.id, tracks, index: initialIndex, past: [] };
+    start({ ...base, playlistOrigin, origins: playlist.origins, nextUrl: undefined,
+      neteasePageUrls: neteasePartial ? tracks.map(track => track.url) : undefined,
+      qqMusicPage: qqMusicPageSource ? { ...qqMusicPageSource, urls: tracks.map(track => track.url) } : undefined });
   }
   function playAt(index: number) {
     if (completionHeld.current) return;
     const previous = current.current;
     if (previous?.tracks[index]) start({ ...selectQueueTrack(previous, index, mode.current === 'shuffle'),
-      past: [...previous.past, previous.index].slice(-500), nextUrl: undefined });
+      past: queuePastAfterSelection(previous, index, playedUrl.current), nextUrl: undefined });
   }
   function addNext(track: VideoTrack, origin?: PlaylistOrigin | null) {
     try {
@@ -334,7 +367,7 @@ export function useListeningQueue(options: Options) {
   }, [update]);
   return { queue, loading, playMode, setPlayMode, cancel, suspend, play, playAt, addNext, remove, ownsSource, syncEdits,
     holdCompletion: (held: boolean) => { completionHeld.current = held; },
-    restore: (value: Queue | null) => { suspend(); update(normalizeQueue(value)); },
+    restore: (value: Queue | null) => { suspend(); playedUrl.current = ''; update(normalizeQueue(value)); },
     resume: (position?: number) => { if (current.current) start(current.current, undefined, position); },
     reorder: (from: string, target: string, after: boolean) => { if (current.current && !completionHeld.current) update(reorderQueue(current.current, from, target, after)); },
     next: () => advance(1), previous: () => advance(-1) };

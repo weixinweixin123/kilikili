@@ -26,9 +26,14 @@ This project uses:
   Only locally generated fingerprints, not audio recordings, are sent for matching.
 - Electron, MIT and Chromium notices. Source: https://github.com/electron/electron
   Electron's bundled LICENSE and LICENSES.chromium.html must remain with the distributed executable.
+- AndroidX WebKit 1.12.1, Apache-2.0. Source: https://developer.android.com/jetpack/androidx/releases/webkit
+  The Android package includes the library license as `assets/androidx-webkit-LICENSE.txt`.
 - music-metadata and strtok3, MIT. Source: https://github.com/Borewit/music-metadata
   and https://github.com/Borewit/strtok3
   Used without source modifications for bounded, random-access local audio metadata reading.
+- Mediabunny 1.66.5, MPL-2.0. Source: https://github.com/Vanilagy/mediabunny/tree/v1.66.5
+  Used without source modifications to copy AAC audio from MP4 to M4A.
+  The dependency includes its license.
 
 ## NCM Format Reference
 

@@ -3,15 +3,23 @@ const emptyState = { title: '', artist: '', cover: '', playing: false, available
 const isPlayMode = value => ['order', 'loop', 'single', 'shuffle'].includes(value);
 const isTaskbarPlaylistId = value => typeof value === 'string' && /^(?:[a-zA-Z0-9_-]{1,80}|netease:[0-9]{1,30})$/.test(value);
 
-function safeCover(input) {
-  if (typeof input !== 'string' || input.length > 2000) return '';
+function taskbarCover(input) {
+  if (typeof input !== 'string' || input.length > 2000) return null;
   try {
     const url = new URL(input.startsWith('//') ? `https:${input}` : input);
     if (url.protocol === 'http:') url.protocol = 'https:';
-    return url.protocol === 'https:' && !url.username && !url.password && !url.port &&
-      (url.hostname.endsWith('.hdslb.com') || url.hostname.endsWith('.biliimg.com') || url.hostname.endsWith('.music.126.net')) ? url.href : '';
-  } catch { return ''; }
+    if (url.protocol !== 'https:' || url.username || url.password || url.port) return null;
+    const { hostname, pathname } = url;
+    const artwork = { url: url.href };
+    if (/\.(?:hdslb\.com|biliimg\.com)$/.test(hostname)) return { ...artwork, referer: 'https://www.bilibili.com/' };
+    if (hostname.endsWith('.music.126.net')) return { ...artwork, referer: 'https://music.163.com/' };
+    if (/\.(?:douyinpic\.com|douyincdn\.com|byteimg\.com)$/.test(hostname)) return { ...artwork, referer: 'https://www.douyin.com/' };
+    if (hostname === 'y.gtimg.cn' && pathname.startsWith('/music/photo_new/')) return { ...artwork, referer: 'https://y.qq.com/' };
+  } catch { /* Invalid URL. */ }
+  return null;
 }
+
+const safeCover = input => taskbarCover(input)?.url ?? '';
 
 function normalizeTaskbarState(input) {
   const state = input && typeof input === 'object' ? input : {};
@@ -19,7 +27,8 @@ function normalizeTaskbarState(input) {
   const duration = Math.max(0, finite(state.duration));
   const playlists = Array.isArray(state.playlists) ? state.playlists.slice(0, 10000)
     .filter(list => list && isTaskbarPlaylistId(list.id) && typeof list.name === 'string')
-    .map(({ id, name, count }) => ({ id, name: name.slice(0, 80), count: Math.max(0, Math.min(10000, Math.floor(finite(count)))) })) : [];
+    .map(({ id, name, count }) => ({ id, name: name.slice(0, 80),
+      ...(count === undefined ? {} : { count: Math.max(0, Math.min(10000, Math.floor(finite(count)))) }) })) : [];
   return {
     title: typeof state.title === 'string' ? state.title.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 300) : '',
     cover: safeCover(state.cover),
@@ -41,8 +50,9 @@ function normalizeTaskbarState(input) {
     playMode: isPlayMode(state.playMode) ? state.playMode : null,
     playlists,
     playlistId: playlists.some(list => list.id === state.playlistId) ? state.playlistId : '',
-    lyricSongId: state.available === true && typeof state.lyricSongId === 'string' && /^[1-9]\d{0,16}$/.test(state.lyricSongId) &&
-      Number.isSafeInteger(Number(state.lyricSongId)) ? state.lyricSongId : '',
+    lyricSongId: state.available === true && typeof state.lyricSongId === 'string' &&
+      (/^qqmusic:[A-Za-z0-9]{14}$/.test(state.lyricSongId) ||
+        /^[1-9]\d{0,16}$/.test(state.lyricSongId) && Number.isSafeInteger(Number(state.lyricSongId))) ? state.lyricSongId : '',
   };
 }
 
@@ -52,8 +62,8 @@ function createTaskbarController(window, { icons, dispatch, preview, platform = 
   let disposed = false;
   let appearance = dark ? 'dark' : 'light';
   const currentIcons = () => icons[appearance] || icons;
-  const enabled = (action) => !state.locked && (action === 'toggle'
-    ? state.available : action === 'previous' ? state.canPrevious : state.canNext);
+  const enabled = action => action === 'toggle' ? !state.locked && state.available
+    : (!state.locked || state.loading && isPlayMode(state.playMode)) && (action === 'previous' ? state.canPrevious : state.canNext);
   const click = (action) => () => {
     if (!disposed && !window.isDestroyed() && enabled(action)) dispatch(action);
   };
@@ -61,8 +71,7 @@ function createTaskbarController(window, { icons, dispatch, preview, platform = 
 
   function apply(force = false) {
     if (disposed || window.isDestroyed()) return;
-    const { title: name, cover, playing, available, canPrevious, canNext, locked } = state;
-    const key = JSON.stringify({ title: name, cover, playing, available, canPrevious, canNext, locked });
+    const key = JSON.stringify([state.title, state.cover, state.playing, enabled('previous'), enabled('toggle'), enabled('next')]);
     if (!force && key === applied) return;
     const title = state.title ? `${state.title} - kilikili` : 'kilikili';
     window.setTitle(title);
@@ -96,7 +105,11 @@ function createTaskbarController(window, { icons, dispatch, preview, platform = 
       applied = '';
       apply(true);
     },
-    reset() { state = { ...emptyState }; apply(); },
+    reset(loading = false) {
+      const { canPrevious, canNext, playMode } = state;
+      state = loading ? { ...emptyState, canPrevious, canNext, playMode, loading, locked: true } : { ...emptyState };
+      apply();
+    },
     dispose() {
       disposed = true;
       preview?.dispose();
@@ -106,4 +119,4 @@ function createTaskbarController(window, { icons, dispatch, preview, platform = 
   };
 }
 
-module.exports = { createTaskbarController, normalizeTaskbarState, safeCover, isPlayMode, isTaskbarPlaylistId };
+module.exports = { createTaskbarController, normalizeTaskbarState, safeCover, taskbarCover, isPlayMode, isTaskbarPlaylistId };

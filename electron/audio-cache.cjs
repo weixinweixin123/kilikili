@@ -10,13 +10,14 @@ const MAX_LIMIT_MB = 100 * 1024;
 const validLimitMb = value => Number.isInteger(value) && value >= 1 && value <= MAX_LIMIT_MB;
 
 // Only complete files enter the index. All mutations run in order, including clear.
-function createAudioCache({ directory, canonicalVideoUrl, transfer, limitBytes = DEFAULT_LIMIT, now = Date.now, shouldSkip = async () => false }) {
+function createAudioCache({ directory, canonicalVideoUrl, transfer, acceptsLegacyVideo = () => false,
+  limitBytes = DEFAULT_LIMIT, now = Date.now, shouldSkip = async () => false }) {
   const entries = new Map();
   const failures = new Map();
   let pinned = '', pending = [], active, disposed = false, clearing = false, generation = 0;
   let tail = Promise.resolve();
   const key = url => createHash('sha256').update(url).digest('hex');
-  const file = url => path.join(directory, `${key(url)}.m4a`);
+  const file = (url, legacyVideo = false) => path.join(directory, `${key(url)}.${legacyVideo ? 'mp4' : 'm4a'}`);
   const indexPath = path.join(directory, 'index.json');
   const ready = (async () => {
     await fs.mkdir(directory, { recursive: true });
@@ -25,14 +26,19 @@ function createAudioCache({ directory, canonicalVideoUrl, transfer, limitBytes =
     for (const item of Array.isArray(saved?.entries) ? saved.entries : []) {
       const url = canonicalVideoUrl(item?.url);
       if (!url || url !== item.url || !Number.isFinite(item.used) || item.discard) continue;
-      const stat = await fs.lstat(file(url)).catch(() => null);
-      if (stat?.isFile() && stat.size > 0 && stat.size <= limitBytes && stat.size === item.bytes) {
-        entries.set(url, { url, bytes: stat.size, used: item.used });
+      const validFile = async legacyVideo => {
+        const stat = await fs.lstat(file(url, legacyVideo)).catch(() => null);
+        return stat?.isFile() && stat.size > 0 && stat.size <= limitBytes && stat.size === item.bytes;
+      };
+      if (await validFile(false)) {
+        entries.set(url, { url, bytes: item.bytes, used: item.used });
+      } else if (acceptsLegacyVideo(url) && await validFile(true)) {
+        entries.set(url, { url, bytes: item.bytes, used: item.used, legacyVideo: true });
       }
     }
-    const known = new Set([...entries.keys()].map(url => path.basename(file(url))));
+    const known = new Set([...entries.values()].map(entry => path.basename(file(entry.url, entry.legacyVideo))));
     for (const name of await fs.readdir(directory)) {
-      if (/^[a-f0-9]{64}\.m4a(?:\.[a-zA-Z0-9-]+\.part)?$/.test(name) && !known.has(name)) {
+      if (/^[a-f0-9]{64}\.(?:m4a|mp4)(?:\.[a-zA-Z0-9-]+\.part(?:\.m4a)?)?$/.test(name) && !known.has(name)) {
         await fs.unlink(path.join(directory, name)).catch(() => {});
       }
     }
@@ -51,7 +57,7 @@ function createAudioCache({ directory, canonicalVideoUrl, transfer, limitBytes =
   }
   const stats = () => ({ bytes: bytes(), count: entries.size, limitBytes, active: active?.url || '' });
   async function remove(url) {
-    await fs.unlink(file(url)).catch(error => { if (error.code !== 'ENOENT') throw error; });
+    await fs.unlink(file(url, entries.get(url)?.legacyVideo)).catch(error => { if (error.code !== 'ENOENT') throw error; });
     entries.delete(url);
   }
   async function trim() {
@@ -114,7 +120,8 @@ function createAudioCache({ directory, canonicalVideoUrl, transfer, limitBytes =
       return serial(async () => {
         if (!url || disposed) return null;
         const entry = entries.get(url);
-        const stat = entry && await fs.lstat(file(url)).catch(() => null);
+        const cachedFile = entry && file(url, entry.legacyVideo);
+        const stat = cachedFile && await fs.lstat(cachedFile).catch(() => null);
         if (!entry || entry.discard || !stat?.isFile() || stat.size !== entry.bytes) {
           if (entry && !entry.discard) { entries.delete(url); await save(); }
           return null;
@@ -122,7 +129,7 @@ function createAudioCache({ directory, canonicalVideoUrl, transfer, limitBytes =
         pinned = url;
         entry.used = now();
         await save();
-        return file(url);
+        return cachedFile;
       });
     },
     async release() {

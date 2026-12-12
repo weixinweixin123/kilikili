@@ -2,10 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { createRequire } from 'node:module';
-import { canonicalVideoUrl } from '../shared/library.mjs';
+import { canonicalVideoUrl, canonicalWebVideoUrl } from '../shared/library.mjs';
 import { isBilibiliUrl } from '../shared/bilibili.mjs';
+import { isDouyinUrl, leavesDouyinPage } from '../shared/douyin.mjs';
 const { createListeningBrowser } = createRequire(import.meta.url)('../electron/listening-browser.cjs');
-function fixture(onActivate = () => {}) {
+function fixture(onActivate = () => {}, { allowed = isBilibiliUrl, videoUrl = canonicalVideoUrl, onLeave, leavesPage } = {}) {
   const states = [], selected = [], calls = [];
   const wc = new EventEmitter();
   let current = '', destroyed = false;
@@ -16,17 +17,82 @@ function fixture(onActivate = () => {}) {
     getURL: () => current,
     loadURL: async url => { calls.push(['load', url]); current = url; wc.emit('did-stop-loading'); },
     reload: () => calls.push(['reload']), close: () => { destroyed = true; calls.push(['close']); },
-    navigationHistory: { canGoBack: () => true, goBack: () => calls.push(['back']) },
+    navigationHistory: { canGoBack: () => true, goBack: () => calls.push(['back']), getActiveIndex: () => 0 },
   });
   const view = { webContents: wc, setVisible: value => calls.push(['visible', value]) };
   let created = 0;
   const browser = createListeningBrowser({ createView: () => { created++; return view; }, attach: () => {},
-    allowed: isBilibiliUrl, videoUrl: canonicalVideoUrl, onSelect: url => selected.push(url),
-    onState: state => states.push(state), onChange: () => {}, onActivate });
+    allowed, videoUrl, onSelect: url => selected.push(url),
+    onState: state => states.push(state), onChange: () => {}, onActivate, onLeave, leavesPage });
   return { browser, wc, calls, selected, states, count: () => created };
 }
 const search = 'https://search.bilibili.com/all?keyword=music';
 const video = 'https://www.bilibili.com/video/av202/';
+
+test('leaving a visible Douyin page reports the last browse URL once, even after a temporary overlay', async t => {
+  const pages = [];
+  const { browser } = fixture(undefined, { allowed: isDouyinUrl, videoUrl: canonicalWebVideoUrl, onLeave: url => pages.push(url) });
+  t.after(() => browser.close());
+  const url = 'https://www.douyin.com/user/self?showTab=favorite_collection';
+  await browser.open(url);
+  browser.setPageVisible(false, false);
+  assert.deepEqual(pages, []);
+  browser.setPageVisible(false);
+  browser.hide();
+  assert.deepEqual(pages, [url]);
+  browser.back();
+  await browser.open('https://www.douyin.com/video/7321000000000000001');
+  assert.deepEqual(pages, [url, url]);
+});
+
+test('switching the same browser from Douyin to Bilibili checks collections once', async t => {
+  const pages = [];
+  const favorites = 'https://www.douyin.com/user/self?showTab=favorite_collection';
+  const douyinSearch = 'https://www.douyin.com/search/music?type=video';
+  const { browser, wc } = fixture(undefined, {
+    allowed: url => isBilibiliUrl(url) || isDouyinUrl(url),
+    videoUrl: canonicalWebVideoUrl,
+    onLeave: url => { if (isDouyinUrl(url)) pages.push(url); },
+    leavesPage: leavesDouyinPage,
+  });
+  t.after(() => browser.close());
+
+  await browser.open(douyinSearch);
+  wc.emit('did-navigate-in-page', {}, favorites, true);
+  assert.deepEqual(pages, []);
+  await browser.open(search);
+  wc.emit('did-navigate', {}, search);
+  browser.setPageVisible(false);
+  assert.deepEqual(pages, [favorites]);
+
+  await browser.open(favorites);
+  wc.emit('did-navigate', {}, search);
+  browser.hide();
+  assert.deepEqual(pages, [favorites, favorites]);
+
+  await browser.open(favorites);
+  browser.setPageVisible(false);
+  await browser.open(search);
+  assert.deepEqual(pages, [favorites, favorites, favorites]);
+});
+
+test('changing Douyin profile tabs checks favorites without waiting to leave the site', async t => {
+  const pages = [];
+  const favorites = 'https://www.douyin.com/user/self?showTab=favorite_collection';
+  const collectionSubpage = favorites + '&from_tab_name=main';
+  const posts = 'https://www.douyin.com/user/self?showTab=post';
+  const { browser, wc } = fixture(undefined, { allowed: isDouyinUrl, videoUrl: canonicalWebVideoUrl,
+    leavesPage: leavesDouyinPage, onLeave: url => pages.push(url) });
+  t.after(() => browser.close());
+
+  await browser.open(favorites);
+  wc.emit('did-navigate-in-page', {}, collectionSubpage, true);
+  wc.emit('did-navigate-in-page', {}, posts, false);
+  assert.deepEqual(pages, []);
+  wc.emit('did-navigate-in-page', {}, posts, true);
+  assert.deepEqual(pages, [collectionSubpage]);
+  assert.equal(browser.active, true);
+});
 test('search pagination back and reload reuse a muted browser without selecting or resetting playback', async () => {
   const { browser, calls, selected, count } = fixture();
   await browser.open(search);
@@ -92,6 +158,74 @@ test('leaving playback emits once per browser activation, including hidden back 
   browser.close();
   assert.equal(await browser.open(search), false);
   assert.equal(activations, 3);
+});
+
+test('Douyin search opens an in-page video once and returns to the same results', async t => {
+  const results = 'https://www.douyin.com/search/music?type=video';
+  const first = '7580653655075990790', second = '7580653655075990791';
+  const { browser, wc, calls, selected } = fixture(undefined, { allowed: isDouyinUrl, videoUrl: canonicalWebVideoUrl });
+  t.after(() => browser.close());
+  await browser.open(results);
+  wc.navigationHistory.getActiveIndex = () => 1;
+  wc.navigationHistory.getEntryAtIndex = index => index === 0 ? { url: results } : null;
+  wc.emit('did-navigate-in-page', {}, results + '&modal_id=' + first, false);
+  assert.deepEqual(selected, []);
+  wc.emit('did-navigate-in-page', {}, results + '&modal_id=' + first, true);
+  assert.deepEqual(selected, ['https://www.douyin.com/video/' + first]);
+  assert.deepEqual(calls.at(-1), ['back']);
+  assert.equal(browser.active, false);
+
+  wc.emit('did-navigate-in-page', {}, results + '&modal_id=' + second, true);
+  wc.popup({ url: 'https://www.douyin.com/video/' + second });
+  assert.equal(selected.length, 1, 'a hidden results page cannot change the playing video');
+  browser.back();
+  assert.equal(browser.active, true);
+  wc.navigationHistory.getActiveIndex = () => 0;
+  wc.emit('did-navigate-in-page', {}, results + '&modal_id=' + second, true);
+  assert.deepEqual(selected, [first, second].map(id => 'https://www.douyin.com/video/' + id));
+  assert.deepEqual(calls.at(-1), ['load', results], 'a replaced history entry reloads the same search');
+});
+
+test('returning from a video only reopens hidden results from the same platform', async t => {
+  const douyinSearch = 'https://www.douyin.com/search/music?type=video';
+  const { browser, calls } = fixture(undefined, {
+    allowed: url => isBilibiliUrl(url) || isDouyinUrl(url),
+    videoUrl: canonicalWebVideoUrl,
+  });
+  t.after(() => browser.close());
+
+  await browser.open(search);
+  browser.hide();
+  assert.equal(browser.back(isDouyinUrl), false);
+  assert.equal(browser.active, false);
+  assert.equal(browser.back(isBilibiliUrl), true);
+  assert.equal(browser.active, true);
+
+  await browser.open(douyinSearch);
+  assert.equal(browser.back(isBilibiliUrl), true, 'an already visible browser still navigates its own history');
+  assert.deepEqual(calls.at(-1), ['back']);
+  browser.hide();
+  assert.equal(browser.back(isBilibiliUrl), false);
+  assert.equal(browser.back(isDouyinUrl), true);
+});
+
+test('a delayed Douyin share cannot select a video after leaving the video view', async t => {
+  const { browser, selected } = fixture(undefined, { allowed: isDouyinUrl, videoUrl: canonicalWebVideoUrl });
+  t.after(() => browser.close());
+  const video = 'https://www.douyin.com/video/7321000000000000001';
+  const resolution = Promise.withResolvers();
+  const opening = browser.openResolved(() => resolution.promise);
+  browser.cancelPendingOpen();
+  resolution.resolve(video);
+  assert.equal(await opening, false);
+  assert.deepEqual(selected, []);
+
+  const obsolete = Promise.withResolvers();
+  const olderOpening = browser.openResolved(() => obsolete.promise);
+  assert.equal(await browser.openResolved(async () => video), true);
+  obsolete.reject(new Error('抖音分享链接解析失败'));
+  assert.equal(await olderOpening, false);
+  assert.deepEqual(selected, [video]);
 });
 
 function idleFixture(t) {

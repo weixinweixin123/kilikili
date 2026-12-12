@@ -1,4 +1,6 @@
-import { canonicalVideoUrl, editTrackFields, libraryTrackEdits, MAX_PLAYLIST_TRACKS, nextTrackIndex, normalizeTrack, reorderTracks, trackIdentity, TRASH_PLAYLIST_ID } from './library.mjs';
+import { normalizePlaybackRate } from './playback-rate.mjs';
+import { applyTrackEdits, canonicalWebVideoUrl, libraryTrackEdits, MAX_PLAYLIST_TRACKS, nextTrackIndex, normalizeTrack, reorderTracks, trackIdentity, TRASH_PLAYLIST_ID } from './library.mjs';
+import { qqMusicPlaylistId, qqMusicSongId } from './qqmusic.mjs';
 
 const MAX_RECENT_PLAYLISTS = 200;
 export const MULTI_PLAYLIST_QUEUE_ID = 'mix:playlists';
@@ -11,7 +13,7 @@ export const PLAYBACK_HISTORY_ID = 'history:playback';
 export function normalizePlaylistOrigin(value) {
   const id = typeof value?.id === 'string' ? value.id.slice(0, 80) : '';
   const name = typeof value?.name === 'string' ? value.name.trim().slice(0, 200) : '';
-  return id && name && !['queue', 'netease-search', MULTI_PLAYLIST_QUEUE_ID, TRASH_PLAYLIST_ID, PLAYBACK_HISTORY_ID].includes(id)
+  return id && name && !['queue', 'netease-search', 'qqmusic-search', MULTI_PLAYLIST_QUEUE_ID, TRASH_PLAYLIST_ID, PLAYBACK_HISTORY_ID].includes(id)
     ? { id, name } : null;
 }
 
@@ -67,7 +69,52 @@ export function upcomingTrackIndex(queue, mode, { automatic = false, random = Ma
   return nextTrackIndex(queue.tracks, queue.index, mode, { automatic, random });
 }
 
-/** @typedef {{playlistId: string, playlistOrigin?: PlaylistOrigin | null, origins?: PlaylistOrigins, tracks: import('./library.mjs').VideoTrack[], index: number, past: number[], nextUrl?: string, shuffleSeen?: string[], neteasePageUrls?: string[]}} ListeningQueue */
+/** @typedef {{source: 'account', accountId: string} | {source: 'public' | 'followed'}} QQMusicPageSource */
+/** @typedef {QQMusicPageSource & {urls: string[]}} QQMusicPage */
+/** @typedef {{playlistId: string, playlistOrigin?: PlaylistOrigin | null, origins?: PlaylistOrigins, tracks: import('./library.mjs').VideoTrack[], index: number, past: number[], nextUrl?: string, shuffleSeen?: string[], neteasePageUrls?: string[], qqMusicPage?: QQMusicPage}} ListeningQueue */
+/** @typedef {'history'|'random'} ShufflePrevious */
+/** @typedef {'order'|'loop'|'single'|'shuffle'} QueuePlayMode */
+
+/** @param {unknown} value @returns {ShufflePrevious} */
+export function normalizeShufflePrevious(value) {
+  return value === 'random' ? 'random' : 'history';
+}
+
+/** @param {ListeningQueue} queue @param {number} index @param {string} playedUrl */
+export function queuePastAfterSelection(queue, index, playedUrl) {
+  return index !== queue.index && queue.tracks[queue.index]?.url === playedUrl && queue.past.at(-1) !== queue.index
+    ? [...queue.past, queue.index].slice(-500) : queue.past;
+}
+
+/** @param {ListeningQueue} queue @param {QueuePlayMode} mode
+ * @param {{direction: number, automatic?: boolean, shufflePrevious: ShufflePrevious,
+ *   playedUrl: string, useHistoryOutsideShuffle?: boolean, next?: (queue: ListeningQueue, automatic: boolean) => number,
+ *   random?: () => number}} options */
+export function advanceListeningQueue(queue, mode, { direction, automatic = false, shufflePrevious, playedUrl,
+  useHistoryOutsideShuffle = true, random = Math.random,
+  next = (value, autoplay) => upcomingTrackIndex(value, mode, { automatic: autoplay, random }) }) {
+  const shuffle = mode === 'shuffle';
+  const backwards = direction < 0;
+  const randomBackwards = backwards && shuffle && shufflePrevious === 'random';
+  let pastEnd = queue.past.length;
+  if (backwards && shuffle && !randomBackwards) {
+    while (pastEnd > 0 && queue.past[pastEnd - 1] === queue.index) pastEnd--;
+  }
+  const fromHistory = backwards && !randomBackwards && (shuffle || useHistoryOutsideShuffle) && pastEnd > 0;
+  const scheduled = queue.tracks.findIndex(track => track.url === queue.nextUrl);
+  const index = fromHistory ? queue.past[pastEnd - 1]
+    : !backwards ? next(queue, automatic)
+    : randomBackwards && queue.tracks.length > 1 ? upcomingTrackIndex({ ...queue, nextUrl: undefined }, mode, { random })
+    : shuffle ? -1 : nextTrackIndex(queue.tracks, queue.index, mode, { direction, automatic });
+  if (index === undefined || !queue.tracks[index]) return null;
+  const draw = randomBackwards || (!backwards && (scheduled !== index || scheduled < 0));
+  return {
+    ...selectQueueTrack(queue, index, shuffle, draw),
+    past: fromHistory ? queue.past.slice(0, pastEnd - 1)
+      : !backwards || randomBackwards ? queuePastAfterSelection(queue, index, playedUrl) : queue.past,
+    nextUrl: index === scheduled && !(shuffle && backwards) ? undefined : queue.nextUrl,
+  };
+}
 
 /** @param {ListeningQueue} queue @param {number} [index] */
 export function queuePlaylistOrigin(queue, index = queue.index) {
@@ -114,15 +161,38 @@ export function nextAfterUnavailable(queue, mode, failed, random = Math.random) 
   return -1;
 }
 
-/** @param {ListeningQueue} queue @param {import('./library.mjs').VideoTrack[]} tracks */
-export function expandNeteaseQueue(queue, tracks) {
-  const known = new Set([...queue.tracks.map(track => track.url), ...(queue.neteasePageUrls ?? [])]);
+/** @param {ListeningQueue} queue @param {import('./library.mjs').VideoTrack[]} tracks @param {string[]} pageUrls */
+function expandPlaylistQueue(queue, tracks, pageUrls) {
+  const known = new Set([...queue.tracks.map(track => track.url), ...pageUrls]);
   const additional = tracks.filter(track => {
     if (known.has(track.url)) return false;
     known.add(track.url);
     return true;
   });
-  return { ...queue, tracks: [...queue.tracks, ...additional].slice(0, MAX_PLAYLIST_TRACKS), neteasePageUrls: undefined };
+  return [...queue.tracks, ...additional].slice(0, MAX_PLAYLIST_TRACKS);
+}
+
+/** @param {ListeningQueue} queue @param {import('./library.mjs').VideoTrack[]} tracks */
+export function expandNeteaseQueue(queue, tracks) {
+  return { ...queue, tracks: expandPlaylistQueue(queue, tracks, queue.neteasePageUrls ?? []), neteasePageUrls: undefined };
+}
+
+/** @param {ListeningQueue} queue @param {import('./library.mjs').VideoTrack[]} tracks */
+export function expandQQMusicQueue(queue, tracks) {
+  if (!queue.qqMusicPage) return queue;
+  return { ...queue, tracks: expandPlaylistQueue(queue, tracks, queue.qqMusicPage.urls), qqMusicPage: undefined };
+}
+
+/** @param {any} page @returns {QQMusicPage | undefined} */
+function normalizeQQMusicPage(page) {
+  if (!Array.isArray(page?.urls)) return undefined;
+  const urls = [...new Set(/** @type {unknown[]} */ (page.urls).slice(0, 50).map(trackIdentity).filter(qqMusicSongId))];
+  if (!urls.length) return undefined;
+  if (page.source === 'public' || page.source === 'followed') return { source: page.source, urls };
+  if (page.source === 'account' && typeof page.accountId === 'string' && /^[1-9]\d{0,17}$/.test(page.accountId)) {
+    return { source: 'account', accountId: page.accountId, urls };
+  }
+  return undefined;
 }
 
 /** @param {any} value @returns {ListeningQueue | null} */
@@ -147,6 +217,7 @@ export function normalizeQueue(value) {
     .slice(0, MAX_PLAYLIST_TRACKS).map(trackIdentity).filter(url => seen.has(url)))] : [];
   const neteasePageUrls = /^netease:[0-9]+$/.test(playlistId) && Array.isArray(value.neteasePageUrls)
     ? [...new Set(/** @type {unknown[]} */ (value.neteasePageUrls).slice(0, 50).map(trackIdentity).filter(url => url.startsWith('kilikili-netease:')))] : [];
+  const qqMusicPage = qqMusicPlaylistId(playlistId) ? normalizeQQMusicPage(value.qqMusicPage) : undefined;
   return {
     playlistId,
     ...(playlistOrigin ? { playlistOrigin } : {}),
@@ -160,6 +231,7 @@ export function normalizeQueue(value) {
     ...(seen.has(trackIdentity(value.nextUrl)) ? { nextUrl: trackIdentity(value.nextUrl) } : {}),
     ...(shuffleSeen.length ? { shuffleSeen } : {}),
     ...(neteasePageUrls.length ? { neteasePageUrls } : {}),
+    ...(qqMusicPage ? { qqMusicPage } : {}),
   };
 }
 
@@ -194,11 +266,9 @@ export function syncQueueTrackEdits(queue, library) {
   const edits = libraryTrackEdits(library);
   let changed = false;
   const tracks = queue.tracks.map(track => {
-    const fields = edits.get(track.url);
-    if (!fields || ((fields.title === undefined || track.title === fields.title && track.customTitle) &&
-        (fields.artist === undefined || track.artist === fields.artist && track.customArtist))) return track;
-    changed = true;
-    return editTrackFields(track, fields);
+    const next = applyTrackEdits(track, edits);
+    if (next !== track) changed = true;
+    return next;
   });
   return changed ? { ...queue, tracks } : queue;
 }
@@ -216,8 +286,8 @@ export function enqueueNext(queue, track) {
 
 /** Play one song in a mixed queue, inserting it after the current song if needed.
  * @param {ListeningQueue} queue @param {import('./library.mjs').VideoTrack} track
- * @param {boolean} shuffle */
-export function playTrackInMixedQueue(queue, track, shuffle) {
+ * @param {boolean} shuffle @param {string} [playedUrl] */
+export function playTrackInMixedQueue(queue, track, shuffle, playedUrl = queue.tracks[queue.index]?.url) {
   const urls = new Set([track.url, ...(track.aliases ?? [])]);
   const existing = queue.tracks.findIndex(item => urls.has(item.url) || item.aliases?.some(url => urls.has(url)));
   const next = existing < 0 ? enqueueNext(queue, track) : queue;
@@ -225,7 +295,7 @@ export function playTrackInMixedQueue(queue, track, shuffle) {
   const selected = selectQueueTrack(next, index, shuffle);
   return {
     ...selected,
-    past: index === queue.index ? next.past : [...next.past, next.index].slice(-500),
+    past: queuePastAfterSelection(next, index, playedUrl),
     nextUrl: queue.nextUrl === selected.tracks[index].url ? undefined : queue.nextUrl,
   };
 }
@@ -234,14 +304,21 @@ export function playTrackInMixedQueue(queue, track, shuffle) {
 export function normalizeWorkspace(value) {
   const track = normalizeTrack(value?.playback?.track);
   const time = value?.playback?.time;
+  const { accountId, playlistId } = value?.qqAccountPlaylist ?? {};
+  const qqAccountPlaylist = value?.mode === 'listen' && value.listenPage === 'qqmusic' &&
+    typeof accountId === 'string' && /^[1-9]\d{0,17}$/.test(accountId) &&
+    typeof playlistId === 'string' && qqMusicPlaylistId(`qqmusic-${playlistId}`) ? { accountId, playlistId } : undefined;
   return {
     version: 1,
     mode: value?.mode === 'listen' ? 'listen' : 'karaoke',
-    listenPage: ['video', 'netease', 'stats'].includes(value?.listenPage) ? value.listenPage : 'playlist',
+    listenPage: ['video', 'netease', 'qqmusic', 'stats'].includes(value?.listenPage) ? value.listenPage : 'playlist',
     selectedPlaylistId: typeof value?.selectedPlaylistId === 'string' ? value.selectedPlaylistId.slice(0, 80) : 'favorites',
+    ...(qqAccountPlaylist ? { qqAccountPlaylist } : {}),
     playMode: ['order', 'loop', 'single', 'shuffle'].includes(value?.playMode) ? value.playMode : 'order',
     queue: normalizeQueue(value?.queue),
-    playback: track && (value?.mode === 'listen' || canonicalVideoUrl(track.url))
+    ...(Number.isSafeInteger(value?.playbackUpdatedAt) && value.playbackUpdatedAt > 0 ? { playbackUpdatedAt: value.playbackUpdatedAt } : {}),
+    ...(normalizePlaybackRate(value?.rate) === undefined ? {} : { rate: normalizePlaybackRate(value.rate) }),
+    playback: track && (value?.mode === 'listen' || canonicalWebVideoUrl(track.url))
       ? { track, time: Number.isFinite(time) ? Math.max(0, Math.min(track.duration || 86400, time)) : 0 } : null,
     recentPlaylistIds: Array.isArray(value?.recentPlaylistIds) ? [...new Set(/** @type {unknown[]} */ (value.recentPlaylistIds)
       .slice(0, MAX_RECENT_PLAYLISTS).filter(id => typeof id === 'string' && id !== TRASH_PLAYLIST_ID &&

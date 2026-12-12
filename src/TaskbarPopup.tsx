@@ -7,6 +7,7 @@ import { TaskbarSpectrum } from './TaskbarSpectrum';
 import { stepVolume, useRangeWheel } from './useRangeWheel';
 import { fontStack } from '../shared/fonts.mjs';
 import { activeLyricIndex, prepareLyrics } from '../shared/lyrics.mjs';
+import { qqMusicPlaylistId } from '../shared/qqmusic.mjs';
 import type { TaskbarPopupState, TaskbarPopupWidget, TaskbarRequest } from './types';
 import './taskbar-popup.css';
 
@@ -177,13 +178,13 @@ export function TaskbarPopup() {
       wheelEnabled={state.wheelControls} onSeek={value => request('seek', value)} />
     <footer className="taskbar-popup-controls">
       <div className="taskbar-popup-transport">
-        <button className="icon-button" aria-label="上一首" title="上一首" disabled={!state.canPrevious || state.locked}
+        <button className="icon-button" aria-label="上一首" title="上一首" disabled={!state.canPrevious || state.locked && !state.loading}
           onClick={() => void request('previous')}><SkipBack size={17} /></button>
         <button className="play-button" aria-label={state.playing ? '暂停' : '播放'} title={state.playing ? '暂停' : '播放'}
           disabled={!state.available || state.locked} onClick={() => void request('toggle')}>
           {state.playing ? <Pause size={17} fill="currentColor" /> : <Play size={17} fill="currentColor" />}
         </button>
-        <button className="icon-button" aria-label="下一首" title="下一首" disabled={!state.canNext || state.locked}
+        <button className="icon-button" aria-label="下一首" title="下一首" disabled={!state.canNext || state.locked && !state.loading}
           onClick={() => void request('next')}><SkipForward size={17} /></button>
       </div>
       <div className="taskbar-popup-volume">
@@ -209,11 +210,13 @@ export function TaskbarPopup() {
     {widget === 'playlists' && <section className="taskbar-popup-widget taskbar-popup-playlists" aria-label="歌单切换">
       {state.playlists?.length ? state.playlists.map(list => {
         const active = list.id === state.playlistId;
-        const cloud = list.id.startsWith('netease:');
-        return <button key={list.id} type="button" aria-pressed={active} title={cloud ? `网易云 · ${list.name}` : list.name} disabled={!list.count || state.locked}
+        const qqMusic = Boolean(qqMusicPlaylistId(list.id));
+        const provider = list.id.startsWith('netease:') ? '网易云' : qqMusic ? 'QQ 音乐' : '';
+        const canPlay = list.count === undefined ? qqMusic : list.count > 0;
+        return <button key={list.id} type="button" aria-pressed={active} title={provider ? `${provider} · ${list.name}` : list.name} disabled={!canPlay || state.locked && !state.loading}
           onClick={() => { if (!active || !state.available) void request('playlist', list.id); }}>
           {active ? <AudioLines size={14} aria-hidden="true" /> : <ListMusic size={14} aria-hidden="true" />}
-          <span>{list.name}</span><small>{cloud ? '网易云 · ' : ''}{list.count} 首</small>
+          <span>{list.name}</span><small>{provider ? provider + ' · ' : ''}{list.count === undefined ? '曲目数待确认' : `${list.count} 首`}</small>
         </button>;
       }) : <p>{state.playMode ? '没有可切换的歌单' : '切换到听歌模式后可使用歌单'}</p>}
     </section>}

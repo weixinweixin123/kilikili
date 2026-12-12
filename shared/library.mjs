@@ -1,15 +1,17 @@
+import { canonicalDouyinUrl, douyinCover } from './douyin.mjs';
 import { isBilibiliUrl } from './bilibili.mjs';
 import { neteaseCover, neteaseSongId } from './netease.mjs';
+import { qqMusicCover, qqMusicPlaylistId, qqMusicSongId, qqMusicSongUrl } from './qqmusic.mjs';
 
 export const MAX_PLAYLISTS = 100;
 export const MAX_PLAYLIST_TRACKS = 10000;
 export const MAX_TRASH_TRACKS = 5000;
 export const TRASH_PLAYLIST_ID = 'recycle-bin';
 
-/** @typedef {{url: string, title: string, artist: string, duration: number, cover: string, kind?: 'local'|'netease', localPath?: string, aliases?: string[], customTitle?: boolean, customArtist?: boolean}} VideoTrack */
+/** @typedef {{url: string, title: string, artist: string, duration: number, cover: string, kind?: 'local'|'netease'|'qqmusic', localPath?: string, aliases?: string[], customTitle?: boolean, customArtist?: boolean}} VideoTrack */
 /** @typedef {{id: string, name: string, tracks: VideoTrack[]}} Playlist */
 /** @typedef {{id: string, track: VideoTrack, playlistId: string, playlistName: string, index: number, deletedAt: number, previousUrl: string, nextUrl: string}} TrashEntry */
-/** @typedef {{version: 1, playlists: Playlist[], trash: TrashEntry[]}} MusicLibrary */
+/** @typedef {{version: 1, playlists: Playlist[], trash: TrashEntry[], trackEdits?: Record<string, TrackEdits>}} MusicLibrary */
 
 export function canonicalVideoUrl(input) {
   if (typeof input !== 'string') return '';
@@ -27,11 +29,15 @@ export function canonicalVideoUrl(input) {
   } catch { return ''; }
 }
 
+export const canonicalWebVideoUrl = input => canonicalVideoUrl(input) || canonicalDouyinUrl(input);
+
 export function canonicalTrackUrl(input) {
-  const video = canonicalVideoUrl(input);
+  const video = canonicalWebVideoUrl(input);
   if (video) return video;
   const netease = neteaseSongId(input);
   if (netease) return `kilikili-netease:${netease}`;
+  const qqMusic = qqMusicSongUrl(qqMusicSongId(input));
+  if (qqMusic) return qqMusic;
   if (typeof input !== 'string') return '';
   const match = input.trim().match(/^kilikili-local:([a-zA-Z0-9_-]{1,80})$/);
   return match ? `kilikili-local:${match[1]}` : '';
@@ -41,7 +47,12 @@ export function trackIdentity(input) {
   return canonicalTrackUrl(typeof input === 'string' ? input : input?.url);
 }
 
+export const isDouyinTrack = track => Boolean(canonicalDouyinUrl(typeof track === 'string' ? track : track?.url));
+export const isQQMusicTrack = track => Boolean(qqMusicSongId(typeof track === 'string' ? track : track?.url));
+export const hasTrackLyrics = track => track?.kind === 'netease' || track?.kind === 'qqmusic';
+export const isWebVideoTrack = track => Boolean(canonicalWebVideoUrl(typeof track === 'string' ? track : track?.url));
 export const isBilibiliTrack = track => Boolean(canonicalVideoUrl(typeof track === 'string' ? track : track?.url));
+export const isQqMusicTrack = track => Boolean(qqMusicSongId(typeof track === 'string' ? track : track?.url));
 
 /** @param {{url?: string, requestedUrl?: string, resolvedUrl?: string}} source */
 export function resolvedVideoUrl(source, expected) {
@@ -68,20 +79,23 @@ export function normalizeTrack(value) {
   if (!url) return null;
   const local = url.startsWith('kilikili-local:');
   const netease = url.startsWith('kilikili-netease:');
+  const douyin = isDouyinTrack(url);
+  const qqMusic = qqMusicSongId(url);
   if (local && (value?.kind !== 'local' || typeof value.localPath !== 'string' || !value.localPath.trim() || value.localPath.length > 4096)) return null;
   if (netease && value?.kind !== 'netease') return null;
   const title = typeof value.title === 'string' ? value.title.trim().slice(0, 300) : '';
   const page = input => new URL(input).searchParams.get('p') || '1';
-  const aliases = !local && !netease && Array.isArray(value.aliases) ? [...new Set(value.aliases.slice(0, 2)
+  const aliases = !local && !netease && !douyin && !qqMusic && Array.isArray(value.aliases) ? [...new Set(value.aliases.slice(0, 2)
     .map(canonicalVideoUrl).filter(alias => alias && alias !== url && page(alias) === page(url)))] : [];
   return {
-    url, title: title || (netease ? `网易云歌曲 ${neteaseSongId(url)}` : new URL(url).pathname.split('/')[2]),
+    url, title: title || (netease ? `网易云歌曲 ${neteaseSongId(url)}` : qqMusic ? `QQ 音乐歌曲 ${qqMusic}` : douyin ? `抖音视频 ${url.split('/').at(-1)}` : new URL(url).pathname.split('/')[2]),
     artist: typeof value.artist === 'string' ? value.artist.trim().slice(0, 100) : '',
     duration: Number.isFinite(value.duration) && value.duration > 0 ? Math.min(value.duration, 86400) : 0,
-    cover: netease ? neteaseCover(value.cover) : videoCover(value.cover),
+    cover: netease ? neteaseCover(value.cover) : qqMusic ? qqMusicCover(value.cover) : douyin ? douyinCover(value.cover) : videoCover(value.cover),
     ...(aliases.length ? { aliases } : {}),
     ...(local ? { kind: 'local', localPath: value.localPath.trim() } : {}),
     ...(netease ? { kind: 'netease' } : {}),
+    ...(qqMusic ? { kind: 'qqmusic' } : {}),
     ...(value.customTitle === true ? { customTitle: true } : {}),
     ...(value.customArtist === true ? { customArtist: true } : {}),
   };
@@ -106,19 +120,40 @@ export function findTrackInPlaylists(playlists, track, preferredPlaylistId = '')
 
 /** @param {MusicLibrary} library @param {string} id @param {string} name @param {VideoTrack[]} values */
 export function importNeteaseCollection(library, id, name, values) {
-  const importChunkSize = 500;
   if (!/^[1-9]\d{0,16}$/.test(id)) throw new Error('无效的网易云歌单 ID');
-  const tracks = values.map(normalizeTrack);
-  if (tracks.some(track => !track || track.kind !== 'netease')) throw new Error('网易云歌单包含无效歌曲');
-  const importedId = `netease-playlist-${id}`;
+  return importOnlineCollection(library, `netease-playlist-${id}`, name, values, 'netease', '网易云');
+}
+
+/** @param {MusicLibrary} library @param {Playlist & {partial?: boolean}} collection */
+export function importQQMusicCollection(library, collection) {
+  const id = qqMusicPlaylistId(collection.id);
+  if (!id) throw new Error('无效的 QQ 音乐歌单 ID');
+  if (collection.partial) throw new Error('QQ 音乐歌单未完整读取，请刷新后再导入');
+  return importOnlineCollection(library, `qqmusic-playlist-${id}`, collection.name, collection.tracks, 'qqmusic', 'QQ 音乐');
+}
+
+/** @param {MusicLibrary} library @param {string} importedId @param {string} name @param {VideoTrack[]} values
+ * @param {'netease' | 'qqmusic'} kind @param {string} platform */
+function importOnlineCollection(library, importedId, name, values, kind, platform) {
+  const importChunkSize = 500;
   const existingTracks = library.playlists.filter(list => list.id === importedId ||
     list.id.startsWith(`${importedId}-`) && /^\d+$/.test(list.id.slice(importedId.length + 1))).flatMap(list => list.tracks);
   // Reimport adds/refreshes cloud entries without deleting local additions or older snapshots.
-  const unique = [...new Map([...existingTracks, ...tracks.map(track => inheritTrackEdits(library, track))]
-    .map(track => [track.url, track])).values()];
+  const edits = libraryTrackEdits(library);
+  const importedTracks = values.map(value => {
+    const track = normalizeTrack(value);
+    if (!track || track.kind !== kind) throw new Error(`${platform}歌单包含无效歌曲`);
+    return applyTrackEdits(track, edits);
+  });
+  const importedByUrl = new Map(importedTracks.map(track => [track.url, track]));
+  const existingByUrl = new Map(existingTracks.map(track => [track.url, track]));
+  const unique = [
+    ...[...importedByUrl.values()].filter(track => !existingByUrl.has(track.url)),
+    ...[...existingByUrl.values()].map(track => importedByUrl.get(track.url) ?? track),
+  ];
   const count = Math.max(1, Math.ceil(unique.length / importChunkSize));
   const lists = Array.from({ length: count }, (_, index) => ({
-    id: `netease-playlist-${id}${index ? `-${index + 1}` : ''}`,
+    id: `${importedId}${index ? `-${index + 1}` : ''}`,
     name: `${name.slice(0, 65)}${count > 1 ? ` (${index + 1}/${count})` : ''}`,
     tracks: unique.slice(index * importChunkSize, (index + 1) * importChunkSize),
   }));
@@ -129,6 +164,28 @@ export function importNeteaseCollection(library, id, name, values) {
   const replacements = new Map(lists.map(list => [list.id, list]));
   return { ...library, playlists: [...library.playlists.map(list => replacements.get(list.id) || list),
     ...lists.filter(list => !existing.has(list.id))] };
+}
+
+/** @param {MusicLibrary} library @param {Playlist & {partial?: boolean}} result @param {boolean} [refreshOnly] */
+export function saveQQMusicPlaylist(library, result, refreshOnly = false) {
+  if (!qqMusicPlaylistId(result.id) || result.tracks.length > MAX_PLAYLIST_TRACKS) throw new Error('无效的 QQ 音乐歌单');
+  const previous = library.playlists.find(list => list.id === result.id);
+  if (refreshOnly && !previous) return library;
+  if (result.partial) {
+    if (previous) return library;
+    throw new Error('QQ 音乐歌单未完整读取，请刷新后再关注');
+  }
+  if (!previous && library.playlists.length >= MAX_PLAYLISTS) throw new Error('歌单数量已达上限');
+  const tracks = new Map();
+  const edits = libraryTrackEdits(library);
+  for (const track of result.tracks) {
+    const normalized = normalizeTrack(track);
+    if (!normalized || normalized.kind !== 'qqmusic') throw new Error('QQ 音乐歌单包含无效歌曲');
+    tracks.set(normalized.url, applyTrackEdits(normalized, edits));
+  }
+  const playlist = { id: result.id, name: result.name.trim().slice(0, 80) || 'QQ 音乐歌单', tracks: [...tracks.values()] };
+  if (previous && JSON.stringify(previous) === JSON.stringify(playlist)) return library;
+  return { ...library, playlists: previous ? library.playlists.map(item => item === previous ? playlist : item) : [...library.playlists, playlist] };
 }
 
 /** @param {VideoTrack} track @param {VideoTrack} metadata @returns {VideoTrack} */
@@ -166,6 +223,24 @@ export function reorderPlaylists(playlists, from, target, after = false) {
 }
 
 /** @typedef {{title?: string, artist?: string}} TrackEdits */
+export const trackEditFields = /** @type {const} */ (['title', 'artist']);
+export const MAX_TRACK_EDITS = 50000;
+
+/** @param {unknown} value @returns {Record<string, TrackEdits>} */
+export function normalizeTrackEdits(value) {
+  const result = {};
+  let count = 0;
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return result;
+  for (const [url, edit] of Object.entries(value)) {
+    if (!url || trackIdentity(url) !== url || !edit || typeof edit !== 'object') continue;
+    const title = typeof edit.title === 'string' ? edit.title.trim().slice(0, 300) : '';
+    const artist = typeof edit.artist === 'string' ? edit.artist.trim().slice(0, 100) : undefined;
+    if (!title && artist === undefined) continue;
+    result[url] = { ...(title ? { title } : {}), ...(artist !== undefined ? { artist } : {}) };
+    if (++count >= MAX_TRACK_EDITS) break;
+  }
+  return result;
+}
 /** @param {VideoTrack} track @param {TrackEdits} edits @returns {VideoTrack} */
 export function editTrackFields(track, edits) {
   return { ...track,
@@ -178,7 +253,9 @@ export function editTrackFields(track, edits) {
 export function editLibraryTrack(library, url, edits, aliases = []) {
   const identity = trackIdentity(url);
   if (!identity) return library;
-  const identities = new Set([identity, ...aliases.map(trackIdentity).filter(Boolean)]);
+  const [custom] = Object.values(normalizeTrackEdits({ [identity]: edits }));
+  if (!custom) return library;
+  const identities = new Set([identity, ...aliases.map(canonicalVideoUrl).filter(Boolean)]);
   for (const track of [...library.playlists.flatMap(playlist => playlist.tracks), ...library.trash.map(entry => entry.track)]) {
     if (identities.has(track.url) || track.aliases?.some(alias => identities.has(alias))) {
       for (const url of [track.url, ...track.aliases || []]) identities.add(url);
@@ -187,9 +264,12 @@ export function editLibraryTrack(library, url, edits, aliases = []) {
   const edit = track => {
     if (!identities.has(track.url) && !track.aliases?.some(alias => identities.has(alias))) return track;
     const aliases = [...new Set([...identities, ...track.aliases || []])].filter(alias => alias !== track.url).slice(0, 2);
-    return editTrackFields({ ...track, ...(track.kind !== 'local' && aliases.length ? { aliases } : {}) }, edits);
+    return editTrackFields({ ...track, ...(track.kind !== 'local' && aliases.length ? { aliases } : {}) }, custom);
   };
-  return { ...library,
+  const trackEdits = { ...library.trackEdits };
+  for (const url of identities) trackEdits[url] = { ...trackEdits[url], ...custom };
+  if (Object.keys(trackEdits).length > MAX_TRACK_EDITS) throw new Error('自定义歌曲信息已达容量上限');
+  return { ...library, trackEdits,
     playlists: library.playlists.map(playlist => ({ ...playlist, tracks: playlist.tracks.map(edit) })),
     trash: library.trash.map(entry => ({ ...entry, track: edit(entry.track) })),
   };
@@ -206,18 +286,32 @@ export function libraryTrackEdits(library) {
       for (const url of [track.url, ...track.aliases || []]) edits.set(url, current);
     }
   }
+  for (const [url, custom] of Object.entries(library.trackEdits ?? {})) {
+    edits.set(url, { ...edits.get(url), ...custom });
+  }
   return edits;
+}
+
+/** @param {VideoTrack} track @param {ReadonlyMap<string, TrackEdits>} edits */
+export function applyTrackEdits(track, edits) {
+  let { title, artist } = edits.get(track.url) ?? {};
+  for (const alias of track.aliases ?? []) {
+    const custom = edits.get(alias);
+    title ??= custom?.title;
+    artist ??= custom?.artist;
+  }
+  if ((title === undefined || track.customTitle && track.title === title) &&
+      (artist === undefined || track.customArtist && track.artist === artist)) return track;
+  return editTrackFields(track, { title, artist });
 }
 
 /** @param {MusicLibrary} library @param {VideoTrack} track @returns {VideoTrack} */
 export function inheritTrackEdits(library, track) {
-  const all = libraryTrackEdits(library);
-  const edits = all.get(track.url) || track.aliases?.map(alias => all.get(alias)).find(Boolean);
-  return edits ? editTrackFields(track, edits) : track;
+  return applyTrackEdits(track, libraryTrackEdits(library));
 }
 
-/** @param {VideoTrack[]} tracks @param {Partial<VideoTrack>[]} values */
-export function appendUniqueTracks(tracks, values) {
+/** @param {VideoTrack[]} tracks @param {Partial<VideoTrack>[]} values @param {{ atStart?: boolean }} options */
+export function insertUniqueTracks(tracks, values, { atStart = true } = {}) {
   const seen = new Set(tracks.map(track => track.url));
   const added = [];
   for (const value of values) {
@@ -228,7 +322,23 @@ export function appendUniqueTracks(tracks, values) {
     added.push(track);
   }
   if (tracks.length + added.length > MAX_PLAYLIST_TRACKS) throw new Error('目标歌单空间不足，请减少选择或新建歌单');
-  return { tracks: [...tracks, ...added], added: added.length, skipped: values.length - added.length };
+  return { tracks: atStart ? [...added, ...tracks] : [...tracks, ...added], added: added.length, skipped: values.length - added.length };
+}
+
+/** @param {MusicLibrary} library @param {string} id @param {VideoTrack[]} values */
+export function addPlaylistTracks(library, id, values) {
+  const playlist = library.playlists.find(item => item.id === id);
+  if (!playlist) throw new Error('歌单不存在，请重新选择');
+  const edits = libraryTrackEdits(library);
+  const { tracks, added, skipped } = insertUniqueTracks(playlist.tracks, values.map(value => {
+    const track = normalizeTrack(value);
+    if (!track) throw new Error('包含无效的视频链接或本地歌曲');
+    return applyTrackEdits(track, edits);
+  }));
+  return {
+    library: added ? { ...library, playlists: library.playlists.map(item => item === playlist ? { ...item, tracks } : item) } : library,
+    added, skipped,
+  };
 }
 
 /** @returns {MusicLibrary} */
@@ -282,7 +392,9 @@ export function normalizeLibrary(value) {
     trash.push(entry);
     if (trash.length >= MAX_TRASH_TRACKS) break;
   }
-  return { version: 1, playlists: playlists.slice(0, MAX_PLAYLISTS), trash };
+  const trackEdits = normalizeTrackEdits(value.trackEdits);
+  return { version: 1, playlists: playlists.slice(0, MAX_PLAYLISTS), trash,
+    ...(Object.keys(trackEdits).length ? { trackEdits } : {}) };
 }
 
 /** @param {MusicLibrary} library @param {string} playlistId @param {string[]} urls

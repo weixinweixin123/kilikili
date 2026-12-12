@@ -1,16 +1,24 @@
 import { useEffect, useRef, useState } from 'react';
 import { LoaderCircle, Play, RefreshCcw, Search, X } from 'lucide-react';
 import type { Playlist } from '../shared/library.mjs';
+import { qqMusicPlaylistId } from '../shared/qqmusic.mjs';
 import type { NeteaseMixDirectory } from './NeteasePage';
+import type { QQMusicDirectory } from './types';
 
-export type PlaylistChoice = { source: 'local'; id: string } | { source: 'netease'; id: string; account: string };
-type Option = PlaylistChoice & { name: string; count: number };
-const keyOf = (item: PlaylistChoice) => item.source === 'local' ? `local:${item.id}` : `netease:${item.account}:${item.id}`;
+export type PlaylistChoice = { source: 'local'; id: string } | { source: 'qqmusic'; id: string } |
+  { source: 'netease'; id: string; account: string } | { source: 'qqmusic-account'; id: string; account: string };
+type Option = PlaylistChoice & { name: string; count?: number };
+const keyOf = (item: PlaylistChoice) => 'account' in item ? `${item.source}:${item.account}:${item.id}` : `${item.source}:${item.id}`;
 
-export function MultiPlaylistDialog({ playlists, cloud, onRetry, onPlay, onClose }: {
+export function MultiPlaylistDialog({ playlists, cloud, qqAccount, qqItems, qqLoading, qqError, onRetry, onRetryQQ, onPlay, onClose }: {
   playlists: Playlist[];
   cloud: NeteaseMixDirectory;
+  qqAccount: string;
+  qqItems: QQMusicDirectory['items'];
+  qqLoading: boolean;
+  qqError: string;
   onRetry(): void;
+  onRetryQQ(): void;
   onPlay(choices: PlaylistChoice[], signal: AbortSignal, onProgress: (current: number) => void): Promise<void>;
   onClose(): void;
 }) {
@@ -20,11 +28,17 @@ export function MultiPlaylistDialog({ playlists, cloud, onRetry, onPlay, onClose
   const [query, setQuery] = useState('');
   const [progress, setProgress] = useState(0);
   const [error, setError] = useState('');
+  const accountPlaylistIds = new Set(qqItems.map(item => `qqmusic-${item.id}`));
   const options: Option[] = [
-    ...playlists.map(item => ({ source: 'local' as const, id: item.id, name: item.name, count: item.tracks.length })),
+    ...playlists.filter(item => !accountPlaylistIds.has(item.id)).map(item => ({
+      source: qqMusicPlaylistId(item.id) ? 'qqmusic' as const : 'local' as const, id: item.id, name: item.name, count: item.tracks.length,
+    })),
     ...cloud.items.map(item => ({ source: 'netease' as const, id: item.id, name: item.name, count: item.count, account: cloud.account })),
+    ...qqItems.map(item => ({
+      source: 'qqmusic-account' as const, id: item.id, name: item.name, count: item.count, account: qqAccount,
+    })),
   ];
-  const available = new Map(options.filter(item => item.count > 0).map(item => [keyOf(item), item]));
+  const available = new Map(options.filter(item => item.count !== 0).map(item => [keyOf(item), item]));
   const selected = selection.flatMap(key => { const item = available.get(key); return item ? [item] : []; });
   const selectedOrder = new Map(selected.map((item, index) => [keyOf(item), index + 1]));
   const filtered = options.filter(item => item.name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
@@ -78,25 +92,31 @@ export function MultiPlaylistDialog({ playlists, cloud, onRetry, onPlay, onClose
         <label className="netease-picker-search"><Search size={16} />
           <input type="search" aria-label="搜索歌单" placeholder="搜索歌单" value={query} onChange={event => setQuery(event.target.value)} />
         </label>
-        {(cloud.loading || cloud.error) && <div className="multi-playlist-status" role={cloud.error ? 'alert' : 'status'}>
-          {cloud.error ? <>
-            <span>网易云歌单读取失败。{cloud.error}</span>
-            <button className="icon-button" aria-label="重试读取网易云歌单" title="重试" disabled={Boolean(progress)} onClick={onRetry}><RefreshCcw size={15} /></button>
-          </> : <><LoaderCircle size={15} className="spin" />正在读取网易云歌单</>}
-        </div>}
+        {[
+          { label: '网易云歌单', loading: cloud.loading, error: cloud.error && `网易云歌单读取失败。${cloud.error}`, retry: onRetry },
+          { label: ' QQ 音乐歌单', loading: qqLoading, error: qqError, retry: onRetryQQ },
+        ].map(({ label, loading, error, retry }) => (loading || error) && <div key={label}
+          className="multi-playlist-status" role={error ? 'alert' : 'status'}>
+          {error ? <>
+            <span>{error}</span>
+            <button className="icon-button" aria-label={`重试读取${label}`} title="重试" disabled={Boolean(progress)}
+              onClick={retry}><RefreshCcw size={15} /></button>
+          </> : <><LoaderCircle size={15} className="spin" />{`正在读取${label}`}</>}
+        </div>)}
         <div className="netease-picker-list multi-playlist-options">
           {filtered.map(item => {
             const key = keyOf(item);
             const order = selectedOrder.get(key);
             return <label className={`netease-picker-row${order ? ' checked' : ''}`} key={key}>
-              <input type="checkbox" checked={Boolean(order)} disabled={!item.count || Boolean(progress)}
+              <input type="checkbox" checked={Boolean(order)} disabled={item.count === 0 || Boolean(progress)}
                 onChange={event => {
                   const checked = event.target.checked;
                   setSelection(previous => checked ? [...previous.filter(value => value !== key), key] : previous.filter(value => value !== key));
                   setError('');
                 }} />
               <span className="netease-picker-name"><strong title={item.name}>{item.name}</strong>
-                <small>{item.source === 'local' ? '本地' : '网易云'} · {item.count} 首</small>
+                <small>{{ local: '本地', netease: '网易云', qqmusic: 'QQ 音乐', 'qqmusic-account': 'QQ 音乐' }[item.source]}
+                  {item.count === undefined ? ' · 曲目数待确认' : ` · ${item.count} 首`}</small>
               </span>
               {order && <span className="multi-playlist-order" aria-label={`勾选顺序第 ${order} 个`}>{order}</span>}
             </label>;

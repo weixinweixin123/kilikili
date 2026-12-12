@@ -36,7 +36,8 @@ test('independent web theme updates both source and browser without navigating o
   assert.equal(browser.messages.length, count);
 });
 test('web theme is never injected into local audio, login frames on other domains or lookalike hosts', async () => {
-  for (const url of ['file:///audio.html', 'https://bilibili.com.example.com/', 'https://example.com/', 'about:blank', 'http://www.bilibili.com/']) {
+  for (const url of ['file:///audio.html', 'https://bilibili.com.example.com/', 'https://www.douyin.com.example.com/',
+    'https://open.douyin.com/player/video', 'https://example.com/', 'about:blank', 'http://www.bilibili.com/']) {
     const controller = createWebThemeController();
     const f = fixture(url);
     controller.attach(f.view);
@@ -44,6 +45,18 @@ test('web theme is never injected into local audio, login frames on other domain
     assert.equal(f.messages.length, 0);
     assert.equal(controller.initialTheme({ sender: f.wc, senderFrame: { url } }), null);
   }
+});
+test('Douyin browse and video routes share the existing preference with Bilibili', async () => {
+  const controller = createWebThemeController({ appTheme: 'light' });
+  const browse = fixture('https://www.douyin.com/'), video = fixture('https://www.douyin.com/video/6961737553342991651');
+  for (const f of [browse, video]) {
+    controller.attach(f.view);
+    assert.equal(controller.initialTheme({ sender: f.wc, senderFrame: { url: f.wc.getURL() } }), 'light');
+  }
+  await controller.setPreference('dark');
+  for (const f of [browse, video]) assert.deepEqual(f.messages.at(-1), { channel: 'web-theme:changed', theme: 'dark' });
+  browse.navigate('https://www.douyin.com/search/music?type=video');
+  assert.equal(browse.messages.at(-1).theme, 'dark');
 });
 test('document-start theme is restricted to attached Bilibili frames and uses current preference', async () => {
   const controller = createWebThemeController();

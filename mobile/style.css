@@ -1,3 +1,5 @@
+@import '../shared/themed-select.css';
+
 :root {
   font-family: Inter, "Noto Sans SC", "Microsoft YaHei", system-ui, sans-serif;
   color: #f3f5f8;
@@ -7,7 +9,69 @@
   --border: #303541;
   --muted: #a7afbd;
   --accent: #baff6d;
+  --select-border: var(--border);
+  --select-surface: var(--panel);
+  --select-text: inherit;
+  --select-shadow: #0004;
+  --select-hover: color-mix(in srgb, var(--muted) 15%, var(--panel));
+  --select-active: color-mix(in srgb, var(--accent) 14%, var(--panel));
+  --select-accent: var(--accent);
+  --select-option-height: 44px;
 }
+
+:root[data-theme="light"] {
+  color: #202620;
+  background: #f1f3ef;
+  color-scheme: light;
+  --panel: #fff;
+  --border: #d8ded6;
+  --muted: #556257;
+  --accent: #346b27;
+}
+:root[data-theme="light"] .playlist-tabs button.active {
+  background: #e2eddd;
+  border-color: #bfd4b8;
+}
+.settings-box.sync-options { margin: 12px 0 20px; }
+.source-bindings { margin: 12px 0; }
+.source-bindings summary { padding: 10px 0; cursor: pointer; }
+.source-binding { display: flex; align-items: center; justify-content: space-between; gap: 8px; border-top: 1px solid var(--border); }
+.source-binding > span { display: grid; gap: 3px; padding: 8px 0; overflow-wrap: anywhere; }
+.source-bindings strong { font-size: .9rem; font-weight: 600; }
+.source-bindings small { color: var(--muted); }
+.source-binding-actions { display: flex; flex: none; }
+.source-binding-form { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; padding: 10px 0; border-top: 1px solid var(--border); }
+.source-binding-form select { grid-column: 1 / -1; }
+.source-binding-hint { grid-column: 1 / -1; }
+.source-binding-account { grid-column: 1 / -1; justify-self: start; }
+.source-binding-signin { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 8px; }
+.settings-box.source-bindings .source-binding-signin button { border: 1px solid var(--border); border-radius: 10px; }
+.source-binding-form input { min-width: 0; min-height: 44px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 11px; background: var(--panel); color: inherit; }
+.settings-box.source-bindings button { justify-content: center; min-height: 40px; width: auto; padding: 0 10px; }
+.settings-box.source-bindings button + button { border: none; }
+.settings-box.source-bindings button.primary > svg { color: inherit; }
+.source-binding-error { margin: 0 0 10px; overflow-wrap: anywhere; }
+.mobile-binding-dialog {
+  width: min(420px, calc(100% - 32px)); max-height: calc(100dvh - 32px); padding: 16px;
+  border: 1px solid var(--border); border-radius: 16px; background: var(--panel); color: inherit;
+}
+.mobile-binding-dialog::backdrop { background: #080a10ad; }
+.mobile-binding-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.mobile-binding-heading h2 { font-size: 1.05rem; }
+.mobile-binding-dialog form, .mobile-binding-dialog label { display: grid; gap: 10px; }
+.mobile-binding-dialog form { margin-top: 8px; gap: 14px; }
+.mobile-binding-dialog p { margin: 0; color: var(--muted); overflow-wrap: anywhere; }
+.mobile-binding-dialog p[role="alert"] { color: #ff9d98; }
+.mobile-binding-dialog .primary { min-height: 44px; justify-self: end; padding: 0 16px; }
+.sync-options label { display: flex; justify-content: space-between; align-items: center; gap: 16px; padding: 11px 12px; }
+.sync-options label + label { border-top: 1px solid var(--border); }
+.sync-options label small { display: block; color: var(--muted); margin: 3px 0 0; }
+.sync-options input { width: 19px; height: 19px; accent-color: var(--accent); }
+.sync-options select { max-width: 55%; padding: 4px; }
+.listening-summary section { margin: 12px 0 22px; }
+.listening-summary ul { padding: 0; list-style: none; }
+.listening-summary li { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--border); }
+.listening-summary small { color: var(--muted); white-space: nowrap; }
 
 * { box-sizing: border-box; }
 body { margin: 0; }
@@ -28,6 +92,16 @@ h1 { font-size: clamp(25px, 7vw, 33px); font-weight: 760; letter-spacing: -.02em
 .icon-button:active, .track-main:active { background: var(--border); }
 .elevated, .playlist-tabs button { border: 1px solid var(--border); background: var(--panel); }
 .playlist-tabs { display: flex; gap: 8px; overflow-x: auto; padding: 3px 3px 9px; margin: 0 -3px 9px; scrollbar-width: thin; }
+.qq-account-playlists { margin-bottom: 12px; }
+.qq-account-playlists h2 { font-size: 15px; margin: 0; }
+.qq-account-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+.qq-playlist-preferences.settings-box { list-style: none; padding: 3px 10px; margin: 0 0 10px; }
+.qq-playlist-preferences li { display: flex; align-items: center; gap: 4px; }
+.qq-playlist-preferences li + li { border-top: 1px solid var(--border); }
+.qq-playlist-preferences label { display: flex; align-items: center; gap: 10px; flex: 1; min-width: 0; min-height: 44px; }
+.qq-playlist-preferences label span { overflow-wrap: anywhere; padding: 5px 0; }
+.qq-playlist-preferences input { flex: none; width: 19px; height: 19px; accent-color: var(--accent); }
+.qq-playlist-preferences.settings-box .icon-button { display: grid; width: 44px; min-height: 44px; flex: none; border: 0; }
 .playlist-tabs button { min-height: 40px; border-radius: 24px; padding: 0 15px; flex-shrink: 0; max-width: 74vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
 .playlist-tabs button.active { color: var(--accent); background: #2b3728; border-color: #40583a; font-weight: 680; }
 .playlist-head { display: flex; gap: 13px; align-items: center; padding: 16px; background: linear-gradient(125deg, #303d31, #22292c 75%); border: 1px solid #3c4640; border-radius: 17px; }
@@ -52,6 +126,7 @@ h1 { font-size: clamp(25px, 7vw, 33px); font-weight: 760; letter-spacing: -.02em
 .track-main { display: flex; flex: 1; min-width: 0; align-items: center; gap: 10px; padding: 7px 5px; text-align: left; border-radius: 10px; }
 .cover { position: relative; width: 44px; height: 44px; flex: 0 0 44px; border-radius: 9px; display: grid; place-items: center; overflow: hidden; color: #b2beac; background: linear-gradient(150deg, #364a39, #233039); }
 .cover img { position: absolute; width: 100%; height: 100%; object-fit: cover; }
+.cover.playlist-icon { width: 48px; height: 48px; flex-basis: 48px; border-radius: 13px; }
 .track-meta { display: grid; min-width: 0; gap: 4px; }
 .track-meta strong, .track-meta small { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .track-meta strong { font-weight: 640; font-size: 15px; }

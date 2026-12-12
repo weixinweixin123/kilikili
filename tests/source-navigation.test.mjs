@@ -4,6 +4,15 @@ import { EventEmitter } from 'node:events';
 import { createRequire } from 'node:module';
 
 const { loadSourcePage } = createRequire(import.meta.url)('../electron/source-navigation.cjs');
+
+test('a stalled navigation times out and removes its listeners before a fallback begins', async () => {
+  const contents = new EventEmitter();
+  contents.loadURL = () => new Promise(() => {});
+  assert.equal(await loadSourcePage(contents, 'video', () => true, 10), false);
+  assert.deepEqual(contents.eventNames(), []);
+  contents.loadURL = async () => {};
+  assert.equal(await loadSourcePage(contents, 'cached-audio', () => true, 100), true);
+});
 const flush = () => new Promise(resolve => setImmediate(resolve));
 
 function fixture() {

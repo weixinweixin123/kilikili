@@ -16,7 +16,9 @@ exports.configureSongTrim = (range, key) =>
 
 exports.requestPlayerFullscreen = `(async () => {
   if (document.fullscreenElement) return true;
-  const button = document.querySelector('.bpx-player-ctrl-full');
+  const media = ${mediaSelector};
+  const douyinPlayer = /(?:^|\\.)douyin\\.com$/.test(location.hostname) ? media?.closest('.xgplayer') : null;
+  const button = douyinPlayer?.querySelector('.xgplayer-fullscreen') || document.querySelector('.bpx-player-ctrl-full');
   if (button) {
     button.click();
     for (let i = 0; i < 80; i++) {
@@ -24,8 +26,7 @@ exports.requestPlayerFullscreen = `(async () => {
       await new Promise(resolve => setTimeout(resolve, 25));
     }
   }
-  const media = ${mediaSelector};
-  const target = document.querySelector('.bpx-player-container') || media?.closest('main') || media;
+  const target = douyinPlayer || document.querySelector('.bpx-player-container') || media?.closest('main') || media;
   if (!target) throw new Error('No video');
   await target.requestFullscreen();
   return true;
@@ -39,9 +40,13 @@ exports.readMedia = `(() => {
   const videoId = location.pathname?.split('/')[2];
   const currentVideo = video && videoId && (video.bvid === videoId || 'av' + video.aid === videoId) ? video : null;
   const owner = currentVideo?.owner?.name || '';
+  const douyinPlayer = location.hostname === 'open.douyin.com' && location.pathname === '/player/video';
+  const platformTitle = douyinPlayer ? document.querySelector('.video-info-container .video-desc')?.textContent?.trim()
+    : /(?:^|\\.)douyin\\.com$/.test(location.hostname) ? document.querySelector('meta[property="og:title"]')?.content : '';
+  const platformArtist = douyinPlayer ? document.querySelector('.video-info-container .video-title')?.textContent?.trim()?.replace(/^@\\s*/, '') : '';
   return {
-    title: metadata?.title || document.querySelector('h1')?.textContent?.trim() || document.title,
-    artist: metadata?.artist || owner || document.querySelector('.up-info-container .up-name, .up-info--right .up-name')?.textContent?.trim() || '',
+    title: metadata?.title || platformTitle || document.querySelector('h1')?.textContent?.trim() || document.title,
+    artist: metadata?.artist || platformArtist || owner || document.querySelector('.up-info-container .up-name, .up-info--right .up-name')?.textContent?.trim() || '',
     time: media.currentTime,
     buffered: (() => {
       for (let i = 0; i < (media.buffered?.length || 0); i++) {

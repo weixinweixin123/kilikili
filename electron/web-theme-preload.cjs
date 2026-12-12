@@ -5,6 +5,45 @@ function isBilibili(url) {
   } catch { return false; }
 }
 
+function isDouyinPage(url) {
+  try {
+    const { origin } = new URL(url);
+    return origin === 'https://www.douyin.com' || origin === 'https://douyin.com';
+  } catch { return false; }
+}
+
+function installDouyinTheme(theme) {
+  const key = '__kilikiliDouyinTheme';
+  if (window[key]) { window[key](theme); return; }
+  let current = theme;
+  let observed = [];
+  const observer = new MutationObserver(apply);
+  function apply() {
+    const html = document.documentElement;
+    const body = document.body;
+    const root = document.getElementById('root');
+    const wrapper = root?.querySelector(':scope > #dark, :scope > #light');
+    const targets = [document, html, body, root, wrapper];
+    if (targets.some((node, index) => node !== observed[index])) {
+      observer.disconnect();
+      observer.observe(document, { childList: true });
+      if (html) observer.observe(html, { childList: true, attributes: true, attributeFilter: ['dark'] });
+      if (body) observer.observe(body, { childList: true, attributes: true, attributeFilter: ['theme-mode'] });
+      if (root) observer.observe(root, { childList: true });
+      if (wrapper) observer.observe(wrapper, { attributes: true, attributeFilter: ['id'] });
+      observed = targets;
+    }
+    if (html) {
+      html.toggleAttribute('dark', current === 'dark');
+      html.style.colorScheme = current;
+    }
+    if (body && body.getAttribute('theme-mode') !== current) body.setAttribute('theme-mode', current);
+    if (wrapper && wrapper.id !== current) wrapper.id = current;
+  }
+  window[key] = next => { current = next; apply(); };
+  apply();
+}
+
 // Run in the isolated preload world before the site's scripts and first paint.
 function installWebTheme(theme) {
   const key = '__kilikiliWebTheme';
@@ -76,15 +115,16 @@ function installWebTheme(theme) {
   apply();
 }
 
-if (typeof window !== 'undefined' && isBilibili(location.href)) {
+if (typeof window !== 'undefined' && (isBilibili(location.href) || isDouyinPage(location.href))) {
+  const install = isDouyinPage(location.href) ? installDouyinTheme : installWebTheme;
   const { ipcRenderer } = require('electron');
   const initial = ipcRenderer.sendSync('web-theme:initial');
   if (initial === 'light' || initial === 'dark') {
-    installWebTheme(initial);
+    install(initial);
     ipcRenderer.on('web-theme:changed', (_event, theme) => {
-      if (theme === 'light' || theme === 'dark') installWebTheme(theme);
+      if (theme === 'light' || theme === 'dark') install(theme);
     });
   }
 }
 
-module.exports = { installWebTheme, isBilibili };
+module.exports = { installWebTheme, installDouyinTheme, isBilibili, isDouyinPage };

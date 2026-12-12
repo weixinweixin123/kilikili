@@ -1,3 +1,5 @@
+const { isEqualizerSettings } = require('../shared/equalizer.mjs');
+
 function mergePreference(value, base, current) {
   if (!base) return value;
   return Object.fromEntries(Object.keys(current).map(key => [key, value?.[key] === base[key] ? current[key] : value?.[key]]));
@@ -9,10 +11,10 @@ function registerSettingsIpc({ handle, ui, audio, appearance, shortcuts, popup, 
   handle('settings:startup', async () => {
     const { fontScale, fontFamily, playlistDisplay, playlistIconButtons, neteaseFullPlaylist, shufflePlaylistTracks,
       trackIndicators, selectOnTrackLocate, reorderAnimation, trackHoverStyle, recentPlaylistsFirst, skipUnavailable,
-      wheelControls } = await ui.snapshot();
+      wheelControls, shufflePrevious } = await ui.snapshot();
     return { ...runtime.appearance(), fontScale, fontFamily, playlistDisplay, playlistIconButtons, neteaseFullPlaylist,
       shufflePlaylistTracks, trackIndicators, selectOnTrackLocate, reorderAnimation, trackHoverStyle,
-      recentPlaylistsFirst, skipUnavailable, wheelControls };
+      recentPlaylistsFirst, skipUnavailable, wheelControls, shufflePrevious };
   });
 
   handle('audio-settings:load', audio.load);
@@ -22,6 +24,7 @@ function registerSettingsIpc({ handle, ui, audio, appearance, shortcuts, popup, 
       if (typeof settings?.[key] === 'boolean') patch[key] = settings[key];
     }
     if (typeof settings?.volume === 'number' && Number.isFinite(settings.volume)) patch.volume = settings.volume;
+    if (isEqualizerSettings(settings?.equalizer)) patch.equalizer = settings.equalizer;
     const saved = await audio.save({ ...await audio.load(), ...patch });
     runtime.setPauseOnLeaveVideo(saved.pauseOnLeaveVideo);
     return saved;
@@ -74,32 +77,39 @@ function registerSettingsIpc({ handle, ui, audio, appearance, shortcuts, popup, 
     runtime.setRefreshMinutes(saved);
     return saved;
   });
+  handle('ui-settings:qqmusic-refresh:load', ui.loadQQMusicRefreshMinutes);
+  synced('ui-settings:qqmusic-refresh:save', async value => {
+    const saved = await ui.saveQQMusicRefreshMinutes(value);
+    runtime.setQQMusicRefreshMinutes(saved);
+    return saved;
+  });
   handle('global-shortcuts:load', shortcuts.snapshot);
   synced('global-shortcuts:save', shortcuts.save);
   handle('global-shortcuts:recording', shortcuts.setRecording);
 
   handle('ui-settings:playlist-icon-buttons:load', ui.loadPlaylistIconButtons);
-  handle('ui-settings:playlist-icon-buttons:save', ui.savePlaylistIconButtons);
+  synced('ui-settings:playlist-icon-buttons:save', ui.savePlaylistIconButtons);
   handle('ui-settings:netease-full-playlist:load', ui.loadNeteaseFullPlaylist);
-  handle('ui-settings:netease-full-playlist:save', ui.saveNeteaseFullPlaylist);
+  synced('ui-settings:netease-full-playlist:save', ui.saveNeteaseFullPlaylist);
   handle('ui-settings:shuffle-playlist-tracks:load', ui.loadShufflePlaylistTracks);
-  handle('ui-settings:shuffle-playlist-tracks:save', ui.saveShufflePlaylistTracks);
+  synced('ui-settings:shuffle-playlist-tracks:save', ui.saveShufflePlaylistTracks);
   handle('ui-settings:track-hover-style:load', ui.loadTrackHoverStyle);
-  handle('ui-settings:track-hover-style:save', ui.saveTrackHoverStyle);
+  synced('ui-settings:track-hover-style:save', ui.saveTrackHoverStyle);
   handle('recent-playlists-first:load', ui.loadRecentPlaylistsFirst);
-  handle('recent-playlists-first:save', ui.saveRecentPlaylistsFirst);
+  synced('recent-playlists-first:save', ui.saveRecentPlaylistsFirst);
   handle('skip-unavailable:load', ui.loadSkipUnavailable);
-  handle('skip-unavailable:save', ui.saveSkipUnavailable);
+  synced('skip-unavailable:save', ui.saveSkipUnavailable);
+  synced('shuffle-previous:save', ui.saveShufflePrevious);
   handle('ui-settings:wheel-controls:load', ui.loadWheelControls);
-  handle('ui-settings:wheel-controls:save', async value => {
+  synced('ui-settings:wheel-controls:save', async value => {
     const saved = await ui.saveWheelControls(value);
     popup.setWheelControls(saved);
     return saved;
   });
   handle('taskbar-popup-theme:load', ui.loadTaskbarPopupTheme);
-  handle('taskbar-popup-theme:save', runtime.setPopupTheme);
+  synced('taskbar-popup-theme:save', runtime.setPopupTheme);
   handle('taskbar-playlists:load', ui.loadTaskbarHiddenPlaylists);
-  handle('taskbar-playlists:save', async ids => {
+  synced('taskbar-playlists:save', async ids => {
     const saved = await ui.saveTaskbarHiddenPlaylists(ids);
     popup.setHiddenPlaylists(saved);
     return saved;

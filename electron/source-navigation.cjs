@@ -1,9 +1,10 @@
-function loadSourcePage(contents, url, isCurrent) {
+function loadSourcePage(contents, url, isCurrent, timeoutMs) {
   return new Promise((resolve, reject) => {
     let settled = false;
     const finish = (error, loaded = false) => {
       if (settled) return;
       settled = true;
+      clearTimeout(timeout);
       contents.removeListener('did-start-navigation', started);
       contents.removeListener('did-finish-load', loadedPage);
       contents.removeListener('did-stop-loading', stopped);
@@ -17,6 +18,7 @@ function loadSourcePage(contents, url, isCurrent) {
     const loadedPage = () => finish(null, true);
     const stopped = () => finish();
     const destroyed = () => finish();
+    const timeout = timeoutMs ? setTimeout(() => finish(), timeoutMs) : undefined;
     contents.on('did-start-navigation', started);
     contents.on('did-finish-load', loadedPage);
     contents.on('did-stop-loading', stopped);

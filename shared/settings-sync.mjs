@@ -1,3 +1,5 @@
+import { isEqualizerSettings } from './equalizer.mjs';
+
 // Only these preferences may leave the device. Paths, sessions and playback state are excluded.
 const bool = value => typeof value === 'boolean';
 const number = (min, max, step = 1) => value => typeof value === 'number' && Number.isFinite(value) &&
@@ -12,7 +14,7 @@ function shortcuts(value) {
     /^(?:Ctrl\+(?:Alt\+)?(?:Shift\+)?|Alt\+(?:Shift\+)?)(?:[A-Z0-9]|F(?:[1-9]|1\d|2[0-4])|Space|Left|Right|Up|Down|Home|End|PageUp|PageDown|Insert|Delete)$/.test(binding))) &&
     new Set(bindings.filter(Boolean)).size === bindings.filter(Boolean).length;
 }
-const fields = {
+const legacyFields = {
   theme: value => value === null || ['light', 'dark'].includes(value),
   fontScale: number(0.8, 1.3, 0.01),
   fontFamily: value => typeof value === 'string' && value.length <= 128 && value.trim() === value && !/[\u0000-\u001f\u007f]/.test(value),
@@ -23,6 +25,21 @@ const fields = {
   selectOnTrackLocate: bool, reorderAnimation: bool, neteaseRefreshMinutes: number(0, 1440),
   globalShortcuts: shortcuts, volumeLeveling: bool, pauseOnLeaveVideo: bool,
 };
+const extraFields = {
+  playlistIconButtons: bool, neteaseFullPlaylist: bool, shufflePlaylistTracks: bool,
+  trackHoverStyle: value => ['highlight', 'glide', 'sweep', 'bounce', 'off'].includes(value),
+  recentPlaylistsFirst: bool, skipUnavailable: bool, wheelControls: bool,
+  taskbarPopupTheme: value => ['system', 'app', 'light', 'dark'].includes(value),
+  taskbarHiddenPlaylists: value => Array.isArray(value) && value.length <= 10000 &&
+    new Set(value).size === value.length && value.every(id => typeof id === 'string' &&
+      /^(?:[a-zA-Z0-9_-]{1,80}|netease:[0-9]{1,30})$/.test(id)),
+};
+const playbackFields = { shufflePrevious: value => value === 'history' || value === 'random' };
+const onlinePlaylistFields = { qqMusicRefreshMinutes: number(0, 1440) };
+const audioFields = { equalizer: isEqualizerSettings };
+const recordFields = { settings: legacyFields, extraSettings: extraFields, playbackSettings: playbackFields,
+  onlinePlaylistSettings: onlinePlaylistFields, audioSettings: audioFields };
+const fields = { ...legacyFields, ...extraFields, ...playbackFields, ...onlinePlaylistFields, ...audioFields };
 const equal = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 export const settingKeys = Object.freeze(Object.keys(fields));
 export function checkedSettings(values) {
@@ -45,38 +62,59 @@ export function expandSettings(values) {
   }
   return result;
 }
-export function checkedSettingsRecords(value, clock, uuid) {
-  if (value?.version !== 1 || !Array.isArray(value.records) || value.records.length > settingKeys.length) throw new Error('不支持的设置同步格式');
+export function checkedSettingsRecords(value, clock, uuid, group = 'settings') {
+  const allowed = recordFields[group];
+  if (value?.version !== 1 || !Array.isArray(value.records) || value.records.length > Object.keys(allowed).length) throw new Error('不支持的设置同步格式');
   const seen = new Set();
   return { version: 1, records: value.records.map(record => {
-    if (!record || !Object.hasOwn(fields, record.key) || seen.has(record.key) || !Number.isSafeInteger(record.at) ||
+    if (!record || !Object.hasOwn(allowed, record.key) || seen.has(record.key) || !Number.isSafeInteger(record.at) ||
         record.at < 0 || record.at > clock || !uuid(record.by)) throw new Error('设置同步记录格式不正确');
     seen.add(record.key);
     const values = checkedSettings({ [record.key]: record.value });
     return { key: record.key, at: record.at, by: record.by, value: values[record.key] };
   }) };
 }
-export function captureSettingsEdits(document, baseline, current, now = Date.now(), seed = false) {
+export function captureSettingsEdits(document, baseline, current, now = Date.now(), seed = false, { qqMusicRefreshExplicit = false } = {}) {
   current = checkedSettings(current);
-  const records = new Map((document.settings?.records || []).map(record => [record.key, record]));
+  const records = new Map(settingsRecords(document).map(record => [record.key, record]));
   let clock = document.clock;
   for (const [key, value] of Object.entries(current)) {
     // First connection adopts existing cloud preferences; seed only absent fields.
-    if (baseline === null ? !seed || records.has(key) : equal(baseline[key], value)) continue;
+    const inheritsRefresh = key === 'qqMusicRefreshMinutes' && !qqMusicRefreshExplicit && value === current.neteaseRefreshMinutes;
+    const flatEqualizer = key === 'equalizer' && !value.enabled && value.gains.every(gain => gain === 0);
+    const implicitDefault = !Object.hasOwn(baseline ?? {}, key) &&
+      (key === 'shufflePrevious' && value === 'history' || inheritsRefresh || flatEqualizer);
+    if (baseline === null || implicitDefault) {
+      if (!seed || records.has(key)) continue;
+    } else if (equal(baseline[key], value)) continue;
     clock = Math.max(now, clock + 1);
     records.set(key, { key, at: clock, by: document.device, value });
   }
-  return { ...document, clock, settings: { version: 1, records: [...records.values()].sort((a, b) => a.key.localeCompare(b.key, 'en')) } };
+  return { ...document, clock, ...splitSettingsRecords(records) };
 }
 export function mergeSettingsRecords(documents) {
   const records = new Map();
-  for (const document of documents) for (const record of document.settings?.records || []) {
+  for (const document of documents) for (const record of settingsRecords(document)) {
     const old = records.get(record.key);
     if (!old || record.at > old.at || record.at === old.at && record.by > old.by) records.set(record.key, record);
     else if (record.at === old.at && record.by === old.by && !equal(record.value, old.value)) throw new Error('设置同步记录冲突');
   }
-  return { version: 1, records: [...records.values()].sort((a, b) => a.key.localeCompare(b.key, 'en')) };
+  return splitSettingsRecords(records);
+}
+
+function settingsRecords(document) {
+  return Object.keys(recordFields).flatMap(group => document[group]?.records || []);
+}
+
+function splitSettingsRecords(records) {
+  const sorted = [...records.values()].sort((a, b) => a.key.localeCompare(b.key, 'en'));
+  const byGroup = Object.entries(recordFields).map(([group, allowed]) =>
+    [group, sorted.filter(record => Object.hasOwn(allowed, record.key))]);
+  return {
+    ...Object.fromEntries(byGroup.filter(([group, entries]) => group === 'settings' || entries.length)
+      .map(([group, entries]) => [group, { version: 1, records: entries }])),
+  };
 }
 export function materializeSettings(document, current) {
-  return checkedSettings({ ...current, ...Object.fromEntries((document.settings?.records || []).map(record => [record.key, record.value])) });
+  return checkedSettings({ ...current, ...Object.fromEntries(settingsRecords(document).map(record => [record.key, record.value])) });
 }

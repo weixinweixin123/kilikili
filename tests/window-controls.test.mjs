@@ -239,6 +239,11 @@ test('account controls expose named commands and sanitized event payloads only',
   offB(); offN(); assert.equal(listeners.size, 0);
   for (const key of ['cookies', 'session', 'bilibiliCookie', 'fetch']) assert.equal(bridge[key], undefined);
 });
+test('the binding directory retry flag reaches the desktop provider', async () => {
+  const { bridge, calls } = fixture();
+  await bridge.listBindingSources('qqmusic', true);
+  assert.deepEqual(calls, [['playlist-bindings:list', 'qqmusic', true]]);
+});
 test('NetEase ordering bridge exposes only account-scoped load and save commands', async () => {
   const { bridge, calls } = fixture();
   await bridge.loadNeteaseOrder('42');
@@ -253,12 +258,15 @@ test('NetEase visibility bridge exposes account-scoped selection without collaps
   assert.deepEqual(calls, [['netease:visibility:load', '42'], ['netease:visibility:save', '42', []],
     ['netease:visibility:save', '43', ['3', '1']]]);
 });
-test('NetEase lyrics and comments use narrow read-only bridge methods', async () => {
+test('NetEase and QQ Music lyrics and comments use narrow read-only bridge methods', async () => {
   const { bridge, calls } = fixture();
   await bridge.neteaseLyrics('kilikili-netease:1', true);
   const input = { url: 'kilikili-netease:1', sort: 'new', page: 2, cursor: 1700000000123 };
   await bridge.neteaseComments(input);
-  assert.deepEqual(calls, [['netease:lyrics', 'kilikili-netease:1', true], ['netease:comments', input]]);
+  const qqUrl = 'https://y.qq.com/n/ryqq/songDetail/0039MnYb0qxYhV';
+  await bridge.qqMusicLyrics(qqUrl, true);
+  assert.deepEqual(calls, [['netease:lyrics', 'kilikili-netease:1', true], ['netease:comments', input],
+    ['qqmusic:lyrics', qqUrl, true]]);
   assert.equal(bridge.neteaseRequest, undefined);
   assert.equal(bridge.neteasePostComment, undefined);
 });

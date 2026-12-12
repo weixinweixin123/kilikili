@@ -39,16 +39,17 @@ export function NeteaseLocalSettings() {
     } finally { if (mounted.current) setBusy(false); }
   }
   const locked = busy || Boolean(status?.scanning);
-  return <SettingsGroup id="settings-netease-local-title" title="网易云音乐下载文件夹" keywords="本地音乐 下载目录 下载路径">
-    <SettingsRow searchText="优先使用本地音乐 可匹配 NCM 加密文件 扫描上限">
+  return <SettingsGroup id="settings-local-music-title" title="本地音乐文件夹" keywords="网易云 QQ 音乐 下载目录 下载路径">
+    <SettingsRow searchText="优先使用本地音乐 网易云 QQ 音乐 可匹配 NCM 加密文件 扫描上限">
       <div className="settings-label"><strong>优先使用本地音乐</strong>
+        <span>播放网易云或 QQ 音乐时，优先使用这些文件夹中匹配的音频。</span>
         <span aria-live="polite">{!status ? '读取中' : status.scanning ? '正在扫描' : `${status.count} 首可匹配`}
           {Boolean(status?.ncmCount) && ` · 含 ${status!.ncmCount} 首 NCM`}
           {Boolean(status?.encrypted) && ` · ${status!.encrypted} 个 NCM 文件无法识别`}
           {Boolean(status?.errors) && ` · ${status!.errors} 个文件或目录无法读取`}
           {status?.truncated && ' · 已达扫描上限'}</span>
       </div>
-      <button className={`toggle ${status?.enabled ? 'on' : ''}`} role="switch" aria-label="优先使用网易云本地音乐"
+      <button className={`toggle ${status?.enabled ? 'on' : ''}`} role="switch" aria-label="优先使用本地音乐"
         aria-checked={status?.enabled === true} disabled={!bridge || !status || locked}
         onClick={() => void run(() => bridge!.setNeteaseLocalEnabled(!status!.enabled))}><span /></button>
     </SettingsRow>

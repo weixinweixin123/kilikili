@@ -11,7 +11,7 @@ const root = path.resolve(import.meta.dirname, '..');
 const packaged = Boolean(process.env.KILIKILI_ELECTRON_PATH);
 const output = path.join(root, `output/playwright/audio-cache${packaged ? '-packaged' : ''}`);
 const profile = await mkdtemp(path.join(tmpdir(), 'kilikili-cache-qa-'));
-const server = await createServer({ root, server: { host: '127.0.0.1', port: 5202 } });
+const server = await createServer({ root, optimizeDeps: { entries: ['index.html'] }, server: { host: '127.0.0.1', port: 5202 } });
 let app;
 try {
   await mkdir(output, { recursive: true });
@@ -20,7 +20,7 @@ try {
   delete env.ELECTRON_RUN_AS_NODE;
   app = await _electron.launch({
     executablePath: process.env.KILIKILI_ELECTRON_PATH || require('electron'),
-    args: [...(packaged ? [] : ['.']), '--smoke-test', '--test-audio-cache'], cwd: root, env,
+    args: [...(packaged ? [] : ['.']), '--smoke-test', '--test-audio-cache', '--mute-audio'], cwd: root, env, timeout: 45000,
   });
   const page = await app.firstWindow();
   const errors = [];
@@ -126,6 +126,22 @@ try {
   await page.evaluate(() => window.shengban.control('pause'));
   await page.waitForTimeout(400);
   await page.evaluate(() => window.shengban.control('volume', .37));
+  const fixtureFilter = { urls: [new URL('/test-source.html*', server.resolvedUrls.local[0]).href] };
+  await app.evaluate(({ session }, filter) => {
+    session.defaultSession.webRequest.onBeforeRequest(filter, (details, respond) => respond({ cancel: details.resourceType === 'mainFrame' }));
+  }, fixtureFilter);
+  try {
+    const error = await page.evaluate(() => window.shengban.ensureVideo().then(() => '', error => error.message));
+    assert.match(error, /视频加载失败，已恢复缓存音频/);
+    const restored = await sourceState();
+    assert.match(restored.url, /local-audio\.html/);
+    assert.ok(Math.abs(restored.time - 4) < .2, 'fallback retains position');
+    assert.equal(restored.paused, true);
+    assert.ok(Math.abs(restored.volume - .37) < .01, 'fallback retains volume');
+    assert.equal(await page.locator('.now-playing strong').textContent(), '缓存歌曲 702');
+  } finally {
+    await app.evaluate(({ session }) => session.defaultSession.webRequest.onBeforeRequest(null));
+  }
   await button('视频').click();
   await page.evaluate(() => window.shengban.ensureVideo());
   const video = await sourceState();

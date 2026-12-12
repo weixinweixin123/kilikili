@@ -132,15 +132,38 @@ test('presentation reuses current HTML fullscreen without toggling the player', 
 });
 
 test('presentation prefers the Bilibili fullscreen button and falls back to player media', async () => {
-  const doc = { fullscreenElement: null, querySelector: () => ({ click: () => { doc.fullscreenElement = {}; } }) };
-  assert.equal(await runInNewContext(requestPlayerFullscreen, { document: doc }), true);
+  const doc = { fullscreenElement: null, querySelectorAll: () => [], querySelector: () => ({ click: () => { doc.fullscreenElement = {}; } }) };
+  const location = { hostname: 'www.bilibili.com' };
+  assert.equal(await runInNewContext(requestPlayerFullscreen, { document: doc, location }), true);
   let requested = 0;
   const media = makeMedia({
     closest: () => null, requestFullscreen: () => { requested++; return Promise.resolve(); },
   });
-  const ctx = { document: { fullscreenElement: null, querySelector: () => null, querySelectorAll: () => [media] } };
+  const ctx = { document: { fullscreenElement: null, querySelector: () => null, querySelectorAll: () => [media] }, location };
   assert.equal(await runInNewContext(requestPlayerFullscreen, ctx), true);
   assert.equal(requested, 1);
   ctx.document.querySelectorAll = () => [];
   await assert.rejects(runInNewContext(requestPlayerFullscreen, ctx), /No video/);
+});
+
+test('Douyin fullscreen uses its active player controls or the complete player container', async () => {
+  let nativeClicks = 0;
+  let fallbackCalls = 0;
+  const button = { click() { nativeClicks++; doc.fullscreenElement = player; } };
+  const player = {
+    querySelector(selector) { assert.equal(selector, '.xgplayer-fullscreen'); return button; },
+    async requestFullscreen() { fallbackCalls++; doc.fullscreenElement = player; },
+  };
+  const media = makeMedia({ closest(selector) { assert.equal(selector, '.xgplayer'); return player; } });
+  const doc = { fullscreenElement: null, querySelectorAll: () => [media], querySelector: () => null };
+  const ctx = { document: doc, location: { hostname: 'open.douyin.com' } };
+  assert.equal(await runInNewContext(requestPlayerFullscreen, ctx), true);
+  assert.equal(nativeClicks, 1);
+  assert.equal(fallbackCalls, 0);
+
+  player.querySelector = () => null;
+  doc.fullscreenElement = null;
+  assert.equal(await runInNewContext(requestPlayerFullscreen, ctx), true);
+  assert.equal(fallbackCalls, 1);
+  assert.equal(doc.fullscreenElement, player);
 });

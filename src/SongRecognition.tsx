@@ -2,9 +2,10 @@ import { useEffect, useRef, useState } from 'react';
 import { AudioLines, Headphones, LoaderCircle, Mic, RefreshCcw, Search, Square, X } from 'lucide-react';
 import { captureRecognition, recognitionError } from './recognition-capture.mjs';
 import type { VideoTrack } from '../shared/library.mjs';
+import { searchProviders, type SearchProvider } from './SearchProviderSelect';
 
 export function SongRecognition({ onClose, onSearch }: {
-  onClose(): void; onSearch(query: string, provider: 'bilibili' | 'netease'): void;
+  onClose(): void; onSearch(query: string, provider: SearchProvider): void;
 }) {
   const [mode, setMode] = useState<'system' | 'microphone'>('system');
   const [phase, setPhase] = useState<'idle' | 'preparing' | 'listening' | 'matching' | 'done' | 'error'>('idle');
@@ -94,8 +95,10 @@ export function SongRecognition({ onClose, onSearch }: {
             {track.cover ? <img src={track.cover} alt="" /> : <AudioLines size={32} />}
             <div className="recognition-track"><strong title={track.title}>{track.title}</strong><span title={track.artist}>{track.artist || '未知歌手'}</span>
               <div className="recognition-searches">
-                <button className="command" onClick={() => onSearch(`${track.title} ${track.artist || ''}`.trim().slice(0, 200), 'netease')}><Search size={13} />网易云</button>
-                <button className="command" onClick={() => onSearch(`${track.title} ${track.artist || ''}`.trim().slice(0, 200), 'bilibili')}><Search size={13} />B站</button>
+                {searchProviders.map(({ value, label }) => <button className="command" key={value}
+                  onClick={() => onSearch(`${track.title} ${track.artist || ''}`.trim().slice(0, 200), value)}>
+                  <Search size={13} />{label}
+                </button>)}
               </div>
             </div>
           </li>)}</ul>}

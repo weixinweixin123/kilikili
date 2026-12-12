@@ -6,6 +6,8 @@ contextBridge.exposeInMainWorld('shengban', {
   doubleClickTime: Number(process.argv.find(arg => arg.startsWith(doubleClickTimeArgument))?.slice(doubleClickTimeArgument.length)) || 500,
   loadStartupSettings: () => ipcRenderer.invoke('settings:startup'),
   loadSyncedSettings: () => ipcRenderer.invoke('settings:load'),
+  loginStartupStatus: () => ipcRenderer.invoke('login-startup:status'),
+  setLoginStartup: enabled => ipcRenderer.invoke('login-startup:set', enabled),
   appUpdateStatus: () => ipcRenderer.invoke('app-update:status'),
   configureAppUpdates: token => ipcRenderer.invoke('app-update:configure', token),
   clearAppUpdates: () => ipcRenderer.invoke('app-update:clear'),
@@ -47,10 +49,13 @@ contextBridge.exposeInMainWorld('shengban', {
   saveRecentPlaylistsFirst: value => ipcRenderer.invoke('recent-playlists-first:save', value),
   loadSkipUnavailable: () => ipcRenderer.invoke('skip-unavailable:load'),
   saveSkipUnavailable: value => ipcRenderer.invoke('skip-unavailable:save', value),
+  saveShufflePrevious: value => ipcRenderer.invoke('shuffle-previous:save', value),
   loadWheelControls: () => ipcRenderer.invoke('ui-settings:wheel-controls:load'),
   saveWheelControls: value => ipcRenderer.invoke('ui-settings:wheel-controls:save', value),
   loadNeteaseRefreshMinutes: () => ipcRenderer.invoke('ui-settings:netease-refresh:load'),
   saveNeteaseRefreshMinutes: value => ipcRenderer.invoke('ui-settings:netease-refresh:save', value),
+  loadQQMusicRefreshMinutes: () => ipcRenderer.invoke('ui-settings:qqmusic-refresh:load'),
+  saveQQMusicRefreshMinutes: value => ipcRenderer.invoke('ui-settings:qqmusic-refresh:save', value),
   saveTrackIndicators: (value, base) => ipcRenderer.invoke('ui-settings:track-indicators:save', value, ...(base === undefined ? [] : [base])),
   loadPageScale: () => ipcRenderer.invoke('ui-settings:page-scale:load'),
   savePageScale: (value) => ipcRenderer.invoke('ui-settings:page-scale:save', value),
@@ -72,9 +77,56 @@ contextBridge.exposeInMainWorld('shengban', {
     ipcRenderer.on('global-shortcuts:action', listener);
     return () => ipcRenderer.removeListener('global-shortcuts:action', listener);
   },
-  open: (query, accompaniment, requestId) => ipcRenderer.invoke('source:open', query, accompaniment, requestId),
+  open: (query, accompaniment, requestId, provider) => ipcRenderer.invoke('source:open', query, accompaniment, requestId, ...(provider === undefined ? [] : [provider])),
   openListening: (track, requestId, showVideo, ...options) => ipcRenderer.invoke('source:open-listening', track, requestId, showVideo, ...options),
   openNetease: (track, requestId, ...options) => ipcRenderer.invoke('source:open-netease', track, requestId, ...options),
+  openQQMusic: (track, requestId, ...options) => ipcRenderer.invoke('source:open-qqmusic', track, requestId, ...options),
+  resolveQQMusicLink: input => ipcRenderer.invoke('qqmusic:resolve-link', input),
+  qqMusicLookup: (query, page, playlistAction) => ipcRenderer.invoke('qqmusic:lookup', query, page, playlistAction),
+  followQQMusicPlaylist: (input, account) => ipcRenderer.invoke('qqmusic:follow-playlist', input, account),
+  refreshQQMusicPlaylist: (id, visible) => ipcRenderer.invoke('qqmusic:refresh-playlist', id, visible),
+  retryOnlineSourcesAfterReconnect: failedQQRead => ipcRenderer.invoke('online-sources:reconnected', failedQQRead),
+  qqMusicAccount: () => ipcRenderer.invoke('qqmusic:account'),
+  qqMusicLogin: () => ipcRenderer.invoke('qqmusic:login'),
+  qqMusicLogout: () => ipcRenderer.invoke('qqmusic:logout'),
+  qqMusicDirectory: force => ipcRenderer.invoke('qqmusic:directory', force),
+  syncQQMusicAccountPlaylists: () => ipcRenderer.invoke('qqmusic:sync-account-playlists'),
+  qqMusicPreferences: account => ipcRenderer.invoke('qqmusic:preferences', account),
+  saveQQMusicPreference: (field, account, values) => ipcRenderer.invoke('qqmusic:save-preference', field, account, values),
+  onQQMusicPreferenceChanged: callback => {
+    const listener = (_event, value) => callback(value);
+    ipcRenderer.on('qqmusic:preference-changed', listener);
+    return () => ipcRenderer.removeListener('qqmusic:preference-changed', listener);
+  },
+  qqMusicAccountPlaylist: (account, id, force) => ipcRenderer.invoke('qqmusic:account-playlist', account, id, force),
+  setVisibleQQMusicPlaylist: (account, id, previewFailed) => ipcRenderer.invoke('qqmusic:visible-playlist', account, id, previewFailed),
+  qqMusicManagePlaylist: input => ipcRenderer.invoke('qqmusic:manage-playlist', input),
+  qqMusicChangeTracks: input => ipcRenderer.invoke('qqmusic:change-tracks', input),
+  qqMusicReorderTracks: input => ipcRenderer.invoke('qqmusic:reorder-tracks', input),
+  qqMusicCheckTracks: urls => ipcRenderer.invoke('qqmusic:check-tracks', urls),
+  qqMusicCleanupTracks: input => ipcRenderer.invoke('qqmusic:cleanup-tracks', input),
+  onQQMusicAccountChanged: callback => {
+    const listener = () => callback();
+    ipcRenderer.on('qqmusic:account-changed', listener);
+    return () => ipcRenderer.removeListener('qqmusic:account-changed', listener);
+  },
+  onQQMusicDirectoryChanged: callback => {
+    const listener = (_event, directory) => callback(directory);
+    ipcRenderer.on('qqmusic:directory-changed', listener);
+    return () => ipcRenderer.removeListener('qqmusic:directory-changed', listener);
+  },
+  onQQMusicPlaylistChanged: callback => {
+    const listener = (_event, update) => callback(update);
+    ipcRenderer.on('qqmusic:playlist-changed', listener);
+    return () => ipcRenderer.removeListener('qqmusic:playlist-changed', listener);
+  },
+  onFollowedQQMusicRefresh: callback => {
+    const listener = (_event, update) => callback(update);
+    ipcRenderer.on('qqmusic:followed-refresh', listener);
+    return () => ipcRenderer.removeListener('qqmusic:followed-refresh', listener);
+  },
+  qqMusicLyrics: (url, refresh) => ipcRenderer.invoke('qqmusic:lyrics', url, refresh),
+  qqMusicComments: input => ipcRenderer.invoke('qqmusic:comments', input),
   bilibiliAccount: () => ipcRenderer.invoke('bilibili-account:status'),
   bilibiliLogin: () => ipcRenderer.invoke('bilibili-account:login'),
   bilibiliLogout: () => ipcRenderer.invoke('bilibili-account:logout'),
@@ -102,6 +154,11 @@ contextBridge.exposeInMainWorld('shengban', {
   neteasePlaylists: (page, force) => ipcRenderer.invoke('netease:playlists', page, ...(force === undefined ? [] : [force])),
   loadNeteaseOrder: accountId => ipcRenderer.invoke('netease:order:load', accountId),
   saveNeteaseOrder: (accountId, order) => ipcRenderer.invoke('netease:order:save', accountId, order),
+  onNeteaseOrderChanged: callback => {
+    const listener = (_event, value) => callback(value);
+    ipcRenderer.on('netease:order:changed', listener);
+    return () => ipcRenderer.removeListener('netease:order:changed', listener);
+  },
   loadNeteaseVisibility: accountId => ipcRenderer.invoke('netease:visibility:load', accountId),
   saveNeteaseVisibility: (accountId, selected) => ipcRenderer.invoke('netease:visibility:save', accountId, selected),
   onNeteaseVisibilityChanged: callback => {
@@ -134,7 +191,8 @@ contextBridge.exposeInMainWorld('shengban', {
   clearAudioCache: () => ipcRenderer.invoke('audio-cache:clear'),
   openLocal: (filePath, title, identity, requestId, ...options) => ipcRenderer.invoke('source:open-local', filePath, title, identity, requestId, ...options),
   importAudio: () => ipcRenderer.invoke('library:import-audio'),
-  browse: (query) => ipcRenderer.invoke('source:browse', query),
+  resolveDouyinLink: input => ipcRenderer.invoke('source:resolve-douyin', input),
+  browse: (query, provider) => ipcRenderer.invoke('source:browse', query, ...(provider === undefined ? [] : [provider])),
   setMode: (mode) => ipcRenderer.invoke('source:mode', mode),
   onBrowserState: (callback) => {
     const listener = (_event, state) => callback(state);
@@ -146,7 +204,8 @@ contextBridge.exposeInMainWorld('shengban', {
     ipcRenderer.on('source:selected', listener);
     return () => ipcRenderer.removeListener('source:selected', listener);
   },
-  layout: (bounds, visible, menuOverVideo) => ipcRenderer.send('source:layout', bounds, visible, menuOverVideo),
+  layout: (bounds, visible, menuOverVideo, listeningVideoPage) =>
+    ipcRenderer.send('source:layout', bounds, visible, menuOverVideo, listeningVideoPage),
   back: () => ipcRenderer.invoke('source:back'),
   reload: () => ipcRenderer.invoke('source:reload'),
   control: (action, value, requestId) => ipcRenderer.invoke('source:control', action, value, requestId),
@@ -161,20 +220,26 @@ contextBridge.exposeInMainWorld('shengban', {
   saveRecent: (tracks) => ipcRenderer.invoke('recent:save', tracks),
   loadAudioSettings: () => ipcRenderer.invoke('audio-settings:load'),
   saveAudioSettings: (settings) => ipcRenderer.invoke('audio-settings:save', settings),
+  listAudioOutputs: () => ipcRenderer.invoke('audio-outputs:list'),
+  loadEqualizerDevices: () => ipcRenderer.invoke('equalizer-devices:load'),
+  saveEqualizerDevice: (id, settings) => ipcRenderer.invoke('equalizer-devices:save', id, settings),
   loadLibrary: () => ipcRenderer.invoke('library:load'),
   saveLibrary: (library) => ipcRenderer.invoke('library:save', library),
   loadLibraryState: () => ipcRenderer.invoke('library:state:load'),
   playlistBindingsStatus: () => ipcRenderer.invoke('playlist-bindings:status'),
-  listBindingSources: provider => ipcRenderer.invoke('playlist-bindings:list', provider),
+  listBindingSources: (provider, force) => ipcRenderer.invoke('playlist-bindings:list', provider, force),
   bindPlaylistSource: input => ipcRenderer.invoke('playlist-bindings:bind', input),
   removePlaylistBinding: id => ipcRenderer.invoke('playlist-bindings:remove', id),
   syncPlaylistBindings: id => ipcRenderer.invoke('playlist-bindings:sync', id),
+  refreshOpenedPlaylistBindings: id => ipcRenderer.invoke('playlist-bindings:playlist-opened', id),
+  syncPlaylistBinding: id => ipcRenderer.invoke('playlist-bindings:sync-source', id),
   onPlaylistBindingsChanged: callback => {
     const listener = (_event, state) => callback(state);
     ipcRenderer.on('playlist-bindings:changed', listener);
     return () => ipcRenderer.removeListener('playlist-bindings:changed', listener);
   },
   saveLibraryState: (library, base) => ipcRenderer.invoke('library:state:save', library, base),
+  appendLibraryTracks: (id, tracks) => ipcRenderer.invoke('library:append-tracks', id, tracks),
   onLibraryChanged: callback => {
     const listener = (_event, snapshot) => callback(snapshot);
     ipcRenderer.on('library:changed', listener);
@@ -193,6 +258,7 @@ contextBridge.exposeInMainWorld('shengban', {
   },
   chooseLibrarySyncDirectory: () => ipcRenderer.invoke('library-sync:choose'),
   setLibrarySyncEnabled: enabled => ipcRenderer.invoke('library-sync:enabled', enabled),
+  setSyncCategory: (category, enabled) => ipcRenderer.invoke('library-sync:category', category, enabled),
   setSettingsSyncEnabled: enabled => ipcRenderer.invoke('library-sync:settings-enabled', enabled),
   syncLibrary: () => ipcRenderer.invoke('library-sync:run'),
   openLibrarySyncDirectory: () => ipcRenderer.invoke('library-sync:open'),
@@ -225,12 +291,28 @@ contextBridge.exposeInMainWorld('shengban', {
     ipcRenderer.on('playback-history:changed', listener);
     return () => ipcRenderer.removeListener('playback-history:changed', listener);
   },
+  onWorkspaceSynced: callback => {
+    const listener = (_event, value) => callback(value);
+    ipcRenderer.on('workspace:synced', listener);
+    return () => ipcRenderer.removeListener('workspace:synced', listener);
+  },
   saveWorkspace: (state) => ipcRenderer.invoke('workspace:save', state),
   videoMetadata: (url) => ipcRenderer.invoke('library:metadata', url),
   checkVideo: (url) => ipcRenderer.invoke('library:check-video', url),
   checkNeteaseTracks: tracks => ipcRenderer.invoke('netease:check-tracks', tracks),
   neteaseCleanupPlaylist: target => ipcRenderer.invoke('netease:cleanup-playlist', target),
   videoComments: (input) => ipcRenderer.invoke('video:comments', input),
+  douyinComments: (input) => ipcRenderer.invoke('douyin:read-comments', input),
+  openDouyinVideo: url => ipcRenderer.invoke('douyin:open-video', url),
+  openDouyinComments: (url) => ipcRenderer.invoke('douyin:comments', url),
+  douyinAccount: () => ipcRenderer.invoke('douyin:account'),
+  douyinLogin: () => ipcRenderer.invoke('douyin:login'),
+  douyinLogout: () => ipcRenderer.invoke('douyin:logout'),
+  onDouyinAccountChanged: (callback) => {
+    const listener = () => callback();
+    ipcRenderer.on('douyin:account-changed', listener);
+    return () => ipcRenderer.removeListener('douyin:account-changed', listener);
+  },
   onPresentation: (callback) => {
     const listener = (_event, mode) => callback(mode);
     ipcRenderer.on('source:presentation', listener);
@@ -243,7 +325,7 @@ contextBridge.exposeInMainWorld('shengban', {
   recordingGuard: (dirty) => ipcRenderer.send('recording:guard', dirty),
   saveRecording: (bytes, title) => ipcRenderer.invoke('recording:save', bytes, title),
   downloadAudio: (input) => ipcRenderer.invoke('audio-download:start', input),
-  listDownloadedAudio: () => ipcRenderer.invoke('audio-download:list'),
+  listDownloadedAudio: details => details === true ? ipcRenderer.invoke('audio-download:list', true) : ipcRenderer.invoke('audio-download:list'),
   openDownloadsFolder: () => ipcRenderer.invoke('audio-download:open-folder'),
   downloadsDirectory: () => ipcRenderer.invoke('audio-download:directory'),
   chooseDownloadsDirectory: () => ipcRenderer.invoke('audio-download:choose-directory'),

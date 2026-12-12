@@ -6,6 +6,8 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { checkedSettings, captureSettingsEdits, materializeSettings, portableSettings } from '../shared/settings-sync.mjs';
 import { checkedSyncDocument, emptySyncDocument, mergeSyncDocuments } from '../shared/library-sync.mjs';
+import { portablePlayback } from '../shared/playback-sync.mjs';
+import { normalizeSyncCategories } from '../shared/sync-categories.mjs';
 const require = createRequire(import.meta.url);
 const { createSettingsSyncStore } = require('../electron/settings-sync-store.cjs');
 const { createUiSettingsStore } = require('../electron/ui-settings-store.cjs');
@@ -14,6 +16,7 @@ const { createAppearanceStore } = require('../electron/appearance-store.cjs');
 const { createLibraryStore } = require('../electron/library-store.cjs');
 const { createLibrarySync, FOLDER } = require('../electron/library-sync.cjs');
 const { createNeteaseVisibilityStore } = require('../electron/netease-visibility-store.cjs');
+const { createNeteaseOrderStore } = require('../electron/netease-order-store.cjs');
 const A = 'aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa', B = 'bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb';
 
 test('preference allowlist excludes paths, accounts, volume, microphone and playback state', () => {
@@ -46,6 +49,42 @@ test('field edits converge, same-field ties are deterministic and playlist-only 
   assert.throws(() => checkedSyncDocument(duplicate));
 });
 
+test('upgrading a synced device adopts an existing shuffle-previous preference before seeding defaults', () => {
+  const baseline = { theme: 'light' };
+  const current = { ...baseline, shufflePrevious: 'history' };
+  const peer = captureSettingsEdits(emptySyncDocument(A), null, { shufflePrevious: 'random' }, 100, true);
+  let local = captureSettingsEdits(emptySyncDocument(B), baseline, current, 200);
+  assert.equal(local.playbackSettings, undefined);
+  local = mergeSyncDocuments(local, [peer]);
+  local = captureSettingsEdits(local, baseline, current, 200, true);
+  assert.equal(materializeSettings(local, current).shufflePrevious, 'random');
+  local = captureSettingsEdits(local, { ...current, shufflePrevious: 'random' }, current, 300);
+  assert.equal(materializeSettings(local, current).shufflePrevious, 'history');
+});
+
+for (const manuallySaved of [false, true]) {
+  test(`QQ Music sync after upgrade distinguishes an inherited interval from a saved interval (${manuallySaved})`, async t => {
+    const { devices: [a, b] } = await fixture(t, true);
+    await a.ui.saveQQMusicRefreshMinutes(15);
+    await a.configure();
+    await a.sync.sync();
+    await b.configure();
+    await b.sync.dispose();
+    const saved = JSON.parse(await fs.readFile(b.options.filePath, 'utf8'));
+    const { qqMusicRefreshMinutes, ...legacySettings } = await b.settings.load();
+    saved.settingsBaseline = legacySettings;
+    await fs.writeFile(b.options.filePath, JSON.stringify(saved));
+    const upgraded = createLibrarySync(b.options);
+    t.after(() => upgraded.dispose());
+
+    if (manuallySaved) await upgraded.saveSettings(() => b.ui.saveQQMusicRefreshMinutes(30));
+    await upgraded.sync();
+    assert.equal(await b.ui.loadQQMusicRefreshMinutes(), manuallySaved ? 30 : 15);
+    await a.sync.sync();
+    assert.equal(await a.ui.loadQQMusicRefreshMinutes(), manuallySaved ? 30 : 15);
+  });
+}
+
 async function fixture(t, cloudMode = false) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'kilikili-settings-'));
   const folder = path.join(root, 'cloud'); await fs.mkdir(folder);
@@ -62,18 +101,76 @@ async function fixture(t, cloudMode = false) {
     const appearance = createAppearanceStore(path.join(profile, 'appearance.json'));
     const library = createLibraryStore(path.join(profile, 'library.json'));
     const visibility = createNeteaseVisibilityStore(path.join(profile, 'netease-visibility.json'));
+    const order = createNeteaseOrderStore(path.join(profile, 'netease-order.json'));
+    const qqMusicPreferences = {
+      qqMusicVisibility: createNeteaseVisibilityStore(path.join(profile, 'qqmusic-visibility.json'), 'qqmusic'),
+      qqMusicOrder: createNeteaseVisibilityStore(path.join(profile, 'qqmusic-order.json'), 'qqmusic'),
+    };
+    const player = { value: portablePlayback(null), active: false, at: 0 };
     const events = [];
     const visibilityEvents = [];
     const settings = createSettingsSyncStore({ ui, audio, appearance, onApplied: async values => events.push(values) });
-    const options = { filePath: path.join(profile, 'sync.json'), store: library, settings, visibility,
+    const options = { filePath: path.join(profile, 'sync.json'), store: library, settings, visibility, order, qqMusicPreferences,
+      playback: { snapshot: () => player.value, updatedAt: () => player.at, apply: value => {
+        if (player.active) return;
+        return player.value = value;
+      } },
       onVisibility: value => visibilityEvents.push(value), intervalMs: 0, cloud: cloudMode ? cloud : undefined };
     const sync = createLibrarySync(options);
-    devices.push({ profile, ui, audio, appearance, settings, library, events, visibility, visibilityEvents, options, sync,
+    devices.push({ profile, ui, audio, appearance, settings, library, events, visibility, order, player, visibilityEvents, qqMusicPreferences, options, sync,
       configure: () => cloudMode ? sync.configureCloud() : sync.configure(folder) });
   }
   t.after(async () => { await Promise.all(devices.map(device => device.sync.dispose())); await fs.rm(root, { recursive: true, force: true }); });
   return { root, folder, devices, documents };
 }
+
+test('additional preferences, NetEase order and paused playback converge across devices and respect opt-outs', async t => {
+  const { devices: [a, b], documents } = await fixture(t, true);
+  await a.configure();
+  assert.deepEqual((await a.sync.status()).categories, normalizeSyncCategories(null));
+  assert.deepEqual(normalizeSyncCategories(null, false), { ...normalizeSyncCategories(null), settings: false, netease: false });
+  await a.sync.saveNeteaseOrder('42', ['3', '1']);
+  await a.sync.saveSettings(() => a.ui.saveTrackHoverStyle('bounce'));
+  await a.sync.saveSettings(() => a.ui.saveWheelControls(false));
+  const song = { url: 'kilikili-netease:123', kind: 'netease', title: 'Online', duration: 200 };
+  const local = { url: 'kilikili-local:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', kind: 'local', localPath: 'C:\\private.wav' };
+  a.player.value = portablePlayback({
+    queue: { playlistId: 'favorites', tracks: [local, song], index: 1, past: [0, 1] },
+    playback: { track: song, time: 42 }, playMode: 'shuffle', rate: 1.25,
+  });
+  assert.deepEqual(a.player.value.queue.past, [0]);
+  await a.sync.sync(); await b.configure(); await b.sync.sync();
+  assert.deepEqual(b.player.value, a.player.value);
+  assert.deepEqual(await b.order.load('42'), ['3', '1']);
+  assert.equal(await b.ui.loadTrackHoverStyle(), 'bounce');
+  assert.equal(await b.ui.loadWheelControls(), false);
+  for (const document of documents.values()) {
+    assert.ok(!JSON.stringify(document).includes('private.wav'));
+    assert.ok(!document.settings.records.some(record => record.key === 'wheelControls'));
+    assert.equal(document.playbackSession.by, documents.values().next().value.device);
+  }
+  const before = structuredClone([...documents.values()]);
+  await b.sync.sync();
+  assert.deepEqual([...documents.values()], before, 'applied remote playback is not reauthored');
+
+  await b.sync.setCategory('netease', false);
+  await b.sync.setCategory('settings', false);
+  await b.sync.setCategory('playback', false);
+  await b.sync.saveNeteaseOrder('42', ['9']);
+  await b.sync.saveSettings(() => b.ui.saveWheelControls(true));
+  a.player.value = portablePlayback({ ...a.player.value, playback: { track: song, time: 64 } });
+  await a.sync.saveNeteaseOrder('42', ['1', '3']);
+  await a.sync.sync(); await b.sync.sync(); await a.sync.sync();
+  assert.equal(b.player.value.playback.time, 42);
+  assert.deepEqual(await b.order.load('42'), ['9']);
+  assert.deepEqual(await a.order.load('42'), ['1', '3']);
+  assert.equal(await a.ui.loadWheelControls(), false);
+  b.player.active = true;
+  await b.sync.setCategory('playback', true); await b.sync.sync();
+  assert.equal(b.player.value.playback.time, 42, 'incoming playback does not interrupt the local player');
+  b.player.active = false; await b.sync.sync();
+  assert.equal(b.player.value.playback.time, 64);
+});
 
 test('Baidu sync migrates existing NetEase display selections by account and applies changes live', async t => {
   const { devices: [a, b], documents } = await fixture(t, true);
@@ -114,16 +211,68 @@ test('Baidu sync migrates existing NetEase display selections by account and app
   assert.throws(() => checkedSyncDocument(document), /显示同步数据无效/);
 });
 
+test('QQ Music visibility and order sync by account with exact IDs and respect opt-outs', async t => {
+  const { devices: [a, b] } = await fixture(t);
+  const account = '912345678901234567';
+  const order = ['912345678901234568', '912345678901234569'];
+  await a.configure();
+  await a.sync.saveQQMusicPreference('qqMusicVisibility', account, []);
+  await a.sync.saveQQMusicPreference('qqMusicOrder', account, order);
+  await a.sync.sync();
+  await b.configure();
+  await b.sync.sync();
+  assert.deepEqual(await b.qqMusicPreferences.qqMusicVisibility.load(account), []);
+  assert.deepEqual(await b.qqMusicPreferences.qqMusicOrder.load(account), order);
+  assert.equal(await b.qqMusicPreferences.qqMusicVisibility.load('42'), null);
+
+  await b.sync.setCategory('netease', false);
+  await b.sync.saveQQMusicPreference('qqMusicOrder', account, [...order].reverse());
+  await a.sync.saveQQMusicPreference('qqMusicVisibility', account, [order[0]]);
+  await a.sync.sync(); await b.sync.sync(); await a.sync.sync();
+  assert.deepEqual(await b.qqMusicPreferences.qqMusicVisibility.load(account), []);
+  assert.deepEqual(await a.qqMusicPreferences.qqMusicOrder.load(account), order);
+});
+
+test('QQ Music playlist creation and deletion update a custom sidebar and sync to a peer', async t => {
+  const { devices: [a, b] } = await fixture(t, true);
+  const account = '912345678901234567';
+  const existing = '912345678901234568';
+  const created = '912345678901234569';
+  await a.configure();
+  await a.sync.updateQQMusicVisibility(account, created, true);
+  assert.equal(await a.qqMusicPreferences.qqMusicVisibility.load(account), null);
+
+  // Even an explicitly empty sidebar is a custom selection.
+  await a.sync.saveQQMusicPreference('qqMusicVisibility', account, []);
+  await a.sync.updateQQMusicVisibility(account, created, true);
+  await a.sync.sync();
+  await b.configure();
+  await b.sync.sync();
+  assert.deepEqual(await b.qqMusicPreferences.qqMusicVisibility.load(account), [created]);
+
+  await a.sync.saveQQMusicPreference('qqMusicVisibility', account, [existing, created]);
+  await a.sync.updateQQMusicVisibility(account, created, false);
+  await a.sync.sync();
+  await b.sync.sync();
+  assert.deepEqual(await b.qqMusicPreferences.qqMusicVisibility.load(account), [existing]);
+});
+
 for (const mode of ['folder', 'baidu transport']) test(`${mode}: new devices adopt settings, offline field edits merge and no-op sync keeps document stable`, async t => {
   const { devices: [a, b] } = await fixture(t, mode !== 'folder');
   await a.ui.saveFontScale(1.2); await a.appearance.save('dark');
-  await a.audio.save({ volume: .9, muted: true, volumeLeveling: true, pauseOnLeaveVideo: true });
+  await a.ui.saveShufflePrevious('random');
+  await a.ui.saveQQMusicRefreshMinutes(15);
+  const equalizer = { enabled: true, gains: [2, 1, 0, 0, 0, 0, 1, 3, 1, -1] };
+  await a.audio.save({ volume: .9, muted: true, volumeLeveling: true, pauseOnLeaveVideo: true, equalizer });
   await b.audio.save({ volume: .2, muted: false });
   await b.ui.saveDownloadsDirectory(path.join(b.profile, 'private-downloads'));
   await a.configure(); await a.sync.sync();
   await b.configure(); await b.sync.sync();
   assert.equal(await b.ui.loadFontScale(), 1.2); assert.equal(await b.appearance.load(), 'dark');
-  assert.deepEqual(await b.audio.load(), { volume: .2, muted: false, volumeLeveling: true, pauseOnLeaveVideo: true });
+  assert.equal((await b.ui.snapshot()).shufflePrevious, 'random');
+  assert.equal(await b.ui.loadQQMusicRefreshMinutes(), 15);
+  assert.equal(await b.ui.loadNeteaseRefreshMinutes(), 30);
+  assert.deepEqual(await b.audio.load(), { volume: .2, muted: false, volumeLeveling: true, pauseOnLeaveVideo: true, equalizer });
   assert.equal(await b.ui.loadDownloadsDirectory(), path.join(b.profile, 'private-downloads'));
   assert.equal(b.events.at(-1).theme, 'dark', 'runtime is notified immediately');
   await a.sync.saveSettings(() => a.ui.savePopupTiming({ enabled: false, showDelay: 60, hideDelay: 260 }));
@@ -134,6 +283,10 @@ for (const mode of ['folder', 'baidu transport']) test(`${mode}: new devices ado
   const before = JSON.parse(await fs.readFile(a.options.filePath, 'utf8')).document;
   await a.sync.sync();
   assert.deepEqual(JSON.parse(await fs.readFile(a.options.filePath, 'utf8')).document, before);
+  assert.equal(before.playbackSettings.records[0].key, 'shufflePrevious');
+  assert.equal(before.onlinePlaylistSettings.records[0].key, 'qqMusicRefreshMinutes');
+  assert.deepEqual(before.audioSettings.records[0].value, equalizer);
+  assert.ok(!before.extraSettings.records.some(record => record.key === 'shufflePrevious'));
   assert.ok(!JSON.stringify(before).includes('private-downloads'));
   const backups = await fs.readdir(path.join(b.profile, 'library-sync-backups'));
   assert.ok(backups.length);

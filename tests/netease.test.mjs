@@ -89,6 +89,9 @@ test('NetEase imports split without track loss, refresh stable ids and retain cu
   assert.deepEqual(again, result);
   const smaller = importNeteaseCollection(result, '99', '远程歌单', [track(1)]);
   assert.deepEqual(smaller.playlists.slice(1).map(list => list.tracks.length), [500, 500, 1]);
+  const updated = importNeteaseCollection(result, '99', '远程歌单', [track(1), track(1002)]);
+  assert.deepEqual(updated.playlists[1].tracks.slice(0, 2).map(item => item.url), [track(1002).url, track(1).url]);
+  assert.equal(updated.playlists[1].tracks[1].title, '自定义名称');
   const full = { ...initial, playlists: Array.from({ length: 100 }, (_, i) => ({ id: `p${i}`, name: 'test', tracks: [] })) };
   assert.throws(() => importNeteaseCollection(full, '99', '远程歌单', values), /上限/);
   assert.throws(() => importNeteaseCollection(initial, '99', 'bad', [{ url: 'BV17x411w7KC' }]), /无效/);

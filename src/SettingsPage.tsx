@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Check, Cloud, Download, HardDrive, Keyboard, LayoutGrid, List, ListMusic, Monitor, Moon, PanelBottom, Play, RefreshCw, Search, Sun, Trash2, Type, UserRound, X, ZoomIn } from 'lucide-react';
-import type { AudioCacheStats, PlaylistDisplay, TaskbarPlaylist, Theme, TrackHoverStyle, TrackIndicators, WebTheme } from './types';
+import type { AudioCacheStats, AudioOutputs, EqualizerDeviceProfile, PlaylistDisplay, TaskbarPlaylist, Theme, TrackHoverStyle, TrackIndicators, WebTheme } from './types';
+import type { ShufflePrevious } from '../shared/listening.mjs';
 import { NeteaseLocalSettings } from './NeteaseLocalSettings';
 import { DownloadSettings } from './DownloadSettings';
 import { TaskbarPopupSettings } from './TaskbarPopupSettings';
@@ -11,16 +12,20 @@ import { FontSettings } from './FontSettings';
 import { GlobalShortcutSettings } from './GlobalShortcutSettings';
 import { LibrarySyncSettings } from './LibrarySyncSettings';
 import { AppUpdateSettings } from './AppUpdateSettings';
+import { LoginStartupSettings } from './LoginStartupSettings';
+import { EqualizerSettings } from './EqualizerSettings';
+import type { EqualizerSettings as EqualizerValue } from '../shared/equalizer.mjs';
 
 const categories = [
   { label: '外观', icon: Sun, groups: ['settings-appearance-title'] },
+  { label: '常规', icon: Monitor, groups: ['settings-general-title'] },
   { label: '播放', icon: Play, groups: ['settings-playback-title'] },
   { label: '歌单与歌曲', icon: ListMusic, groups: ['settings-playlist-display-title', 'settings-track-indicators-title', 'settings-netease-refresh-title'] },
   { label: '任务栏悬浮窗', icon: PanelBottom, groups: ['settings-taskbar-popup-title'] },
   { label: '快捷键', icon: Keyboard, groups: ['settings-global-shortcuts-title'] },
   { label: '账号', icon: UserRound, groups: ['settings-accounts-title'] },
   { label: '跨设备同步', icon: Cloud, groups: ['settings-library-sync-title'] },
-  { label: '下载与缓存', icon: HardDrive, groups: ['settings-download-title', 'settings-netease-local-title', 'settings-cache-title'] },
+  { label: '下载与缓存', icon: HardDrive, groups: ['settings-download-title', 'settings-local-music-title', 'settings-cache-title'] },
   { label: '应用更新', icon: Download, groups: ['settings-app-update-title'] },
 ] as const;
 
@@ -64,9 +69,18 @@ interface Props {
   skipUnavailable: boolean;
   skipUnavailableSaving: boolean;
   onSkipUnavailableChange(value: boolean): void;
+  shufflePrevious: ShufflePrevious;
+  shufflePreviousSaving: boolean;
+  onShufflePreviousChange(value: ShufflePrevious): void;
   volumeLeveling: boolean;
   levelingDisabled: boolean;
   onVolumeLevelingChange(enabled: boolean): void;
+  equalizer: EqualizerValue;
+  onEqualizerChange(value: EqualizerValue): void;
+  equalizerOutputs: AudioOutputs | null;
+  equalizerDevices: EqualizerDeviceProfile[];
+  equalizerDevicesReady: boolean;
+  onDeviceEqualizerChange(id: string, value: EqualizerValue | null): void;
   pauseOnLeaveVideo: boolean;
   playbackSettingsDisabled: boolean;
   onPauseOnLeaveVideoChange(enabled: boolean): void;
@@ -97,8 +111,10 @@ export function SettingsPage({ theme, onThemeChange, fontScale, onFontScaleChang
   trackHoverStyle, trackHoverStyleSaving, onTrackHoverStyleChange,
   recentPlaylistsFirst, recentPlaylistsFirstSaving, onRecentPlaylistsFirstChange,
   skipUnavailable, skipUnavailableSaving, onSkipUnavailableChange,
+  shufflePrevious, shufflePreviousSaving, onShufflePreviousChange,
   wheelControls, wheelControlsSaving, onWheelControlsChange,
   volumeLeveling, levelingDisabled, onVolumeLevelingChange, pauseOnLeaveVideo, playbackSettingsDisabled, onPauseOnLeaveVideoChange,
+  equalizer, onEqualizerChange, equalizerOutputs, equalizerDevices, equalizerDevicesReady, onDeviceEqualizerChange,
   webTheme, webThemeSaving, onWebThemeChange, cache, cacheBusy, onRefreshCache, onClearCache, onSaveCacheLimit, onOpenDownloads,
   taskbarPlaylists, onTaskbarSettingsActive }: Props) {
   const [clearing, setClearing] = useState(false);
@@ -228,9 +244,9 @@ export function SettingsPage({ theme, onThemeChange, fontScale, onFontScaleChang
             </button>
           </div>
         </SettingsRow>
-        <SettingsRow searchText="B站网页外观 哔哩哔哩 bilibili 跟随应用 浅色 深色 黑色 白色 暗色 夜间模式">
-          <div className="settings-label"><strong>B站网页外观</strong></div>
-          <div className="settings-segmented settings-web-theme" role="group" aria-label="B站网页外观">
+        <SettingsRow searchText="视频网页外观 B站 哔哩哔哩 bilibili 抖音 douyin 跟随应用 浅色 深色 黑色 白色 暗色 夜间模式">
+          <div className="settings-label"><strong>视频网页外观</strong></div>
+          <div className="settings-segmented settings-web-theme" role="group" aria-label="视频网页外观">
             {([{ value: 'app', label: '跟随应用', icon: Monitor }, { value: 'light', label: '浅色', icon: Sun },
               { value: 'dark', label: '深色', icon: Moon }] as const).map(({ value, label, icon: Icon }) =>
               <button key={value} aria-pressed={webTheme === value} disabled={webThemeSaving}
@@ -243,7 +259,7 @@ export function SettingsPage({ theme, onThemeChange, fontScale, onFontScaleChang
 
       <SettingsGroup id="settings-playlist-display-title" title="歌单展示">
         <SettingsRow searchText="进入歌单时打乱歌曲 歌单 随机展示 歌曲顺序 洗牌">
-          <div className="settings-label"><strong>进入歌单时打乱歌曲</strong><span>适用于我的歌单和网易云歌单。关闭后恢复原顺序，可继续手动排序。</span></div>
+          <div className="settings-label"><strong>进入歌单时打乱歌曲</strong><span>适用于我的歌单、网易云和 QQ 音乐歌单。关闭后恢复原顺序。</span></div>
           <button className={`toggle ${shufflePlaylistTracks ? 'on' : ''}`} role="switch" aria-label="进入歌单时打乱歌曲"
             aria-checked={shufflePlaylistTracks} disabled={shufflePlaylistTracksSaving}
             onClick={() => onShufflePlaylistTracksChange(!shufflePlaylistTracks)}><span /></button>
@@ -257,9 +273,9 @@ export function SettingsPage({ theme, onThemeChange, fontScale, onFontScaleChang
               disabled={playlistIconButtonsSaving} onClick={() => onPlaylistIconButtonsChange(true)}>极简</button>
           </div>
         </SettingsRow>
-        <SettingsRow searchText="网易云歌曲列表 歌单 分页 页码 整张歌单 不分页 50 首 连续滚动" className="settings-playlist-display">
-          <div className="settings-label"><strong>网易云歌曲列表</strong></div>
-          <div className="settings-segmented" role="group" aria-label="网易云歌曲列表展示方式">
+        <SettingsRow searchText="网易云 QQ 音乐歌曲列表 歌单 分页 页码 整张歌单 不分页 50 首 连续滚动" className="settings-playlist-display">
+          <div className="settings-label"><strong>在线歌曲列表</strong><span>适用于网易云和 QQ 音乐歌单</span></div>
+          <div className="settings-segmented" role="group" aria-label="在线歌曲列表展示方式">
             <button aria-pressed={!neteaseFullPlaylist} className={!neteaseFullPlaylist ? 'active' : ''}
               disabled={neteaseFullPlaylistSaving} onClick={() => onNeteaseFullPlaylistChange(false)}>每页 50 首</button>
             <button aria-pressed={neteaseFullPlaylist} className={neteaseFullPlaylist ? 'active' : ''}
@@ -292,7 +308,7 @@ export function SettingsPage({ theme, onThemeChange, fontScale, onFontScaleChang
             aria-checked={reorderAnimation} disabled={reorderAnimationSaving}
             onClick={() => onReorderAnimationChange(!reorderAnimation)}><span /></button>
         </SettingsRow>
-        {([{ key: 'local', label: '本地歌单' }, { key: 'netease', label: '网易云歌单' }] as const).map(({ key, label }) =>
+        {([{ key: 'local', label: '本地歌单' }, { key: 'netease', label: '在线歌单' }] as const).map(({ key, label }) =>
           <SettingsRow searchText={`${label} ${key === 'local' ? '普通歌单 我的歌单' : ''} 展示方式 封面列表 封面平铺 极简列表 无封面 视图 排列`} className="settings-playlist-display" key={key}>
             <div className="settings-label"><strong>{label}</strong></div>
             <div className="settings-segmented" role="group" aria-label={`${label}展示方式`}>
@@ -323,9 +339,18 @@ export function SettingsPage({ theme, onThemeChange, fontScale, onFontScaleChang
       </SettingsGroup>
 
       <SettingsGroup id="settings-playback-title" title="播放">
-        <SettingsRow searchText="自动跳过失效歌曲 网易云 版权 下架 试听 无法播放">
-          <div className="settings-label"><strong>自动跳过网易云失效歌曲</strong><span>遇到明确下架、版权受限或仅可试听的歌曲时继续播放下一首。</span></div>
-          <button className={`toggle ${skipUnavailable ? 'on' : ''}`} role="switch" aria-label="自动跳过网易云失效歌曲"
+        <SettingsRow searchText="随机播放时的上一首 回到上一首已播歌曲 播放历史 再随机选一首 切歌" className="settings-shuffle-previous">
+          <div className="settings-label"><strong>随机播放时的上一首</strong></div>
+          <div className="settings-segmented" role="group" aria-label="随机播放时的上一首">
+            {([{ value: 'history', label: '回到上一首已播歌曲' }, { value: 'random', label: '再随机选一首' }] as const)
+              .map(({ value, label }) => <button key={value} aria-pressed={shufflePrevious === value}
+                className={shufflePrevious === value ? 'active' : ''} disabled={shufflePreviousSaving}
+                onClick={() => onShufflePreviousChange(value)}>{label}</button>)}
+          </div>
+        </SettingsRow>
+        <SettingsRow searchText="自动跳过失效歌曲 网易云 QQ 音乐 抖音 版权 下架 试听 无法播放">
+          <div className="settings-label"><strong>自动跳过无法播放的歌曲</strong><span>平台确认歌曲受限、仅可试听或视频已失效时，继续播放下一首。</span></div>
+          <button className={`toggle ${skipUnavailable ? 'on' : ''}`} role="switch" aria-label="自动跳过无法播放的歌曲"
             aria-checked={skipUnavailable} disabled={skipUnavailableSaving}
             onClick={() => onSkipUnavailableChange(!skipUnavailable)}><span /></button>
         </SettingsRow>
@@ -347,6 +372,11 @@ export function SettingsPage({ theme, onThemeChange, fontScale, onFontScaleChang
             aria-checked={volumeLeveling} disabled={levelingDisabled}
             onClick={() => onVolumeLevelingChange(!volumeLeveling)}><span /></button>
         </SettingsRow>
+        <SettingsRow className="settings-equalizer-row" searchText="均衡器 平衡器 EQ 频段 增益 音效 低音 高音 人声 预设 输出设备 绑定 耳机 扬声器">
+          <EqualizerSettings value={equalizer} disabled={playbackSettingsDisabled} onChange={onEqualizerChange}
+            outputs={equalizerOutputs} profiles={equalizerDevices} profilesReady={equalizerDevicesReady}
+            onDeviceChange={onDeviceEqualizerChange} />
+        </SettingsRow>
       </SettingsGroup>
 
       <TaskbarPopupSettings playlists={taskbarPlaylists} />
@@ -354,6 +384,7 @@ export function SettingsPage({ theme, onThemeChange, fontScale, onFontScaleChang
       <NeteaseRefreshSettings />
       <LibrarySyncSettings />
       <AppUpdateSettings />
+      <LoginStartupSettings />
 
       <DownloadSettings onOpen={onOpenDownloads} />
 

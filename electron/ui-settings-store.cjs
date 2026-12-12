@@ -53,7 +53,9 @@ function createUiSettingsStore(filePath) {
   const defaults = () => ({ fontScale: 1, fontFamily: '', pageScale: 1, webTheme: 'app', popupTiming: normalizePopupTiming(null),
     downloadsDirectory: null, taskbarPopupTheme: 'system', taskbarHiddenPlaylists: [], playlistDisplay: normalizePlaylistDisplay(null), trackIndicators: normalizeTrackIndicators(null),
     playlistIconButtons: false, neteaseFullPlaylist: false, shufflePlaylistTracks: false, selectOnTrackLocate: false, reorderAnimation: true,
-    trackHoverStyle: 'highlight', recentPlaylistsFirst: false, skipUnavailable: false, wheelControls: true, neteaseRefreshMinutes: 30, globalShortcuts: normalizeGlobalShortcuts(null) });
+    trackHoverStyle: 'highlight', recentPlaylistsFirst: false, skipUnavailable: false, shufflePrevious: 'history',
+    wheelControls: true, neteaseRefreshMinutes: 30, qqMusicRefreshMinutes: 30, qqMusicRefreshExplicit: false,
+    globalShortcuts: normalizeGlobalShortcuts(null) });
   async function read() {
     let contents;
     try { contents = await fs.readFile(filePath, 'utf8'); }
@@ -80,8 +82,11 @@ function createUiSettingsStore(filePath) {
         trackHoverStyle: trackHoverStyles.includes(value?.trackHoverStyle) ? value.trackHoverStyle : 'highlight',
         recentPlaylistsFirst: value?.recentPlaylistsFirst === true,
         skipUnavailable: value?.skipUnavailable === true,
+        shufflePrevious: value?.shufflePrevious === 'random' ? 'random' : 'history',
         wheelControls: value?.wheelControls !== false,
         neteaseRefreshMinutes: normalizeNeteaseRefreshMinutes(value?.neteaseRefreshMinutes),
+        qqMusicRefreshMinutes: normalizeNeteaseRefreshMinutes(value?.qqMusicRefreshMinutes ?? value?.neteaseRefreshMinutes),
+        qqMusicRefreshExplicit: value?.qqMusicRefreshExplicit === true,
         globalShortcuts: normalizeGlobalShortcuts(value?.globalShortcuts),
         downloadsDirectory: typeof value?.downloadsDirectory === 'string' && path.isAbsolute(value.downloadsDirectory)
           ? value.downloadsDirectory : null };
@@ -109,7 +114,9 @@ function createUiSettingsStore(filePath) {
     // Called only with the explicitly validated cross-device preference allowlist.
     saveSynced(patch) {
       const allowed = ['fontScale', 'fontFamily', 'pageScale', 'webTheme', 'popupTiming', 'playlistDisplay', 'trackIndicators',
-        'selectOnTrackLocate', 'reorderAnimation', 'neteaseRefreshMinutes', 'globalShortcuts'];
+        'selectOnTrackLocate', 'reorderAnimation', 'neteaseRefreshMinutes', 'qqMusicRefreshMinutes', 'globalShortcuts', 'playlistIconButtons',
+        'neteaseFullPlaylist', 'shufflePlaylistTracks', 'trackHoverStyle', 'recentPlaylistsFirst', 'skipUnavailable', 'wheelControls',
+        'taskbarPopupTheme', 'taskbarHiddenPlaylists', 'shufflePrevious'];
       return save(Object.fromEntries(allowed.filter(key => Object.hasOwn(patch, key)).map(key => [key, patch[key]])));
     },
     async loadGlobalShortcuts() {
@@ -266,6 +273,10 @@ function createUiSettingsStore(filePath) {
       if (typeof value !== 'boolean') return Promise.reject(new Error('无效的自动跳过设置'));
       return save({ skipUnavailable: value }).then(settings => settings.skipUnavailable);
     },
+    saveShufflePrevious(value) {
+      if (value !== 'history' && value !== 'random') return Promise.reject(new Error('无效的随机播放上一首设置'));
+      return save({ shufflePrevious: value }).then(settings => settings.shufflePrevious);
+    },
     saveRecentPlaylistsFirst(value) {
       if (typeof value !== 'boolean') return Promise.reject(new Error('无效的歌单排序设置'));
       return save({ recentPlaylistsFirst: value }).then(settings => settings.recentPlaylistsFirst);
@@ -287,6 +298,14 @@ function createUiSettingsStore(filePath) {
         return Promise.reject(new Error('无效的歌单刷新间隔'));
       }
       return save({ neteaseRefreshMinutes: normalizeNeteaseRefreshMinutes(value) }).then(settings => settings.neteaseRefreshMinutes);
+    },
+    async loadQQMusicRefreshMinutes() {
+      await pending;
+      return (await read()).qqMusicRefreshMinutes;
+    },
+    saveQQMusicRefreshMinutes(value) {
+      if (!Number.isInteger(value) || value < 0 || value > 1440) return Promise.reject(new Error('无效的 QQ 音乐歌单刷新间隔'));
+      return save({ qqMusicRefreshMinutes: value, qqMusicRefreshExplicit: true }).then(settings => settings.qqMusicRefreshMinutes);
     },
     flush() { return pending; },
   };

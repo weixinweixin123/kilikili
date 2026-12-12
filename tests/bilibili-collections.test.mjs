@@ -19,7 +19,8 @@ test('Bilibili collection directory uses current login and reads complete multi-
   assert.equal(result.name,'Favorites');assert.equal(result.tracks.length,2);assert.equal(result.unavailable,1);
   assert.equal(result.tracks[0].artist,'UP');
   assert.deepEqual(calls.slice(1).map(call=>call.url.searchParams.get('pn')),['1','2']);
-  assert.ok(calls.every(call=>call.url.origin==='https://api.bilibili.com'&&call.options.credentials==='include'&&call.options.redirect==='error'));
+  assert.ok(calls.every(call=>call.url.origin==='https://api.bilibili.com'&&call.options.credentials==='include'&&
+    call.options.redirect==='error'&&call.options.cache==='no-store'));
 });
 test('incomplete/repeated/oversize favorite pages fail before returning any importable tracks',async()=>{
   for(const data of [page([media(1)]),page([media(1)],true),{...page([]),info:{id:98,media_count:0}},

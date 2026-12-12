@@ -6,6 +6,9 @@ const librarySchema = import('../shared/library.mjs');
 const settingsSchema = import('../shared/settings-sync.mjs');
 const visibilitySchema = import('../shared/netease-visibility-sync.mjs');
 const trimSchema = import('../shared/song-trim-sync.mjs');
+const categorySchema = import('../shared/sync-categories.mjs');
+const playbackSchema = import('../shared/playback-sync.mjs');
+const bindingSchema = import('../shared/binding-sync.mjs');
 const MAX_BYTES = 32 * 1024 * 1024;
 const MAX_SYNC_BYTES = 4 * MAX_BYTES;
 const FOLDER = 'kilikili-playlists';
@@ -49,14 +52,17 @@ async function writeJson(file, value) {
   finally { await fs.rm(temporary, { force: true }).catch(() => {}); }
 }
 
-function createLibrarySync({ filePath, store, cloud, settings, visibility, songTrimSync,
-  onLibrary = () => {}, onVisibility = () => {}, onStatus = () => {}, intervalMs = 30000, now = Date.now }) {
+function createLibrarySync({ filePath, store, cloud, settings, visibility, order, songTrimSync, listeningSync, playback,
+  qqMusicPreferences = {}, onQQMusicPreference = () => {},
+  onOrder = () => {}, onLibrary = () => {}, onSyncedLibrary = () => {}, onVisibility = () => {}, onStatus = () => {},
+  intervalMs = 30000, now = Date.now }) {
   let state, loading, tail = Promise.resolve(), timer, disposed = false, busy = false, error = '', revision = 0;
-  let blocked = false, lastSyncedAt = 0;
+  let blocked = false, lastSyncedAt = 0, reconnectSyncPending = false;
+  let bindingStore;
   const fresh = async () => ({ version: 1, device: randomUUID(), enabled: false, backend: 'folder', scope: '', directory: '', baseline: null,
-    document: null, settingsEnabled: true, settingsBaseline: null, lastSyncedAt: 0 });
+    document: null, categories: (await categorySchema).normalizeSyncCategories(), settingsBaseline: null, playbackBaseline: null, lastSyncedAt: 0 });
   const status = () => ({ enabled: Boolean(state?.enabled), directory: state?.directory || '', busy,
-    backend: state?.backend || 'folder', settingsEnabled: state?.settingsEnabled !== false, lastSyncedAt, error, devices: state?.devices || 0 });
+    backend: state?.backend || 'folder', settingsEnabled: state?.categories.settings !== false, categories: state?.categories, lastSyncedAt, error, devices: state?.devices || 0 });
   const notify = () => onStatus(status());
   const serial = fn => {
     const result = tail.then(() => { if (disposed) throw new Error('应用正在关闭'); return fn(); });
@@ -77,7 +83,8 @@ function createLibrarySync({ filePath, store, cloud, settings, visibility, songT
         const document = tools.checkedSyncDocument(saved.document);
         const baseline = saved.baseline ? tools.portableLibrary(saved.baseline) : null;
         state = { version: 1, device: saved.device, enabled: saved.enabled, backend, scope: saved.scope || '', directory: saved.directory,
-          document, baseline, settingsEnabled: saved.settingsEnabled !== false,
+          document, baseline, categories: (await categorySchema).normalizeSyncCategories(saved.categories, saved.settingsEnabled !== false),
+          playbackBaseline: saved.playbackBaseline ? (await playbackSchema).portablePlayback(saved.playbackBaseline) : null,
           settingsBaseline: saved.settingsBaseline ? (await settingsSchema).checkedSettings(saved.settingsBaseline) : null,
           lastSyncedAt: Math.max(0, Number(saved.lastSyncedAt) || 0) };
         lastSyncedAt = state.lastSyncedAt;
@@ -87,23 +94,40 @@ function createLibrarySync({ filePath, store, cloud, settings, visibility, songT
       state.document ||= (await schema).emptySyncDocument(state.device);
     })();
   }
-  const persist = () => writeJson(filePath, { ...state, lastSyncedAt });
+  const persist = () => writeJson(filePath, { ...state, settingsEnabled: state.categories.settings, lastSyncedAt });
+  function cancelScheduledSync() {
+    if (timer) clearTimeout(timer.handle);
+    timer = undefined;
+  }
+  function runScheduledSync(scheduled) {
+    if (timer !== scheduled) return false;
+    cancelScheduledSync();
+    void sync().catch(() => {});
+    return true;
+  }
   function later(delay = intervalMs) {
-    clearTimeout(timer);
     if (disposed || !state?.enabled || intervalMs <= 0) return;
-    timer = setTimeout(() => { void sync().catch(() => {}); }, delay);
-    timer.unref?.();
+    const at = now() + delay;
+    // New changes can bring synchronization forward, but should never postpone it.
+    if (timer && timer.at <= at) return;
+    cancelScheduledSync();
+    const scheduled = { at, handle: setTimeout(() => runScheduledSync(scheduled), delay) };
+    timer = scheduled;
+    scheduled.handle.unref?.();
   }
   async function checkpoint(library) {
     if (!state.enabled || blocked) return;
     const tools = await schema;
-    state.document = tools.captureLibraryEdits(state.document, state.baseline, library, now());
-    state.baseline = tools.portableLibrary(library);
-    if (settings && state.settingsEnabled) {
-      const values = await settings.load();
-      state.document = (await settingsSchema).captureSettingsEdits(state.document, state.settingsBaseline, values, now());
+    if (state.categories.playlists) {
+      state.document = tools.captureLibraryEdits(state.document, state.baseline, library, now());
+      state.baseline = tools.portableLibrary(library);
+    }
+    if (settings && state.categories.settings) {
+      const { values, qqMusicRefreshExplicit } = await settings.read();
+      const preferences = await settingsSchema;
+      state.document = preferences.captureSettingsEdits(state.document, state.settingsBaseline, values, now(), false, { qqMusicRefreshExplicit });
       // Keep null until the first successful cloud read, so a new device adopts cloud preferences.
-      if (state.settingsBaseline !== null) state.settingsBaseline = values;
+      if (state.settingsBaseline !== null) state.settingsBaseline = preferences.materializeSettings(state.document, state.settingsBaseline);
     }
     await persist();
   }
@@ -157,16 +181,33 @@ function createLibrarySync({ filePath, store, cloud, settings, visibility, songT
     }
     if (!Array.isArray(entries) || entries.length > 32) throw new Error('同步设备文件过多或格式无效');
     const documents = entries.map(entry => tools.checkedSyncDocument(entry.document));
-    let document = tools.mergeSyncDocuments(state.document, documents);
-    const localTrims = await songTrimSync?.read();
+    const categories = state.categories;
+    const { filterSyncDocument } = await categorySchema;
+    const peers = documents.map(document => filterSyncDocument(document, categories));
+    const sessions = await playbackSchema;
+    const localPlayback = categories.playback ? await playback?.snapshot() : undefined;
+    // Capture playback after the network read so edits made during that read are included.
+    let localDocument = sessions.capturePlaybackSession(state.document, state.playbackBaseline, localPlayback,
+      playback?.updatedAt?.() || now());
+    const syncBindings = bindingStore && categories.playlists;
+    const bindings = syncBindings ? await bindingSchema : null;
+    if (bindings) {
+      const localBindings = await bindingStore.snapshot();
+      localDocument = bindings.withBindingRecords(localDocument,
+        bindings.mergeBindingRecords(localDocument.playlistBindings ?? [], localBindings));
+    }
+    let document = tools.mergeSyncDocuments(localDocument, peers);
+    if (bindings) document = tools.retireDeletedPlaylistBindings(document);
+    document = sessions.capturePlaybackSession(document, null, localPlayback, now(), true);
+    const localTrims = categories.trims ? await songTrimSync?.read() : undefined;
     if (localTrims && (localTrims.songTrims || document.songTrims)) {
       document = { ...document, clock: Math.max(document.clock, localTrims.clock),
         songTrims: (await trimSchema).mergeTrimRecords([document, localTrims]) };
     }
-    const merged = tools.materializeLibrary(document, current);
+    const merged = categories.playlists ? tools.materializeLibrary(document, current) : current;
     let mergedSettings, settingsChanged = false;
     let visibilityUpdates = [];
-    if (visibility && state.settingsEnabled) {
+    if (visibility && categories.netease) {
       const local = await visibility.snapshot();
       const preferences = await visibilitySchema;
       document = preferences.captureVisibilityEdits(document, local, now(), true);
@@ -174,7 +215,22 @@ function createLibrarySync({ filePath, store, cloud, settings, visibility, songT
       visibilityUpdates = (document.neteaseVisibility || []).filter(({ id, selected }) =>
         JSON.stringify(selections.get(id)) !== JSON.stringify(selected));
     }
-    if (settings && state.settingsEnabled) {
+    let orderUpdates = [];
+    if (order && categories.netease) {
+      const local = await order.snapshot();
+      document = (await visibilitySchema).captureVisibilityEdits(document,
+        local.map(({ id, order }) => ({ id, selected: order })), now(), true, 'neteaseOrder');
+      const previous = new Map(local.map(account => [account.id, account.order]));
+      orderUpdates = (document.neteaseOrder || []).filter(({ id, selected }) =>
+        !sessions.samePlayback(previous.get(id), selected));
+    }
+    if (categories.netease) {
+      const preferences = await visibilitySchema;
+      for (const [field, store] of Object.entries(qqMusicPreferences)) {
+        document = preferences.captureVisibilityEdits(document, await store.snapshot(), now(), true, field);
+      }
+    }
+    if (settings && categories.settings) {
       const values = await settings.load(), preferences = await settingsSchema;
       document = preferences.captureSettingsEdits(document, state.settingsBaseline, values, now(), true);
       mergedSettings = preferences.materializeSettings(document, values);
@@ -188,20 +244,40 @@ function createLibrarySync({ filePath, store, cloud, settings, visibility, songT
     if (merged !== current) {
       await commit(merged);
     }
+    if (bindings && document.playlistBindings) {
+      document = bindings.withBindingRecords(document, await bindingStore.apply(document.playlistBindings));
+      state.document = document;
+    }
     if (mergedSettings) {
       await settings.apply(mergedSettings);
       state.settingsBaseline = mergedSettings;
     }
+    if (merged !== current) onSyncedLibrary(current, merged);
     if (visibilityUpdates.length) {
       for (const account of await visibility.apply(visibilityUpdates)) onVisibility(account);
     }
-    state.baseline = tools.portableLibrary(merged);
+    for (const { id, selected } of orderUpdates) onOrder({ id, order: await order.save(id, selected) });
+    if (categories.netease) {
+      for (const [field, store] of Object.entries(qqMusicPreferences)) {
+        const records = (document[field] || []).map(({ id, selected }) => ({ id, selected }));
+        for (const account of await store.apply(records)) onQQMusicPreference({ field, ...account });
+      }
+    }
+    if (localPlayback) {
+      const remote = document.playbackSession?.state;
+      state.playbackBaseline = remote && !sessions.samePlayback(remote, localPlayback)
+        ? await playback.apply(remote, localPlayback) || localPlayback : localPlayback;
+    }
+    if (categories.playlists) state.baseline = tools.portableLibrary(merged);
     await persist();
     const target = path.join(directory, `${state.device}.json`);
     const existing = documents[entries.findIndex(entry => entry.name === `${state.device}.json`)];
-    if (JSON.stringify(existing) !== JSON.stringify(tools.checkedSyncDocument(document))) {
-      if (transport) await transport.write(document);
-      else await writeJson(target, document);
+    const listening = categories.listening ? await listeningSync?.snapshot() : undefined;
+    const outgoing = tools.checkedSyncDocument(filterSyncDocument({ ...document, listening: listening ?? existing?.listening }, categories, existing));
+    if (categories.listening) await listeningSync?.apply(state.device, peers.flatMap(peer => peer.listening ? [peer.listening] : []));
+    if (JSON.stringify(existing) !== JSON.stringify(outgoing)) {
+      if (transport) await transport.write(outgoing);
+      else await writeJson(target, tools.wireSyncDocument(outgoing));
     }
     state.devices = new Set([...documents.map(item => item.device), state.device]).size;
     lastSyncedAt = now();
@@ -209,8 +285,13 @@ function createLibrarySync({ filePath, store, cloud, settings, visibility, songT
     error = '';
     return status();
   }
-  function sync() {
+  function sync(afterReconnect = false) {
     return serial(async () => {
+      if (afterReconnect) {
+        await load();
+        if (blocked || !state.enabled || state.backend !== 'baidu') return status();
+      }
+      cancelScheduledSync();
       busy = true; notify();
       try { await run(); }
       catch (value) {
@@ -223,11 +304,62 @@ function createLibrarySync({ filePath, store, cloud, settings, visibility, songT
       return status();
     });
   }
+  function retryAfterReconnect() {
+    if (disposed || intervalMs <= 0 || reconnectSyncPending) return false;
+    reconnectSyncPending = true;
+    void sync(true).catch(() => {}).finally(() => { reconnectSyncPending = false; });
+    return true;
+  }
+  function setCategory(category, enabled, linkedCategory) {
+    return serial(async () => {
+      await load();
+      if (!Object.hasOwn(state.categories, category) || typeof enabled !== 'boolean' || blocked) throw new Error('同步项目设置无效');
+      const previous = state;
+      state = { ...state, categories: { ...state.categories, [category]: enabled, ...(linkedCategory ? { [linkedCategory]: enabled } : {}) } };
+      if (enabled && category === 'settings') state.settingsBaseline = null;
+      if (enabled && category === 'playback') state.playbackBaseline = null;
+      try { await persist(); } catch (value) { state = previous; throw value; }
+      notify(); later(0); return status();
+    });
+  }
+  async function saveQQMusicPreference(field, id, values) {
+    await load();
+    const saved = await qqMusicPreferences[field].save(id, values);
+    if (!blocked && state.categories.netease && (state.scope || state.directory)) {
+      state.document = (await visibilitySchema).captureVisibilityEdits(state.document,
+        [{ id, selected: saved }], now(), false, field);
+      try { await persist(); }
+      catch (value) { error = `QQ 音乐歌单设置已保存，同步待重试：${value.message}`; notify(); }
+      later(1000);
+    }
+    return saved;
+  }
+  const updateLibrary = (action, afterSave) => serial(async () => {
+    await load();
+    const current = await store.load() || (await librarySchema).emptyLibrary();
+    const next = (await schema).checkedLibrary(await action(current));
+    const changed = JSON.stringify(next) !== JSON.stringify(current);
+    const result = changed ? await commit(next) : { library: current, revision };
+    if (changed) {
+      try { await checkpoint(result.library); }
+      catch (value) { error = `歌单已在本机保存，同步待重试：${value.message}`; notify(); }
+      later(1000);
+    }
+    // A cloud sync queued by the library change must also see its completed binding update.
+    await afterSave?.();
+    return result;
+  });
+
   return {
     start: async () => { await load(); notify(); later(1500); },
+    retryAfterReconnect,
+    refreshIfDue: () => timer && now() >= timer.at ? runScheduledSync(timer) : false,
     status: async () => { await load(); return status(); },
+    attachPlaylistBindingStore: value => { bindingStore = value; },
+    playlistBindingsChanged: () => { if (state?.categories.playlists) later(1000); },
     loadSettings: () => serial(async () => (await settingsSchema).expandSettings(await settings.load())),
-    songTrimsChanged: () => later(1000),
+    songTrimsChanged: () => { if (state?.categories.trims) later(1000); },
+    playbackChanged: () => { if (state?.categories.playback && !busy) later(1000); },
     saveSettings: action => serial(async () => {
       await load();
       const result = await action();
@@ -240,7 +372,7 @@ function createLibrarySync({ filePath, store, cloud, settings, visibility, songT
       await load();
       const saved = await visibility.save(id, selected);
       // Queue explicit changes even while the configured transport is paused.
-      if (!blocked && state.settingsEnabled && (state.scope || state.directory)) {
+      if (!blocked && state.categories.netease && (state.scope || state.directory)) {
         const preferences = await visibilitySchema;
         state.document = preferences.captureVisibilityEdits(state.document, [{ id, selected: saved }], now());
         try { await persist(); }
@@ -249,26 +381,44 @@ function createLibrarySync({ filePath, store, cloud, settings, visibility, songT
       }
       return saved;
     }),
-    setSettingsEnabled: enabled => serial(async () => {
+    saveNeteaseOrder: (id, values) => serial(async () => {
       await load();
-      if (typeof enabled !== 'boolean' || blocked) throw new Error('请先配置同步方式');
-      const previous = state;
-      state = { ...state, settingsEnabled: enabled, settingsBaseline: enabled ? null : state.settingsBaseline };
-      try { await persist(); } catch (value) { state = previous; throw value; }
-      notify(); later(0); return status();
+      const saved = await order.save(id, values);
+      if (!blocked && state.categories.netease && (state.scope || state.directory)) {
+        state.document = (await visibilitySchema).captureVisibilityEdits(state.document,
+          [{ id, selected: saved }], now(), false, 'neteaseOrder');
+        try { await persist(); }
+        catch (value) { error = `网易云歌单顺序已保存，同步待重试：${value.message}`; notify(); }
+        later(1000);
+      }
+      return saved;
     }),
+    saveQQMusicPreference: (field, id, values) => serial(() => saveQQMusicPreference(field, id, values)),
+    updateQQMusicVisibility: (id, playlistId, show) => serial(async () => {
+      const field = 'qqMusicVisibility';
+      const current = await qqMusicPreferences[field].load(id);
+      if (current === null || current.includes(playlistId) === show) return;
+      const next = show ? [...current, playlistId] : current.filter(value => value !== playlistId);
+      const selected = await saveQQMusicPreference(field, id, next);
+      onQQMusicPreference({ field, id, selected });
+    }),
+    setCategory: setCategory,
+    setSettingsEnabled: enabled => setCategory('settings', enabled, 'netease'),
     loadLibrary: () => serial(snapshot),
-    updateLibrary: action => serial(async () => {
-      await load();
-      const current = await store.load() || (await librarySchema).emptyLibrary();
-      const next = (await schema).checkedLibrary(await action(current));
-      if (JSON.stringify(next) === JSON.stringify(current)) return { library: current, revision };
-      const result = await commit(next);
-      try { await checkpoint(result.library); }
-      catch (value) { error = `歌单已在本机保存，同步待重试：${value.message}`; notify(); }
-      later(1000);
-      return result;
-    }),
+    updateLibrary,
+    async appendTracks(id, values) {
+      const { addPlaylistTracks, MAX_PLAYLIST_TRACKS } = await librarySchema;
+      if (typeof id !== 'string' || !Array.isArray(values) || values.length > MAX_PLAYLIST_TRACKS) {
+        throw new Error('要添加的歌曲列表无效');
+      }
+      let added, skipped;
+      const snapshot = await updateLibrary(current => {
+        const result = addPlaylistTracks(current, id, values);
+        ({ added, skipped } = result);
+        return result.library;
+      });
+      return { snapshot, added, skipped };
+    },
     saveLibrary: (value, base) => serial(async () => {
       await load();
       const tools = await schema;
@@ -294,12 +444,13 @@ function createLibrarySync({ filePath, store, cloud, settings, visibility, songT
       if (blocked) await fs.copyFile(filePath, `${filePath}.corrupt-${randomUUID()}`);
       const previous = state, previousTime = lastSyncedAt;
       if (state.backend !== 'folder' || state.directory !== selected || blocked) {
-        state = { ...await fresh(), settingsEnabled: previous.settingsEnabled };
+        state = { ...await fresh(), categories: previous.categories };
         state.document = (await schema).emptySyncDocument(state.device);
         lastSyncedAt = 0;
       }
       state = { ...state, directory: selected, enabled: true };
       try { await persist(); } catch (value) { state = previous; lastSyncedAt = previousTime; throw value; }
+      if (state.device !== previous.device) await listeningSync?.apply(state.device, []);
       blocked = false; error = ''; notify(); later(0);
       return status();
     }),
@@ -310,12 +461,13 @@ function createLibrarySync({ filePath, store, cloud, settings, visibility, songT
       if (blocked) await fs.copyFile(filePath, `${filePath}.corrupt-${randomUUID()}`);
       const previous = state, previousTime = lastSyncedAt;
       if (state.backend !== 'baidu' || state.scope !== account.scope || blocked) {
-        state = { ...await fresh(), settingsEnabled: previous.settingsEnabled };
+        state = { ...await fresh(), categories: previous.categories };
         state.document = (await schema).emptySyncDocument(state.device);
         lastSyncedAt = 0;
       }
       state = { ...state, backend: 'baidu', scope: account.scope, directory: '', enabled: true };
       try { await persist(); } catch (value) { state = previous; lastSyncedAt = previousTime; throw value; }
+      if (state.device !== previous.device) await listeningSync?.apply(state.device, []);
       blocked = false; error = ''; notify(); later(0); return status();
     }),
     setEnabled: enabled => serial(async () => {
@@ -326,14 +478,14 @@ function createLibrarySync({ filePath, store, cloud, settings, visibility, songT
       const previous = state.enabled;
       state.enabled = enabled;
       try { await persist(); } catch (value) { state.enabled = previous; throw value; }
-      if (!enabled) clearTimeout(timer); else later(0);
+      if (enabled) later(0); else cancelScheduledSync();
       error = ''; notify(); return status();
     }),
     sync,
     exportLibrary: () => serial(async () => {
       await load();
       const backup = (await schema).libraryBackup(await store.load() || (await librarySchema).emptyLibrary());
-      if (settings && state.settingsEnabled) backup.settings = await settingsBackup();
+      if (settings && state.categories.settings) backup.settings = await settingsBackup();
       return backup;
     }),
     importLibrary: value => serial(async () => {
@@ -351,14 +503,14 @@ function createLibrarySync({ filePath, store, cloud, settings, visibility, songT
       }
       await backup(current);
       const result = await commit(merged);
-      if (settings && state.settingsEnabled && preferences) {
+      if (settings && state.categories.settings && preferences) {
         // Explicit imports are local edits and must propagate to other devices.
         state.settingsBaseline ||= await settings.load();
         await settings.apply(preferences);
       }
-      if (visibility && state.settingsEnabled && selections?.length) {
+      if (visibility && state.categories.netease && selections?.length) {
         for (const account of await visibility.apply(selections)) onVisibility(account);
-        if (!blocked && (state.scope || state.directory)) {
+        if (!blocked && state.categories.netease && (state.scope || state.directory)) {
           state.document = (await visibilitySchema).captureVisibilityEdits(state.document, selections, now());
           await persist();
         }
@@ -368,7 +520,7 @@ function createLibrarySync({ filePath, store, cloud, settings, visibility, songT
       later(1000);
       return result;
     }),
-    async dispose() { disposed = true; clearTimeout(timer); await tail; await store.flush(); },
+    async dispose() { disposed = true; cancelScheduledSync(); await tail; await store.flush(); },
   };
 }
 

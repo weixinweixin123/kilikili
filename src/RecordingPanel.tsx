@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Check, Circle, Download, Headphones, LoaderCircle, Mic, Pause, Play, RefreshCcw, Square, Trash2, X } from 'lucide-react';
+import type { ReactNode } from 'react';
+import { createPortal } from 'react-dom';
+import { Check, Circle, Headphones, LoaderCircle, Mic, Pause, Pencil, Play, RefreshCcw, Square, Trash2, X } from 'lucide-react';
 import type { KaraokeAudio } from './audio';
 import { SingingRecorder } from './recorder.mjs';
 import { DEFAULT_MIX } from './mixing.mjs';
 import { RecordingEditor } from './RecordingEditor';
-import type { MixSettings, RecordedTake } from './RecordingEditor';
+import type { MixHistory, MixSettings, RecordedTake, RecordingEditorView } from './RecordingEditor';
 import { formatTime } from '../shared/bilibili.mjs';
 import type { SourceState } from './types';
 
@@ -17,6 +19,10 @@ interface Props {
   ensureBacking(): Promise<void>;
   onActiveChange(active: boolean): void;
   onOverlayChange(open: boolean): void;
+  editorTarget: HTMLElement | null;
+  editing: boolean;
+  editorWindowControls: ReactNode;
+  onEditorChange(open: boolean): void;
   inform(message: string): void;
 }
 
@@ -30,7 +36,8 @@ function recordingError(error: unknown) {
   return error instanceof Error ? error.message.replace(/^Error invoking remote method '[^']+': Error: /, '') : '录音操作失败，请重试';
 }
 
-export function RecordingPanel({ engine, recorder, source, title, busy, ensureBacking, onActiveChange, onOverlayChange, inform }: Props) {
+export function RecordingPanel({ engine, recorder, source, title, busy, ensureBacking, onActiveChange, onOverlayChange,
+  editorTarget, editing, editorWindowControls, onEditorChange, inform }: Props) {
   const [status, setStatus] = useState(recorder.status);
   const [starting, setStarting] = useState(false);
   const [devices, setDevices] = useState<MediaDeviceInfo[]>([]);
@@ -39,16 +46,25 @@ export function RecordingPanel({ engine, recorder, source, title, busy, ensureBa
   const [seconds, setSeconds] = useState(0);
   const [level, setLevel] = useState(0);
   const [take, setTake] = useState<RecordedTake | null>(null);
-  const [overlay, setOverlay] = useState<'preview' | 'discard' | null>(null);
+  const editHistory = useRef<MixHistory>({ undo: [], redo: [] });
+  const editorView = useRef<RecordingEditorView>(undefined);
+  const [monitor, setMonitor] = useState({ level: 1, muted: false });
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [mixing, setMixing] = useState(false);
   const [transportBusy, setTransportBusy] = useState(false);
   const startId = useRef(0);
   const takeTitle = useRef('');
   const takeSource = useRef<string | undefined>(undefined);
   const sourceRef = useRef(source);
+  const editButton = useRef<HTMLButtonElement>(null);
   sourceRef.current = source;
   const locked = starting || status !== 'idle';
+  const hasUnsavedTake = Boolean(take && !take.savedName);
+  const openEditor = useCallback(() => {
+    const current = sourceRef.current;
+    if (current.available) void bridge?.control('pause', undefined, current.requestId).catch(() => {});
+    onEditorChange(true);
+  }, [onEditorChange]);
 
   const refreshDevices = useCallback(async () => {
     try {
@@ -70,8 +86,11 @@ export function RecordingPanel({ engine, recorder, source, title, busy, ensureBa
     recorder.onError = inform;
     recorder.onResult = (tracks, elapsed) => {
       const result = { tracks, seconds: elapsed, title: takeTitle.current, settings: { ...DEFAULT_MIX } };
+      editHistory.current = { undo: [], redo: [] };
+      editorView.current = undefined;
       setTake(result);
       bridge?.recordingGuard(true);
+      openEditor();
     };
     return () => {
       startId.current++;
@@ -80,17 +99,15 @@ export function RecordingPanel({ engine, recorder, source, title, busy, ensureBa
       recorder.onError = () => {};
       void recorder.stop();
     };
-  }, [recorder, inform]);
+  }, [recorder, inform, openEditor]);
+
+  useEffect(() => { onActiveChange(locked); }, [locked, onActiveChange]);
+  useEffect(() => { bridge?.recordingGuard(locked || hasUnsavedTake); }, [locked, hasUnsavedTake]);
 
   useEffect(() => {
-    onActiveChange(locked);
-    bridge?.recordingGuard(locked || Boolean(take && !take.savedName));
-  }, [locked, take, onActiveChange]);
-
-  useEffect(() => {
-    onOverlayChange(Boolean(overlay));
+    onOverlayChange(confirmDiscard);
     return () => onOverlayChange(false);
-  }, [overlay, onOverlayChange]);
+  }, [confirmDiscard, onOverlayChange]);
 
   useEffect(() => {
     if (source.available) return;
@@ -142,7 +159,7 @@ export function RecordingPanel({ engine, recorder, source, title, busy, ensureBa
       void refreshDevices();
       if (!await bridge.control('play')) {
         await recorder.stop();
-        inform('伴奏未能播放，请在 B站页面点击播放后重试');
+        inform('伴奏未能播放，请在视频画面点击播放后重试');
       }
     } catch (error) {
       await recorder.stop();
@@ -174,13 +191,15 @@ export function RecordingPanel({ engine, recorder, source, title, busy, ensureBa
       await recorder.stop();
       return;
     }
+    const current = sourceRef.current;
     await recorder.stop();
-    if (sourceRef.current.available) await bridge?.control('pause').catch(() => {});
+    if (current.available) await bridge?.control('pause', undefined, current.requestId).catch(() => {});
   }
 
-  async function preview() {
-    if (sourceRef.current.available) await bridge?.control('pause').catch(() => {});
-    setOverlay('preview');
+  function closeEditor(view: RecordingEditorView) {
+    editorView.current = view;
+    onEditorChange(false);
+    requestAnimationFrame(() => editButton.current?.focus());
   }
 
   async function save(blob: Blob) {
@@ -197,9 +216,10 @@ export function RecordingPanel({ engine, recorder, source, title, busy, ensureBa
   }
 
   function discard() {
+    editHistory.current = { undo: [], redo: [] };
     setTake(null);
     setSeconds(0);
-    setOverlay(null);
+    setConfirmDiscard(false);
   }
 
   function changeMix(settings: MixSettings) {
@@ -207,9 +227,9 @@ export function RecordingPanel({ engine, recorder, source, title, busy, ensureBa
   }
 
   useEffect(() => {
-    if (!overlay) return;
+    if (!confirmDiscard) return;
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !saving && !mixing) { event.preventDefault(); setOverlay(null); }
+      if (event.key === 'Escape') { event.preventDefault(); setConfirmDiscard(false); }
       if (event.key !== 'Tab') return;
       const elements = Array.from(document.querySelectorAll<HTMLElement>('[aria-labelledby="recording-modal-title"] button:not(:disabled), [aria-labelledby="recording-modal-title"] input:not(:disabled), [aria-labelledby="recording-modal-title"] audio'));
       const first = elements[0], last = elements.at(-1);
@@ -219,7 +239,7 @@ export function RecordingPanel({ engine, recorder, source, title, busy, ensureBa
     document.querySelector<HTMLButtonElement>('[aria-label="关闭录音窗口"]')?.focus();
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [overlay, saving, mixing]);
+  }, [confirmDiscard]);
 
   return <>
     <section className="recording-section" aria-label="录音">
@@ -248,24 +268,25 @@ export function RecordingPanel({ engine, recorder, source, title, busy, ensureBa
       </div>
       {take && <div className="recording-take">
         <span title={take.savedName || take.title}>{take.savedName ? <Check size={13} /> : <Headphones size={13} />}{take.savedName ? '已保存' : '本次录音'}</span>
-        <button className="icon-button" aria-label="混音与回听" title="混音与回听" onClick={() => void preview()}><Play size={14} /></button>
-        <button className="icon-button" aria-label="保存录音" title="混音并保存" disabled={saving} onClick={() => void preview()}>{saving ? <LoaderCircle className="spin" size={14} /> : <Download size={14} />}</button>
-        <button className="icon-button" aria-label="移除本次录音" title="移除本次录音" disabled={saving} onClick={() => take.savedName ? discard() : setOverlay('discard')}><Trash2 size={14} /></button>
+        <button ref={editButton} className="icon-button" aria-label="编辑录音" title="编辑录音" onClick={openEditor}><Pencil size={14} /></button>
+        <button className="icon-button" aria-label="移除本次录音" title="移除本次录音" disabled={saving} onClick={() => take.savedName ? discard() : setConfirmDiscard(true)}><Trash2 size={14} /></button>
       </div>}
     </section>
-    {overlay && take && <div className="modal-backdrop" onMouseDown={event => { if (event.target === event.currentTarget && !saving && !mixing) setOverlay(null); }}>
+    {editing && take && editorTarget && createPortal(<RecordingEditor take={take} history={editHistory.current} initialView={editorView.current}
+      monitor={monitor} onMonitorChange={setMonitor} saving={saving} onSettingsChange={changeMix}
+      onSave={save} onBack={closeEditor} inform={inform} windowControls={editorWindowControls} />, editorTarget)}
+    {confirmDiscard && take && <div className="modal-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) setConfirmDiscard(false); }}>
       <section className="modal" role="dialog" aria-modal="true" aria-labelledby="recording-modal-title">
-        <div className="modal-heading"><h2 id="recording-modal-title">{overlay === 'discard' ? '放弃本次录音？' : '录音混音'}</h2>
-          <button className="icon-button" title="关闭录音窗口" aria-label="关闭录音窗口" disabled={saving || mixing} onClick={() => setOverlay(null)}><X size={18} /></button>
+        <div className="modal-heading"><h2 id="recording-modal-title">放弃本次录音？</h2>
+          <button className="icon-button" title="关闭录音窗口" aria-label="关闭录音窗口" onClick={() => setConfirmDiscard(false)}><X size={18} /></button>
         </div>
-        {overlay === 'preview' ? <RecordingEditor take={take} saving={saving} onSettingsChange={changeMix}
-          onSave={save} onBusyChange={setMixing} inform={inform} /> : <div className="recording-preview">
+        <div className="recording-preview">
           <strong title={take.title}>{take.title}</strong>
           <p>这段录音尚未保存，放弃后无法恢复。</p>
           <div className="recording-actions">
-            <button onClick={() => setOverlay('preview')}>保留录音</button><button className="danger" onClick={discard}><Trash2 size={15} />放弃</button>
+            <button onClick={() => setConfirmDiscard(false)}>保留录音</button><button className="danger" onClick={discard}><Trash2 size={15} />放弃</button>
           </div>
-        </div>}
+        </div>
       </section>
     </div>}
   </>;
