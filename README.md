@@ -25,7 +25,7 @@ Windows 版提供听歌和伴奏练唱，安卓预览版提供在线听歌。Win
 
 ## 应用更新
 
-从 [GitHub Releases](https://github.com/weixinweixin123/kilikili/releases/latest) 下载并运行 Windows 安装包。首次切换到公开更新时，请手动安装 0.2.1 或更高版本。新版安装后会在启动时直接检查 GitHub Releases，也可以在「设置 → 应用更新」点击「检查更新」。发现新版后，依次点「下载更新」和「重启并安装」。安装程序会更新桌面的「kilikili（最新版）」快捷方式。
+从 [GitHub Releases](https://github.com/weixinweixin123/kilikili/releases/latest) 下载并运行 Windows 安装包。首次切换到公开更新时，请手动安装 0.2.2 或更高版本。新版安装后会在启动时直接检查 GitHub Releases，也可以在「设置 → 应用更新」点击「检查更新」。发现新版后，依次点「下载更新」和「重启并安装」。安装程序会更新桌面的「kilikili（最新版）」快捷方式。
 
 发布时提升 `package.json` 和 `package-lock.json` 的版本号。推送与版本号对应的 `vX.Y.Z` 标签后，GitHub Actions 会构建并发布 Windows 安装包、`latest.yml` 和 blockmap。也可用 `npm run package:win:installer` 在本机生成同样的发布文件。
 

@@ -64,7 +64,7 @@ test('upgrading a synced device adopts an existing shuffle-previous preference b
 
 for (const manuallySaved of [false, true]) {
   test(`QQ Music sync after upgrade distinguishes an inherited interval from a saved interval (${manuallySaved})`, async t => {
-    const { devices: [a, b] } = await fixture(t, true);
+    const { devices: [a, b], documents } = await fixture(t, true);
     await a.ui.saveQQMusicRefreshMinutes(15);
     await a.configure();
     await a.sync.sync();
@@ -74,7 +74,9 @@ for (const manuallySaved of [false, true]) {
     const { qqMusicRefreshMinutes, ...legacySettings } = await b.settings.load();
     saved.settingsBaseline = legacySettings;
     await fs.writeFile(b.options.filePath, JSON.stringify(saved));
-    const upgraded = createLibrarySync(b.options);
+    // The explicit save represents an edit after the published cloud settings.
+    const editTime = Math.max(...[...documents.values()].map(document => document.clock)) + 1;
+    const upgraded = createLibrarySync({ ...b.options, now: () => editTime });
     t.after(() => upgraded.dispose());
 
     if (manuallySaved) await upgraded.saveSettings(() => b.ui.saveQQMusicRefreshMinutes(30));
