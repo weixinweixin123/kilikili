@@ -166,6 +166,7 @@ export type PlaylistDisplayMode = 'list' | 'tile' | 'minimal';
 export interface PlaylistDisplay { local: PlaylistDisplayMode; netease: PlaylistDisplayMode; }
 export interface TrackIndicators { source: boolean; download: boolean; }
 export type TrackHoverStyle = 'highlight' | 'glide' | 'sweep' | 'bounce' | 'off';
+export type PlaylistScrollbar = 'always' | 'auto' | 'hidden';
 export interface PopupTiming { enabled: boolean; showDelay: number; hideDelay: number; }
 export type TaskbarAction = 'previous' | 'toggle' | 'next';
 export type GlobalShortcutAction = TaskbarAction | 'volumeUp' | 'volumeDown' | 'mute';
@@ -184,11 +185,12 @@ export interface SyncedSettings {
   volumeLeveling: boolean; pauseOnLeaveVideo: boolean; equalizer?: EqualizerSettings;
   playlistIconButtons: boolean; neteaseFullPlaylist: boolean; shufflePlaylistTracks: boolean;
   trackHoverStyle: TrackHoverStyle; recentPlaylistsFirst: boolean; skipUnavailable: boolean; wheelControls: boolean;
+  playlistScrollbar: PlaylistScrollbar;
   shufflePrevious: ShufflePrevious;
   taskbarPopupTheme: TaskbarPopupTheme; taskbarHiddenPlaylists: string[];
 }
 export interface StartupSettings extends Pick<SyncedSettings, 'theme' | 'fontScale' | 'fontFamily' | 'pageScale' |
-  'webTheme' | 'playlistDisplay' | 'trackIndicators' | 'selectOnTrackLocate' | 'reorderAnimation'> {
+  'webTheme' | 'playlistDisplay' | 'playlistScrollbar' | 'trackIndicators' | 'selectOnTrackLocate' | 'reorderAnimation'> {
   playlistIconButtons: boolean;
   neteaseFullPlaylist: boolean;
   shufflePlaylistTracks: boolean;
@@ -245,6 +247,7 @@ export interface TaskbarPopupBridge {
   openMain(): void;
   closeApp(): void;
   onState(callback: (state: TaskbarPopupState) => void): () => void;
+  onTime(callback: (sourceKey: string, time: number) => void): () => void;
 }
 
 export interface AppUpdateStatus {
@@ -289,6 +292,7 @@ export interface DesktopBridge {
   saveReorderAnimation(value: boolean): Promise<boolean>;
   loadTrackHoverStyle(): Promise<TrackHoverStyle>;
   saveTrackHoverStyle(value: TrackHoverStyle): Promise<TrackHoverStyle>;
+  savePlaylistScrollbar(value: PlaylistScrollbar): Promise<PlaylistScrollbar>;
   loadRecentPlaylistsFirst(): Promise<boolean>;
   saveRecentPlaylistsFirst(value: boolean): Promise<boolean>;
   loadSkipUnavailable(): Promise<boolean>;
@@ -496,6 +500,7 @@ export interface DesktopBridge {
   isWindowMaximized(): Promise<boolean>;
   onWindowState(callback: (maximized: boolean) => void): () => void;
   updateTaskbar(state: TaskbarState): void;
+  updateTaskbarTime(sourceKey: string, time: number): void;
   onTaskbarPlaylistWidget(callback: (open: boolean) => void): () => void;
   onTaskbarAction(callback: (action: TaskbarAction) => void): () => void;
   onTaskbarRequest(callback: (request: TaskbarRequest) => Promise<boolean>): () => void;

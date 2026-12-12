@@ -4,6 +4,7 @@ import { applyTheme } from './theme';
 import { fontStack } from '../shared/fonts.mjs';
 import { loadStartupSettings } from './startup-settings';
 import './styles.css';
+import './album.css';
 
 async function mount() {
   const root = ReactDOM.createRoot(document.getElementById('root')!);

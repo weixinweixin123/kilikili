@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { Import, Link2, ListChecks, ListMusic, ListX, LoaderCircle, LogOut, Music2, Pencil, Play, Plus, QrCode, RefreshCcw, Trash2, X } from 'lucide-react';
 import { applyTrackEdits, type Playlist, type TrackEdits, type VideoTrack } from '../shared/library.mjs';
 import type { NeteaseCollection, NeteasePlaylist, NeteaseProfile, NeteaseSongs, PlaylistDisplayMode, TrackIndicators } from './types';
-import { PlaylistAction, PlaylistCoverPlayCount, PlaylistView, type LibraryDialog } from './MusicLibrary';
+import { PlaylistAction, PlaylistCoverPlayCount, PlaylistSummary, PlaylistView, type LibraryDialog } from './MusicLibrary';
 import { neteasePlaylistId, NETEASE_PLAYLIST_PAGE_SIZE } from '../shared/netease.mjs';
 import { createMetadataPageCache } from '../shared/metadata-page-cache.mjs';
 import { moveNeteaseCollection, sortNeteaseCollections } from '../shared/netease-order.mjs';
@@ -649,17 +649,9 @@ export const NeteasePage = memo(function NeteasePage({ search, active, enabled, 
       onClick={() => void loadSongs(view.kind, view.input, view.page, true)}><RefreshCcw size={16} className={busy ? 'spin' : ''} /></button>
   </>;
   const heading = <>
-    <header className="playlist-header playlist-summary">
-      <div className="playlist-cover">
-        {(playlist?.cover || selectedCollection?.cover)
-          ? <img src={playlist?.cover || selectedCollection?.cover} alt="" referrerPolicy="no-referrer" /> : <Music2 size={40} />}
-        {headingPlaylistId && playCounts && <PlaylistCoverPlayCount plays={playCounts.get(`netease:${headingPlaylistId}`) ?? 0} />}
-      </div>
-      <div className="playlist-heading">
-        <h1 title={title}>{title}</h1>
-        {!headingPlaylistId && <p>{songs ? `${songs.total} 首歌曲` : busy ? '正在读取' : '网易云音乐'}</p>}
-      </div>
-    </header>
+    <PlaylistSummary title={title} cover={playlist?.cover || selectedCollection?.cover}
+      plays={headingPlaylistId && playCounts ? playCounts.get(`netease:${headingPlaylistId}`) ?? 0 : undefined}
+      count={songs?.total} pending={!songs && busy} />
     {error && view && <div className="netease-error" role="alert"><span>{error}</span>
       <button className="icon-button" aria-label="重试网易云歌曲读取" title="重试" onClick={() => void loadSongs(view.kind, view.input, view.page, true)}><RefreshCcw size={16} /></button></div>}
   </>;

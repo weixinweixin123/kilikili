@@ -43,6 +43,7 @@ contextBridge.exposeInMainWorld('shengban', {
   saveReorderAnimation: value => ipcRenderer.invoke('ui-settings:reorder-animation:save', value),
   loadTrackHoverStyle: () => ipcRenderer.invoke('ui-settings:track-hover-style:load'),
   saveTrackHoverStyle: value => ipcRenderer.invoke('ui-settings:track-hover-style:save', value),
+  savePlaylistScrollbar: value => ipcRenderer.invoke('ui-settings:playlist-scrollbar:save', value),
   loadRecentPlaylistsFirst: () => ipcRenderer.invoke('recent-playlists-first:load'),
   saveRecentPlaylistsFirst: value => ipcRenderer.invoke('recent-playlists-first:save', value),
   loadSkipUnavailable: () => ipcRenderer.invoke('skip-unavailable:load'),
@@ -358,6 +359,7 @@ contextBridge.exposeInMainWorld('shengban', {
     return () => ipcRenderer.removeListener('window:state', listener);
   },
   updateTaskbar: (state) => ipcRenderer.send('taskbar:state', state),
+  updateTaskbarTime: (sourceKey, time) => ipcRenderer.send('taskbar:time', sourceKey, time),
   onTaskbarPlaylistWidget: callback => {
     const listener = (_event, open) => callback(open === true);
     ipcRenderer.on('taskbar:playlist-widget', listener);

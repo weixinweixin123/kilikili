@@ -24,7 +24,7 @@ import { CommentButton, CommentsPanel, useCommentTotal } from './CommentsPanel';
 import { NETEASE_PLAYLIST_PAGE_SIZE, neteaseSongId } from '../shared/netease.mjs';
 import { usePlaylistTrackOrder } from './usePlaylistTrackOrder';
 import { ActionMenu } from './ActionMenu';
-import type { AudioOutputs, AudioSettings, EqualizerDeviceProfile, StartupSettings, SyncedSettings, TrackHoverStyle } from './types';
+import type { AudioOutputs, AudioSettings, EqualizerDeviceProfile, PlaylistScrollbar, StartupSettings, SyncedSettings, TrackHoverStyle } from './types';
 import { PlaybackSeekBar } from './SeekBar';
 import { createPlaybackSource } from './playback-source';
 import { TaskbarPlaybackSync } from './TaskbarPlaybackSync';
@@ -103,6 +103,30 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
   const [reorderAnimationSaving, setReorderAnimationSaving] = useState(false);
   const [trackHoverStyle, setTrackHoverStyle] = useState(initialSettings.trackHoverStyle);
   const [trackHoverStyleSaving, setTrackHoverStyleSaving] = useState(false);
+  const [playlistScrollbar, setPlaylistScrollbar] = useState(initialSettings.playlistScrollbar);
+  const [scrollbarSaving, setScrollbarSaving] = useState(false);
+  useEffect(() => {
+    if (playlistScrollbar !== 'auto') return;
+    const timers = new Map<HTMLElement, number>();
+    function showScrollbar(event: Event) {
+      const panel = event.target;
+      if (!(panel instanceof HTMLElement) || !panel.matches('.listen-sidebar-scroll, .playlist-page')) return;
+      if (!timers.has(panel)) panel.classList.add('is-scrolling');
+      window.clearTimeout(timers.get(panel));
+      timers.set(panel, window.setTimeout(() => {
+        panel.classList.remove('is-scrolling');
+        timers.delete(panel);
+      }, 800));
+    }
+    document.addEventListener('scroll', showScrollbar, { capture: true, passive: true });
+    return () => {
+      document.removeEventListener('scroll', showScrollbar, true);
+      for (const [panel, timer] of timers) {
+        window.clearTimeout(timer);
+        panel.classList.remove('is-scrolling');
+      }
+    };
+  }, [playlistScrollbar]);
   const [recentPlaylistsFirst, setRecentPlaylistsFirst] = useState(initialSettings.recentPlaylistsFirst);
   const [recentPlaylistsFirstSaving, setRecentPlaylistsFirstSaving] = useState(false);
   const [recentPlaylistIds, setRecentPlaylistIds] = useState<string[]>([]);
@@ -595,6 +619,16 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
     } catch (error) { setReorderAnimation(reorderAnimation); fail(error); }
     finally { setReorderAnimationSaving(false); }
   }
+  async function selectPlaylistScrollbar(next: PlaylistScrollbar) {
+    if (scrollbarSaving || next === playlistScrollbar) return;
+    setScrollbarSaving(true);
+    try {
+      if (bridge) await bridge.savePlaylistScrollbar(next);
+      else localStorage.setItem('kilikili:playlist-scrollbar', next);
+      setPlaylistScrollbar(next);
+    } catch (error) { fail(error); }
+    finally { setScrollbarSaving(false); }
+  }
   async function selectTrackHoverStyle(next: TrackHoverStyle) {
     if (trackHoverStyleSaving || next === trackHoverStyle) return;
     setTrackHoverStyleSaving(true);
@@ -732,6 +766,7 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
       setSelectOnTrackLocate(settings.selectOnTrackLocate); setReorderAnimation(settings.reorderAnimation);
       setPlaylistIconButtons(settings.playlistIconButtons); setNeteaseFullPlaylist(settings.neteaseFullPlaylist);
       setShufflePlaylistTracks(settings.shufflePlaylistTracks); setTrackHoverStyle(settings.trackHoverStyle);
+      setPlaylistScrollbar(settings.playlistScrollbar);
       setRecentPlaylistsFirst(settings.recentPlaylistsFirst); setSkipUnavailable(settings.skipUnavailable);
       setShufflePrevious(normalizeShufflePrevious(settings.shufflePrevious));
       setWheelControls(settings.wheelControls);
@@ -994,7 +1029,7 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
       cover: liveTrack?.cover || queueTrack?.cover || matchedTrack?.cover });
     return track && applyTrackEdits(track, trackEdits);
   }, [queueTrack, matchedTrack, currentUrl, liveTrack?.title, liveTrack?.artist, liveTrack?.duration, liveTrack?.cover, trackEdits]);
-  const listeningTitle = listeningTrack?.title || '未选择视频';
+  const listeningTitle = listeningTrack?.title || '未选择歌曲';
   async function locatePlayingTrack() {
     if (!library.ready || !listeningTrack) return;
     const originId = (listening.queue && queuePlaylistOrigin(listening.queue)?.id) || listening.queue?.playlistId;
@@ -1980,7 +2015,7 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
     <button type="button" className="window-close" aria-label="关闭窗口" title="关闭窗口" onClick={() => void bridge?.closeWindow().catch(fail)}><X size={17} strokeWidth={1.6} /></button>
   </>;
   return <div className={`app ${appMode === 'listen' ? 'listen-mode' : ''} ${queueOpen && appMode === 'listen' ? 'queue-open' : ''} ${commentsOpen ? 'comments-open' : ''} ${lyricsOpen ? 'lyrics-open' : ''} ${effectiveLyricsPresentation !== 'page' ? 'lyrics-expanded' : ''} ${inspiration ? 'inspiration-mode' : ''} ${settingsOpen ? 'settings-open' : ''} ${recordingPage ? 'recording-page' : ''}`}
-    data-track-hover={trackHoverStyle}>
+    data-track-hover={trackHoverStyle} data-playlist-scrollbar={playlistScrollbar}>
     {bridge && <TaskbarPlaybackSync state={taskbarState} clock={playback.clock} restoredTime={restoredPlayback?.time} />}
     <main className="recording-workspace" aria-label="录音编辑" hidden={!recordingPage} ref={setRecordingEditorTarget} />
     <aside className="sidebar" aria-label="操作区">
@@ -2150,6 +2185,7 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
     reorderAnimation={reorderAnimation} reorderAnimationSaving={reorderAnimationSaving}
     onReorderAnimationChange={next => void selectReorderAnimation(next)}
     trackHoverStyle={trackHoverStyle} trackHoverStyleSaving={trackHoverStyleSaving} onTrackHoverStyleChange={selectTrackHoverStyle}
+    playlistScrollbar={playlistScrollbar} scrollbarSaving={scrollbarSaving} onPlaylistScrollbarChange={selectPlaylistScrollbar}
     recentPlaylistsFirst={recentPlaylistsFirst} recentPlaylistsFirstSaving={recentPlaylistsFirstSaving}
     onRecentPlaylistsFirstChange={next => void selectRecentPlaylistsFirst(next)}
     skipUnavailable={skipUnavailable} skipUnavailableSaving={skipUnavailableSaving}
@@ -2174,7 +2210,10 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
     <main className="video-workspace" aria-label="视频区">
       <div className="stage" ref={stageRef}>
         <div className="empty-stage">
-          {opening ? <LoaderCircle className="spin" size={32} /> : <AudioLines size={58} strokeWidth={1.2} />}
+          {opening ? <LoaderCircle className="spin" size={32} /> : !sourceOpen &&
+            <button className="stage-search" onClick={() => document.getElementById('song-search')?.focus()}>
+              <Search size={17} />搜索伴奏
+            </button>}
         </div>
       </div>
     </main>
@@ -2314,6 +2353,7 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
             indicators={trackIndicators} downloadedUrls={downloadedUrls}
             onEmpty={onTrashEmpty} onRestore={onTrashRestore} />
           : <PlaylistView key={shuffleLocalView ? localPlaylistKey : undefined} playlist={displayedPlaylist}
+          pageSize={neteaseFullPlaylist ? undefined : NETEASE_PLAYLIST_PAGE_SIZE}
           playCount={playlistPlayCounts && !historySelected ? playlistPlayCounts.get(displayedPlaylist.id) ?? 0 : undefined}
           displayTracks={shuffleLocalView ? localDisplayTracks : undefined}
           ready={library.ready && (!historySelected || historyReady)} loadError={historySelected ? historyError : library.loadError} activeUrl={listeningTrack?.url || ''}
@@ -2414,7 +2454,7 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
         disabled={!transportDuration || switchingTrack || recordingActive} wheelEnabled={wheelControls} onSeek={seekTransport} />
       <div className="transport-tools">
         <div className="volume-controls"><IconButton icon={muted ? VolumeX : Volume2} label={muted ? '取消静音' : '静音'} disabled={!audioSettingsReady} onClick={() => changeVolume(volume, !muted)} />
-          <input ref={volumeRange} aria-label="音量" type="range" min="0" max="1" step="0.01" value={muted ? 0 : volume} disabled={!audioSettingsReady} onChange={(e) => changeVolume(Number(e.target.value))} />
+          <input ref={volumeRange} style={{ '--volume': `${muted ? 0 : volume * 100}%` } as React.CSSProperties} aria-label="音量" type="range" min="0" max="1" step="0.01" value={muted ? 0 : volume} disabled={!audioSettingsReady} onChange={(e) => changeVolume(Number(e.target.value))} />
         </div>
         <div className={`display-modes ${settingsOpen ? 'settings-hidden' : ''}`} role="group" aria-label="显示模式">
           {currentCommentTrack && <CommentButton label={currentCommentTrack.kind === 'netease' ? '网易云评论'

@@ -43,14 +43,17 @@ export function useReorderPreview(options: Options) {
     const nodes = [...container.querySelectorAll<HTMLElement>('[data-reorder-key]')]
       .filter(node => visible.has(node.dataset.reorderKey!));
     const origin = container.getBoundingClientRect();
-    const scale = origin.width / container.offsetWidth || 1;
+    // offsetWidth is rounded. Treating a fractional pixel as zoom skews distant drop targets.
+    const width = container.offsetWidth;
+    const scale = width && Math.abs(origin.width - width) > 0.5 ? origin.width / width : 1;
     const slots = nodes.map(node => {
       const rect = node.getBoundingClientRect();
       return { id: node.dataset.reorderKey!, x: (rect.left - origin.left) / scale + container.scrollLeft,
         y: (rect.top - origin.top) / scale + container.scrollTop, width: rect.width / scale, height: rect.height / scale };
     });
     if (!slots.some(slot => slot.id === dragging)) return;
-    let lastOrder = '', timer: ReturnType<typeof setTimeout> | undefined, disposed = false;
+    let lastTarget: ReturnType<typeof previewTarget> = null;
+    let timer: ReturnType<typeof setTimeout> | undefined, disposed = false;
     const restore = (immediate = false) => {
       if (timer) clearTimeout(timer);
       for (const node of nodes) {
@@ -59,7 +62,7 @@ export function useReorderPreview(options: Options) {
         node.removeAttribute('data-reorder-shift');
       }
       container.removeAttribute('data-reorder-preview');
-      lastOrder = '';
+      lastTarget = null;
       if (!immediate) timer = setTimeout(() => nodes.forEach(node => node.classList.remove('reorder-motion-item')), 200);
     };
     const targetAt = (event: DragEvent) => {
@@ -73,11 +76,9 @@ export function useReorderPreview(options: Options) {
           (event.target as Element).closest('[data-reorder-excluded]')) return;
       event.preventDefault(); event.stopPropagation(); event.dataTransfer.dropEffect = 'move';
       const target = targetAt(event);
-      if (!target) return;
+      if (!target || (lastTarget?.id === target.id && lastTarget.after === target.after)) return;
+      lastTarget = target;
       const next = previewOrder(ids, dragging, target.id, target.after);
-      const key = JSON.stringify(next);
-      if (key === lastOrder) return;
-      lastOrder = key;
       if (timer) clearTimeout(timer);
       container.dataset.reorderPreview = 'true';
       const positions = new Map(next.map((id, index) => [id, slots[index]]));
@@ -94,7 +95,7 @@ export function useReorderPreview(options: Options) {
           (event.target as Element).closest('[data-reorder-excluded]')) return;
       event.preventDefault(); event.stopPropagation();
       const target = targetAt(event);
-      if (!target || JSON.stringify(previewOrder(ids, dragging, target.id, target.after)) === JSON.stringify(ids)) {
+      if (!target || previewOrder(ids, dragging, target.id, target.after).every((id, index) => ids[index] === id)) {
         restore(); live.current.onFinish(); return;
       }
       committing.current = true; setPending(true);

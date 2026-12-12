@@ -502,6 +502,26 @@ test('a crashed popup renderer is recreated with current state and theme', t => 
   assert.equal(f.windows[1].messages.at(-1)[1].sourceKey, state.sourceKey);
 });
 
+test('time updates preserve the directory, ignore stale tracks and reach only visible popups', t => {
+  const f = fixture(t);
+  f.ready();
+  const window = f.windows[0];
+  const playlists = [{ id: 'favorites', name: 'Favorites', count: 20 }];
+  f.controller.update({ ...state, playlists });
+  const initial = window.messages.length;
+  f.controller.updateTime(state.sourceKey, 24);
+  f.controller.updateTime('previous', 70);
+  f.controller.updateTime(state.sourceKey, NaN);
+  assert.equal(window.messages.length, initial);
+  f.controller.thumbnailRequested(); f.advance(120);
+  assert.equal(window.messages.at(-1)[1].time, 24);
+  assert.deepEqual(window.messages.at(-1)[1].playlists, playlists);
+  f.controller.updateTime(state.sourceKey, 25);
+  assert.equal(window.messages.at(-1)[0], 'taskbar-popup:time');
+  f.controller.updateTime(state.sourceKey, 300);
+  assert.equal(f.controller.snapshot().time, state.duration);
+});
+
 test('prewarmed popup announces hiding once, then caches updates until reopened', t => {
   const f = fixture(t);
   f.ready();

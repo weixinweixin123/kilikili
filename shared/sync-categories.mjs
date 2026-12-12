@@ -40,7 +40,7 @@ export function filterSyncDocument(document, categories, existing) {
     retain('trackEdits');
   }
   if (!categories.settings) {
-    for (const field of ['settings', 'extraSettings', 'playbackSettings', 'onlinePlaylistSettings', 'audioSettings']) retain(field);
+    for (const field of ['settings', 'extraSettings', 'playbackSettings', 'onlinePlaylistSettings', 'audioSettings', 'appearanceSettings']) retain(field);
   }
   if (!categories.netease) {
     for (const field of ['neteaseVisibility', 'neteaseOrder', 'qqMusicVisibility', 'qqMusicOrder']) retain(field);

@@ -212,6 +212,7 @@ export function checkedSyncDocument(value) {
     ...(value.playbackSettings === undefined ? {} : { playbackSettings: checkedSettingsRecords(value.playbackSettings, value.clock, uuid, 'playbackSettings') }),
     ...(value.onlinePlaylistSettings === undefined ? {} : { onlinePlaylistSettings: checkedSettingsRecords(value.onlinePlaylistSettings, value.clock, uuid, 'onlinePlaylistSettings') }),
     ...(value.audioSettings === undefined ? {} : { audioSettings: checkedSettingsRecords(value.audioSettings, value.clock, uuid, 'audioSettings') }),
+    ...(value.appearanceSettings === undefined ? {} : { appearanceSettings: checkedSettingsRecords(value.appearanceSettings, value.clock, uuid, 'appearanceSettings') }),
     ...(value.trackEdits === undefined ? {} : { trackEdits: checkedTrackEditRecords(value.trackEdits, value.clock) }),
     ...(value.neteaseOrder === undefined ? {} : { neteaseOrder: checkedVisibilityRecords(value.neteaseOrder, value.clock, uuid) }),
     ...(playback === undefined ? {} : { playbackSession: checkedPlaybackSession(playback, value.clock, uuid) }),
@@ -304,7 +305,7 @@ export function mergeSyncDocuments(local, documents) {
     ...(trackLists.size ? { qqMusicTrackLists: [...trackLists.values()].sort((a, b) => a.id.localeCompare(b.id, 'en')) } : {}),
     ...(peers.some(document => document.playlistBindings) ? { playlistBindings: mergeBindingRecords(...peers.map(document => document.playlistBindings ?? [])) } : {}),
     ...(peers.some(document => document.settings || document.extraSettings || document.playbackSettings || document.onlinePlaylistSettings ||
-      document.audioSettings) ? mergeSettingsRecords(peers) : {}),
+      document.audioSettings || document.appearanceSettings) ? mergeSettingsRecords(peers) : {}),
     ...(playbackSession ? { playbackSession } : {}),
     ...(peers.some(document => document.neteaseOrder) ? { neteaseOrder: mergeVisibilityRecords(peers, 'neteaseOrder') } : {}),
     ...(peers.some(document => document.neteaseVisibility) ? { neteaseVisibility: mergeVisibilityRecords(peers) } : {}),

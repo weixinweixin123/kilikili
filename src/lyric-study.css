@@ -12,7 +12,7 @@
   color: var(--pink-text);
   background: var(--surface-hover-soft);
 }
-.study-mode-button[aria-pressed="true"] { box-shadow: inset 0 0 0 1px var(--line); }
+.study-mode-button[aria-pressed="true"] { background: var(--pink-soft); box-shadow: inset 0 0 0 1px var(--pink-border); }
 
 .lyrics-page[data-study="true"] .lyrics-body {
   grid-template-columns: minmax(0, 1fr);
@@ -52,7 +52,9 @@
   border-bottom-color: var(--line);
   border-radius: 10px;
 }
-.study-line.current { border-color: var(--line); background: var(--pink-soft); }
+.study-line.current { border-color: transparent; background: color-mix(in srgb, var(--pink) 7%, transparent); box-shadow: inset 3px 0 var(--pink); }
+.study-line.current .study-timestamp { color: var(--pink-text); font-weight: 600; }
+.lyrics-page[data-study="true"][data-style="classic"] { background: var(--surface); }
 .study-line.search-match { background: var(--surface-hover-soft); }
 .study-line.selected-match { border-color: var(--blue); }
 .study-line-heading { display: flex; justify-content: space-between; align-items: center; gap: 8px; }

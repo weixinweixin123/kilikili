@@ -1,0 +1,202 @@
+/* The sleeve and the ambient image share the same cached cover. */
+.playlist-page .album-header {
+  --sleeve-size: clamp(90px, 13cqw, 142px);
+  position: relative;
+  isolation: isolate;
+  gap: calc(var(--sleeve-size) * .49);
+  padding: clamp(22px, 3cqw, 34px) 0;
+}
+.album-ambient {
+  position: absolute;
+  z-index: -1;
+  inset: 0 calc(-1 * var(--page-gutter));
+  overflow: hidden;
+  pointer-events: none;
+  mask-image: linear-gradient(black 0%, #000d 55%, transparent);
+}
+.album-ambient img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: 55% 53%;
+  opacity: .32;
+  filter: saturate(1.45) blur(38px);
+  transform: scale(1.15);
+}
+.album-header[data-artwork="false"] .album-ambient img {
+  opacity: .43;
+  filter: none;
+  transform: none;
+  mask-image: linear-gradient(to right, #0005, #0005 35%, black 75%);
+}
+.album-header[data-history="true"][data-artwork="false"] img { filter: hue-rotate(-76deg); }
+.album-sleeve {
+  position: relative;
+  flex: none;
+  width: var(--sleeve-size);
+  height: var(--sleeve-size);
+}
+.album-sleeve::before {
+  content: "";
+  position: absolute;
+  inset: 4% -27% 4% auto;
+  aspect-ratio: 1;
+  background:
+    conic-gradient(from 60deg, transparent, #fff4 34deg, transparent 52deg, transparent 172deg, #fff4 204deg, transparent 239deg),
+    repeating-radial-gradient(circle, #1e1d21 0 1px, #2e2d30 1px 1.8px, #17161a 2px 3px);
+  border-radius: 50%;
+  box-shadow: 0 3px 9px #0003, inset 0 0 0 1px #ffffff14, inset 0 0 0 3px #19181b;
+}
+.album-sleeve .playlist-cover {
+  width: 100%;
+  height: 100%;
+  border-radius: 11%;
+  box-shadow: 1px 3px 6px #0002, 0 10px 22px #130b2226;
+  background: var(--surface-inset);
+}
+.album-sleeve .playlist-cover img { object-position: 73% 50%; }
+.album-header[data-artwork="true"] .playlist-cover img { object-position: center; }
+.album-sleeve .playlist-cover::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 1px #ffffff25;
+  background: linear-gradient(90deg, #0001 2%, #fff1 3%, #0001 5%, transparent 7%);
+  pointer-events: none;
+}
+.album-header .playlist-heading h1 {
+  font-size: clamp(1.45rem, 3.35cqw, 2.2rem);
+  font-weight: 700;
+  line-height: 1.3;
+  margin: 0;
+}
+.album-header .playlist-heading > p {
+  margin-top: 13px;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px 16px;
+  color: var(--text-secondary);
+  font-size: .79rem;
+}
+.album-header .playlist-heading > p:empty { display: none; }
+.album-header .playlist-heading > p span { display: inline-flex; align-items: center; gap: 6px; }
+.playlist-page .playlist-toolbar {
+  padding-block: 7px 12px;
+  box-shadow: 0 1px var(--line);
+}
+.playlist-toolbar .playlist-commands > .command {
+  min-height: 34px;
+  border-radius: 18px;
+  padding-inline: 14px;
+  gap: 7px;
+}
+.playlist-toolbar .command:not(.primary, .danger):not(:hover) { background: var(--surface-subtle); border-color: transparent; }
+.playlist-toolbar .command.primary { padding-inline: 18px; font-weight: 600; }
+.playlist-toolbar .command.primary:enabled { box-shadow: 0 4px 12px color-mix(in srgb, var(--pink) 20%, transparent); }
+.playlist-toolbar .playlist-filter { border-color: transparent; border-radius: 18px; padding-inline: 12px; background: var(--surface-subtle); }
+.playlist-toolbar .playlist-filter:focus-within { border-color: var(--pink-border); }
+.playlist-toolbar .netease-song-pagination {
+  height: 32px;
+  padding-inline: 3px;
+  border: 0;
+  border-radius: 18px;
+  background: var(--surface-subtle);
+}
+.playlist-toolbar .netease-song-pagination .icon-button { border-radius: 50%; }
+.playlist-toolbar .netease-page-select { border-radius: 14px; }
+.playlist-page .track-title { font-size: .84rem; font-weight: 500; }
+.track-disc {
+  width: 72%;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background:
+    radial-gradient(circle, var(--surface-inset) 8%, var(--pink) 10% 24%, transparent 26%),
+    conic-gradient(from 30deg, #272432, #656171 15%, #272432 27% 50%, #656171 65%, #272432 82%);
+}
+.playlist-page .track-artist, .playlist-page .track-duration { font-size: .765rem; }
+.playlist-page .track-artist-edit { font-size: inherit; }
+.track-table .current .track-title-text { font-weight: 600; }
+@container playlist (max-width: 1030px) {
+  .playlist-toolbar .playlist-commands > .command { padding-inline: 10px; }
+  .playlist-toolbar .playlist-commands { gap: 5px; }
+}
+@container playlist (950px < width <= 1190px) {
+  .playlist-toolbar:has(.netease-song-pagination) .command:nth-child(n+4):has(.playlist-action-label) { padding: 0; width: 34px; }
+  .playlist-toolbar:has(.netease-song-pagination) .command:nth-child(n+4) .playlist-action-label { display: none; }
+}
+@container playlist (max-width: 950px) {
+  .playlist-toolbar .playlist-commands > .command:nth-child(n+4):has(.playlist-action-label) { padding: 0; width: 34px; }
+  .playlist-toolbar .playlist-commands > .command:nth-child(n+4) .playlist-action-label { display: none; }
+}
+@container playlist (max-width: 830px) {
+  .playlist-toolbar-controls:has(.netease-song-pagination) .playlist-filter { width: 112px; }
+}
+@container playlist (max-width: 510px) {
+  .playlist-toolbar-controls:has(.netease-song-pagination) { flex: 1 1 220px; }
+  .playlist-toolbar-controls:has(.netease-song-pagination) .playlist-filter { flex: 1; min-width: 0; }
+}
+@container playlist (max-width: 730px) {
+  .playlist-page .album-header { --sleeve-size: 85px; padding-block: 20px; }
+  .playlist-toolbar .playlist-commands > .command:has(.playlist-action-label) { padding: 0; min-height: 32px; width: 32px; }
+  .playlist-toolbar .playlist-action-label { display: none; }
+  .playlist-toolbar .playlist-commands { gap: 4px; }
+  .playlist-toolbar .playlist-commands > .command > svg { width: 15px; }
+}
+@container playlist (max-width: 570px) {
+  .track-table:not(.trash-table) { display: block; }
+  .track-table:not(.trash-table) thead { position: absolute; width: 1px; height: 1px; overflow: hidden; }
+  .track-table:not(.trash-table) :is(tbody, tr.virtual-spacer) { display: block; }
+  .track-table:not(.trash-table) tbody tr:not(.virtual-spacer) {
+    display: grid;
+    grid-template-columns: 28px minmax(0, 1fr) 48px 28px;
+    grid-template-rows: 29px 23px;
+    align-content: center;
+    align-items: center;
+  }
+  .track-table:not(.trash-table) tbody td { min-width: 0; width: auto; padding: 0; }
+  .track-table:not(.trash-table) .track-number { grid-area: 1 / 1 / 3; }
+  .track-table:not(.trash-table) td:nth-child(2) { grid-area: 1 / 2 / 3; }
+  .track-table:not(.trash-table) .track-title { gap: 8px; padding: 0; }
+  .track-table:not(.trash-table) .track-title .track-cover { width: 36px; height: 36px; flex-basis: 36px; }
+  .track-table:not(.trash-table) .track-cover img { width: 100%; height: 100%; }
+  .track-table:not(.trash-table) .track-title-name { order: 1; transform: translateY(-10px); }
+  .track-table:not(.trash-table) .track-badges { order: 2; margin-left: auto; padding-right: 4px; }
+  .track-table:not(.trash-table) td.track-artist {
+    display: block;
+    grid-area: 2 / 2;
+    margin-left: 44px;
+    align-self: start;
+    font-size: .7rem;
+    z-index: 1;
+  }
+  .track-table:not(.trash-table) .track-artist-edit { padding-inline: 0; }
+  .track-table:not(.trash-table) td.track-duration { display: block; grid-area: 1 / 3 / 3; text-align: center; font-size: .69rem; }
+  .track-table:not(.trash-table) .track-menu-cell { grid-area: 1 / 4 / 3; }
+  .track-table:not(.trash-table) .track-actions .track-quick { display: none; }
+}
+@container playlist (max-width: 345px) {
+  .track-table:not(.trash-table) tbody tr:not(.virtual-spacer) { grid-template-columns: 0 minmax(0, 1fr) 0 28px; }
+  .track-table:not(.trash-table) td.track-duration, .track-table:not(.trash-table) .track-number { display: none; }
+}
+@container playlist (max-width: 450px) {
+  .playlist-page .album-header { --sleeve-size: 64px; padding-block: 13px; }
+  .album-header .playlist-heading h1 { font-size: 1.15rem; }
+  .album-header .playlist-heading > p { margin-top: 5px; font-size: .7rem; gap: 3px 8px; }
+  .album-header .playlist-heading > p svg { display: none; }
+  .playlist-page .playlist-toolbar { padding-block: 4px 7px; }
+  .playlist-page .track-title { font-size: .77rem; }
+}
+@container playlist (max-width: 315px) {
+  .playlist-page .album-header { --sleeve-size: 44px; gap: 10px; }
+  .album-sleeve::before { display: none; }
+  .album-header .playlist-heading h1 { font-size: .93rem; }
+  .album-header .playlist-heading > p span + span { display: none; }
+  .playlist-toolbar .playlist-commands > .command:has(.playlist-action-label) { min-height: 26px; width: 26px; }
+}
+@media (max-height: 540px) {
+  .playlist-page .album-header { --sleeve-size: 50px; padding-block: 10px; }
+  .album-header .playlist-heading h1 { font-size: 1.05rem; }
+  .album-header .playlist-heading > p { margin-top: 4px; }
+}

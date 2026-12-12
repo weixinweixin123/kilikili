@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Check, Cloud, Download, HardDrive, Keyboard, LayoutGrid, List, ListMusic, Monitor, Moon, PanelBottom, Play, RefreshCw, Search, Sun, Trash2, Type, UserRound, X, ZoomIn } from 'lucide-react';
-import type { AudioCacheStats, AudioOutputs, EqualizerDeviceProfile, PlaylistDisplay, TaskbarPlaylist, Theme, TrackHoverStyle, TrackIndicators, WebTheme } from './types';
+import type { AudioCacheStats, AudioOutputs, EqualizerDeviceProfile, PlaylistDisplay, PlaylistScrollbar, TaskbarPlaylist, Theme, TrackHoverStyle, TrackIndicators, WebTheme } from './types';
 import type { ShufflePrevious } from '../shared/listening.mjs';
 import { NeteaseLocalSettings } from './NeteaseLocalSettings';
 import { DownloadSettings } from './DownloadSettings';
@@ -61,6 +61,9 @@ interface Props {
   reorderAnimationSaving: boolean;
   onReorderAnimationChange(value: boolean): void;
   trackHoverStyle: TrackHoverStyle;
+  playlistScrollbar: PlaylistScrollbar;
+  scrollbarSaving: boolean;
+  onPlaylistScrollbarChange(value: PlaylistScrollbar): void;
   trackHoverStyleSaving: boolean;
   onTrackHoverStyleChange(value: TrackHoverStyle): void;
   recentPlaylistsFirst: boolean;
@@ -109,6 +112,7 @@ export function SettingsPage({ theme, onThemeChange, fontScale, onFontScaleChang
   selectOnTrackLocate, trackLocateSelectionSaving, onTrackLocateSelectionChange,
   reorderAnimation, reorderAnimationSaving, onReorderAnimationChange,
   trackHoverStyle, trackHoverStyleSaving, onTrackHoverStyleChange,
+  playlistScrollbar, scrollbarSaving, onPlaylistScrollbarChange,
   recentPlaylistsFirst, recentPlaylistsFirstSaving, onRecentPlaylistsFirstChange,
   skipUnavailable, skipUnavailableSaving, onSkipUnavailableChange,
   shufflePrevious, shufflePreviousSaving, onShufflePreviousChange,
@@ -244,6 +248,18 @@ export function SettingsPage({ theme, onThemeChange, fontScale, onFontScaleChang
             </button>
           </div>
         </SettingsRow>
+        <SettingsRow searchText="歌单滚动条 侧栏 侧边栏 歌曲列表 始终显示 仅滚动时显示 自动隐藏 始终隐藏 不显示">
+          <div className="settings-label"><strong>歌单滚动条</strong><span>适用于左侧歌单栏和歌曲列表</span></div>
+          <div className="settings-segmented" role="group" aria-label="歌单滚动条">
+            {([
+              { value: 'always', label: '始终显示' },
+              { value: 'auto', label: '仅滚动时显示' },
+              { value: 'hidden', label: '始终隐藏' },
+            ] as const).map(({ value, label }) => <button key={value} type="button"
+              className={playlistScrollbar === value ? 'active' : ''} aria-pressed={playlistScrollbar === value}
+              disabled={scrollbarSaving} onClick={() => onPlaylistScrollbarChange(value)}>{label}</button>)}
+          </div>
+        </SettingsRow>
         <SettingsRow searchText="视频网页外观 B站 哔哩哔哩 bilibili 抖音 douyin 跟随应用 浅色 深色 黑色 白色 暗色 夜间模式">
           <div className="settings-label"><strong>视频网页外观</strong></div>
           <div className="settings-segmented settings-web-theme" role="group" aria-label="视频网页外观">
@@ -273,9 +289,9 @@ export function SettingsPage({ theme, onThemeChange, fontScale, onFontScaleChang
               disabled={playlistIconButtonsSaving} onClick={() => onPlaylistIconButtonsChange(true)}>极简</button>
           </div>
         </SettingsRow>
-        <SettingsRow searchText="网易云 QQ 音乐歌曲列表 歌单 分页 页码 整张歌单 不分页 50 首 连续滚动" className="settings-playlist-display">
-          <div className="settings-label"><strong>在线歌曲列表</strong><span>适用于网易云和 QQ 音乐歌单</span></div>
-          <div className="settings-segmented" role="group" aria-label="在线歌曲列表展示方式">
+        <SettingsRow searchText="本地 原生 我的歌单 历史播放 网易云 QQ 音乐 在线歌曲列表 分页 页码 整张歌单 不分页 50 首 连续滚动" className="settings-playlist-display">
+          <div className="settings-label"><strong>歌单分页</strong><span>适用于我的歌单、网易云和 QQ 音乐歌单</span></div>
+          <div className="settings-segmented" role="group" aria-label="歌单分页">
             <button aria-pressed={!neteaseFullPlaylist} className={!neteaseFullPlaylist ? 'active' : ''}
               disabled={neteaseFullPlaylistSaving} onClick={() => onNeteaseFullPlaylistChange(false)}>每页 50 首</button>
             <button aria-pressed={neteaseFullPlaylist} className={neteaseFullPlaylist ? 'active' : ''}

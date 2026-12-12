@@ -9,7 +9,7 @@ function defaults(): StartupSettings {
     playlistDisplay: { local: 'list', netease: 'tile' }, trackIndicators: { source: true, download: true },
     selectOnTrackLocate: false, reorderAnimation: true, playlistIconButtons: false, neteaseFullPlaylist: false,
     shufflePlaylistTracks: false, trackHoverStyle: 'highlight', recentPlaylistsFirst: false, skipUnavailable: false,
-    wheelControls: true, shufflePrevious: 'history',
+    wheelControls: true, shufflePrevious: 'history', playlistScrollbar: 'always',
   };
 }
 
@@ -40,6 +40,8 @@ function browserSettings(settings: StartupSettings) {
     settings.selectOnTrackLocate = preference('select-on-track-locate') === 'true';
     settings.reorderAnimation = preference('reorder-animation') !== 'false';
     const hover = preference('track-hover-style');
+    const scrollbar = preference('playlist-scrollbar');
+    if (scrollbar === 'auto' || scrollbar === 'hidden') settings.playlistScrollbar = scrollbar;
     if (hover === 'glide' || hover === 'sweep' || hover === 'bounce' || hover === 'off') settings.trackHoverStyle = hover;
     settings.wheelControls = preference('wheel-controls') !== 'false';
     settings.recentPlaylistsFirst = preference('recent-playlists-first') === 'true';

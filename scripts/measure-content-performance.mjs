@@ -114,9 +114,13 @@ try {
   await button('关闭评论').click();
   await button('关闭歌词').click();
   await page.locator('.playlist-trash-link').click();
-  await page.waitForFunction(() => document.querySelectorAll('[data-trash-id]').length === 500);
+  await page.waitForFunction(() => document.querySelector('.trash-table')?.getAttribute('aria-rowcount') === '501'
+    && document.querySelector('[data-trash-id][aria-rowindex="2"]'));
+  assert.ok(await page.locator('[data-trash-id]').count() < 100);
   await sample('trash-500-playing');
   await page.screenshot({ path: path.join(output, `${name}.png`) });
+  await page.locator('.trash-page').evaluate(page => { page.scrollTop = page.scrollHeight; });
+  await page.locator('[data-trash-id][aria-rowindex="501"]').waitFor();
   assert.deepEqual(errors, []);
   await writeFile(path.join(output, `${name}.json`), JSON.stringify({
     name, executable: process.env.KILIKILI_ELECTRON_PATH || 'development', results,

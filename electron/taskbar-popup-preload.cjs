@@ -11,6 +11,11 @@ contextBridge.exposeInMainWorld('kilikiliTaskbar', {
   hide: () => ipcRenderer.send('taskbar-popup:hide'),
   openMain: () => ipcRenderer.send('taskbar-popup:open-main'),
   closeApp: () => ipcRenderer.send('taskbar-popup:close-app'),
+  onTime: callback => {
+    const listener = (_event, sourceKey, time) => callback(sourceKey, time);
+    ipcRenderer.on('taskbar-popup:time', listener);
+    return () => ipcRenderer.removeListener('taskbar-popup:time', listener);
+  },
   onState: callback => {
     const listener = (_event, state) => callback(state);
     ipcRenderer.on('taskbar-popup:state', listener);

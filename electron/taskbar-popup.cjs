@@ -420,6 +420,13 @@ function createTaskbarPopup({ host, BrowserWindow, screen, url, preload, dispatc
       if (!spectrumKey()) spectrumGrant = undefined;
       publish(previousSpectrum !== spectrumKey());
     },
+    updateTime(sourceKey, time) {
+      if (!state.sourceKey || state.sourceKey !== sourceKey || !Number.isFinite(time)) return;
+      const next = Math.min(state.duration, Math.max(0, time));
+      if (state.time === next) return;
+      state.time = next;
+      if (ready && visible()) popup.webContents.send('taskbar-popup:time', sourceKey, next);
+    },
     setTheme(value) {
       if (theme === value) return;
       theme = value;

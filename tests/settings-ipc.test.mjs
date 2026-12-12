@@ -10,7 +10,7 @@ test('desktop startup reads interface settings once and sends only the renderer 
     playlistIconButtons: true, neteaseFullPlaylist: true, shufflePlaylistTracks: true,
     trackIndicators: { source: false, download: true }, selectOnTrackLocate: true, reorderAnimation: false,
     trackHoverStyle: 'bounce', recentPlaylistsFirst: true, skipUnavailable: true, wheelControls: false,
-    shufflePrevious: 'random',
+    shufflePrevious: 'random', playlistScrollbar: 'auto',
   };
   const appearance = { theme: 'dark', pageScale: 1.25, webTheme: 'light' };
   settingsIpc.registerSettingsIpc({
@@ -27,5 +27,6 @@ test('desktop startup reads interface settings once and sends only the renderer 
   assert.equal(reads, 1);
   assert.equal(handlers.get('ui-settings:font-scale:save').options.syncSettings, true);
   assert.equal(handlers.get('ui-settings:track-hover-style:save').options.syncSettings, true);
+  assert.equal(handlers.get('ui-settings:playlist-scrollbar:save').options.syncSettings, true);
   assert.equal(handlers.get('shuffle-previous:save').options.syncSettings, true);
 });

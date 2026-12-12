@@ -580,6 +580,9 @@ async function createWindow() {
   ipcMain.on('taskbar:state', (event, state) => {
     if (trusted(event)) { taskbar.update(state); taskbarPopup.update(state); }
   });
+  ipcMain.on('taskbar:time', (event, sourceKey, time) => {
+    if (trusted(event)) taskbarPopup.updateTime(sourceKey, time);
+  });
   ipcMain.on('taskbar:acknowledge', (event, id, success) => {
     if (trusted(event) && typeof id === 'string') taskbarPopup.acknowledge(id, success);
   });

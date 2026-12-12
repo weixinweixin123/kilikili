@@ -32,13 +32,19 @@ function readStudyMode() {
   catch { return false; }
 }
 
-const LyricLines = memo(function LyricLines({ lines, current, canSeek, romanized, translation, matchSet, selectedMatch, onSeek }: {
-  lines: ReturnType<typeof prepareLyrics>['lines']; current: number; canSeek: boolean;
-  romanized: boolean; translation: boolean; matchSet: Set<number>; selectedMatch: number; onSeek(time: number): void;
+interface LyricDisplayProps {
+  canSeek: boolean;
+  romanized: boolean;
+  translation: boolean;
+  onSeek(time: number): void;
+}
+
+const LyricLine = memo(function LyricLine({ line, index, active, matched, selected, canSeek, romanized, translation, onSeek }: LyricDisplayProps & {
+  line: ReturnType<typeof prepareLyrics>['lines'][number]; index: number;
+  active: boolean; matched: boolean; selected: boolean;
 }) {
-  return <div className="lyrics-lines">{lines.map((line, index) =>
-    <button key={index} className={`lyric-line ${current === index ? 'current' : ''} ${matchSet.has(index) ? 'search-match' : ''} ${selectedMatch === index ? 'selected-match' : ''}`}
-      data-lyric-index={index} aria-current={current === index ? 'true' : undefined}
+  return <button className={`lyric-line ${active ? 'current' : ''} ${matched ? 'search-match' : ''} ${selected ? 'selected-match' : ''}`}
+      data-lyric-index={index} aria-current={active ? 'true' : undefined}
       aria-label={`跳转到 ${formatTime(line.time)}：${line.text || '间奏'}`} disabled={!canSeek}
       onClick={() => onSeek(line.time)}>
       <span>{line.text || '· · ·'}</span>
@@ -46,7 +52,15 @@ const LyricLines = memo(function LyricLines({ lines, current, canSeek, romanized
       {translation && line.translation && line.translation !== line.text && <small>{line.translation}</small>}
       {canSeek && <span className="lyric-line-timeline" aria-hidden="true"><span className="lyric-line-rule" />
         <span className="lyric-line-time"><Play size={11} fill="currentColor" />{formatTime(line.time)}</span></span>}
-    </button>)}</div>;
+    </button>;
+});
+
+const LyricLines = memo(function LyricLines({ lines, current, matchSet, selectedMatch, ...display }: LyricDisplayProps & {
+  lines: ReturnType<typeof prepareLyrics>['lines']; current: number; matchSet: Set<number>; selectedMatch: number;
+}) {
+  return <div className="lyrics-lines">{lines.map((line, index) =>
+    <LyricLine key={index} line={line} index={index} active={current === index} matched={matchSet.has(index)}
+      selected={selectedMatch === index} {...display} />)}</div>;
 });
 
 export function LyricsPage({ track, clock, canSeek, onSeek, onClose, onComments, favorite, actionsDisabled,
@@ -95,6 +109,7 @@ export function LyricsPage({ track, clock, canSeek, onSeek, onClose, onComments,
   interaction.current = { presentation, onPresentationChange, searchOpen, optionsOpen, drawing };
   const parsed = useMemo(() => prepareLyrics(lyrics || { original: '', translation: '', romanized: '' }), [lyrics]);
   const studyLines = useMemo<StudyLine[]>(() => {
+    if (!study) return [];
     if (parsed.lines.length) return parsed.lines.map(line => ({
       ...line, id: JSON.stringify([Math.round(line.time * 1000), line.text]),
     }));
@@ -104,10 +119,12 @@ export function LyricsPage({ track, clock, canSeek, onSeek, onClose, onComments,
       occurrences.set(text, occurrence);
       return { id: JSON.stringify([null, text, occurrence]), time: null, text, translation: '', romanized: '' };
     });
-  }, [parsed]);
+  }, [parsed, study]);
+  const canStudy = useMemo(() => parsed.lines.length ? parsed.lines.some(line => line.text) : Boolean(parsed.plain.trim()), [parsed]);
   const readingSource = useMemo(() => studyLines.map(line =>
     (studyEntries[line.id]?.original ?? line.text).replaceAll('｜', '')), [studyEntries, studyLines]);
-  const studyIsJapanese = readingRequested || readingSource.some(text => kana.test(text));
+  const hasKana = useMemo(() => readingSource.some(text => kana.test(text)), [readingSource]);
+  const studyIsJapanese = readingRequested || hasKana;
   const editedLine = editing && studyLines[editing.index];
   const current = useSyncExternalStore(clock.subscribe, () => canSeek ? activeLyricIndex(parsed.lines, clock.read()) : -1);
   const matches = useMemo(() => findLyricMatches(study ? studyLines : parsed.lines, query), [parsed, query, study, studyLines]);
@@ -263,13 +280,14 @@ export function LyricsPage({ track, clock, canSeek, onSeek, onClose, onComments,
   useEffect(() => {
     if (searchOpen && query.trim() && selectedMatch >= 0) scrollToLine(selectedMatch);
   }, [selectedMatch, query, searchOpen]);
+  const recenter = useEventCallback(() => {
+    if (following && current >= 0) scrollToLine(current);
+  });
   useEffect(() => {
-    const observer = new ResizeObserver(() => {
-      if (following && current >= 0) scrollToLine(current);
-    });
+    const observer = new ResizeObserver(recenter);
     if (list.current) observer.observe(list.current);
     return () => observer.disconnect();
-  }, [following, current]);
+  }, [recenter]);
   function navigateMatch(direction: number) {
     if (matches.length) setMatchPosition(value => (value + direction + matches.length) % matches.length);
   }
@@ -300,7 +318,7 @@ export function LyricsPage({ track, clock, canSeek, onSeek, onClose, onComments,
   const lyricsLabel = track.kind === 'qqmusic' ? 'QQ 音乐歌词' : '网易云歌词';
   return <section className="lyrics-page" data-style={display.style} data-presentation={presentation} data-study={study} data-ink-hidden={inkHidden} aria-label={lyricsLabel} ref={panel}
     style={{ '--lyric-size': `${display.size / 16}rem` } as CSSProperties}>
-    {display.style === 'immersive' && hasCover && <div className="lyrics-ambient" aria-hidden="true">
+    {(display.style === 'immersive' || (display.style === 'classic' && !study)) && hasCover && <div className="lyrics-ambient" aria-hidden="true">
       <img src={track.cover} alt="" draggable={false} referrerPolicy="no-referrer" onError={() => setFailedCover(track.cover || '')} />
     </div>}
     <header className="lyrics-heading">
@@ -320,7 +338,7 @@ export function LyricsPage({ track, clock, canSeek, onSeek, onClose, onComments,
             }}><PenLine size={16} /><span>自由批注</span></button>
         </>}
         <button className="study-mode-button" title="学唱模式" aria-label="学唱模式" aria-pressed={study}
-          disabled={!study && (loading || Boolean(error) || lyrics?.instrumental || !studyLines.some(line => line.text))}
+          disabled={!study && (loading || Boolean(error) || lyrics?.instrumental || !canStudy)}
           onClick={toggleStudy}><BookOpen size={17} /><span>学唱模式</span></button>
         <button ref={optionsTrigger} className={`icon-button ${optionsOpen ? 'active' : ''}`} title="歌词选项"
           aria-label="歌词选项" aria-expanded={optionsOpen} aria-controls="lyric-display-options" aria-haspopup="dialog"

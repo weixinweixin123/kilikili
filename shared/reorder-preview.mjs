@@ -18,6 +18,7 @@ export function previewTarget(slots, x, y, tile) {
     const dy = Math.max(slot.y - y, 0, y - slot.y - slot.height);
     const score = dx * dx + dy * dy;
     if (score < distance) { nearest = slot; distance = score; }
+    if (distance === 0) break;
   }
   return nearest ? { id: nearest.id, after: tile ? x > nearest.x + nearest.width / 2 : y > nearest.y + nearest.height / 2 } : null;
 }

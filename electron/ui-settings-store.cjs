@@ -6,6 +6,7 @@ const { isTaskbarPlaylistId } = require('./taskbar.cjs');
 
 const taskbarPopupThemes = ['system', 'app', 'light', 'dark'];
 const trackHoverStyles = ['highlight', 'glide', 'sweep', 'bounce', 'off'];
+const playlistScrollbars = ['always', 'auto', 'hidden'];
 
 function normalizeTaskbarHiddenPlaylists(value) {
   return Array.isArray(value) ? [...new Set(value.slice(0, 10000).filter(isTaskbarPlaylistId))] : [];
@@ -53,7 +54,7 @@ function createUiSettingsStore(filePath) {
   const defaults = () => ({ fontScale: 1, fontFamily: '', pageScale: 1, webTheme: 'app', popupTiming: normalizePopupTiming(null),
     downloadsDirectory: null, taskbarPopupTheme: 'system', taskbarHiddenPlaylists: [], playlistDisplay: normalizePlaylistDisplay(null), trackIndicators: normalizeTrackIndicators(null),
     playlistIconButtons: false, neteaseFullPlaylist: false, shufflePlaylistTracks: false, selectOnTrackLocate: false, reorderAnimation: true,
-    trackHoverStyle: 'highlight', recentPlaylistsFirst: false, skipUnavailable: false, shufflePrevious: 'history',
+    trackHoverStyle: 'highlight', playlistScrollbar: 'always', recentPlaylistsFirst: false, skipUnavailable: false, shufflePrevious: 'history',
     wheelControls: true, neteaseRefreshMinutes: 30, qqMusicRefreshMinutes: 30, qqMusicRefreshExplicit: false,
     globalShortcuts: normalizeGlobalShortcuts(null) });
   async function read() {
@@ -80,6 +81,7 @@ function createUiSettingsStore(filePath) {
         selectOnTrackLocate: value?.selectOnTrackLocate === true,
         reorderAnimation: value?.reorderAnimation !== false,
         trackHoverStyle: trackHoverStyles.includes(value?.trackHoverStyle) ? value.trackHoverStyle : 'highlight',
+        playlistScrollbar: playlistScrollbars.includes(value?.playlistScrollbar) ? value.playlistScrollbar : 'always',
         recentPlaylistsFirst: value?.recentPlaylistsFirst === true,
         skipUnavailable: value?.skipUnavailable === true,
         shufflePrevious: value?.shufflePrevious === 'random' ? 'random' : 'history',
@@ -116,7 +118,7 @@ function createUiSettingsStore(filePath) {
       const allowed = ['fontScale', 'fontFamily', 'pageScale', 'webTheme', 'popupTiming', 'playlistDisplay', 'trackIndicators',
         'selectOnTrackLocate', 'reorderAnimation', 'neteaseRefreshMinutes', 'qqMusicRefreshMinutes', 'globalShortcuts', 'playlistIconButtons',
         'neteaseFullPlaylist', 'shufflePlaylistTracks', 'trackHoverStyle', 'recentPlaylistsFirst', 'skipUnavailable', 'wheelControls',
-        'taskbarPopupTheme', 'taskbarHiddenPlaylists', 'shufflePrevious'];
+        'taskbarPopupTheme', 'taskbarHiddenPlaylists', 'shufflePrevious', 'playlistScrollbar'];
       return save(Object.fromEntries(allowed.filter(key => Object.hasOwn(patch, key)).map(key => [key, patch[key]])));
     },
     async loadGlobalShortcuts() {
@@ -252,6 +254,10 @@ function createUiSettingsStore(filePath) {
     saveReorderAnimation(value) {
       if (typeof value !== 'boolean') return Promise.reject(new Error('无效的拖动排序动效设置'));
       return save({ reorderAnimation: value }).then(settings => settings.reorderAnimation);
+    },
+    savePlaylistScrollbar(value) {
+      if (!playlistScrollbars.includes(value)) return Promise.reject(new Error('无效的歌单滚动条设置'));
+      return save({ playlistScrollbar: value }).then(settings => settings.playlistScrollbar);
     },
     async loadTrackHoverStyle() {
       await pending;

@@ -72,7 +72,7 @@ function splitByReading(value: string, parts: string[], ignoreSpaces = false) {
   });
 }
 
-function alignedReading(content: ReturnType<typeof defaults>, reading: JapaneseReading, entry?: StudyEntry) {
+function alignedReading(content: ReturnType<typeof defaults>, reading: JapaneseReading | undefined, entry?: StudyEntry) {
   if (!reading) return null;
   const text = content.original.replaceAll(mark, '');
   if (reading.words.map(word => word.text).join('') !== text) return null;
@@ -148,43 +148,54 @@ export const LyricStudyLines = memo(function LyricStudyLines({
   showJapanese: boolean; matches: Set<number>; selectedMatch: number; onSeek(time: number): void;
   onEdit(index: number, target?: WordTarget): void; onWord(selection: StudyWordSelection): void;
 }) {
-  return <div className="lyric-study-lines">{lines.map((line, index) => {
-    const entry = entries[line.id];
-    const content = { ...defaults(line, readings[index]), ...entry };
-    const aligned = showJapanese ? alignedReading(content, readings[index], entry) : null;
-    const editWord = (target: WordTarget) => onEdit(index, target);
-    const notes = lineNotes(entry);
-    const time = line.time;
-    return <article key={line.id} data-lyric-index={index} aria-current={index === current ? 'true' : undefined}
-      className={`study-line ${current === index ? 'current' : ''} ${matches.has(index) ? 'search-match' : ''} ${selectedMatch === index ? 'selected-match' : ''}`}>
-      <div className="study-line-heading">
-        {time !== null && <button className="study-timestamp" disabled={!canSeek}
-          aria-label={`跳转到 ${formatTime(time)} ${line.text || '间奏'}`} title="跳转到这一句" onClick={() => onSeek(time)}>
-          <Play size={11} /><time>{formatTime(time)}</time>
-        </button>}
-        {line.text && <button className="icon-button study-edit" aria-label={`编辑歌词 ${line.text}`} title="编辑断句和注释"
-          onClick={() => onEdit(index)}><Pencil size={14} /></button>}
-      </div>
-      {line.text ? <dl>
-        {aligned && <AlignedStudyText aligned={aligned} edits={entry?.words} onWord={onWord} onEdit={editWord} />}
-        {fields.map(({ key, label, lang: language }) => {
-          if (aligned && (key === 'original' || key === 'hiragana' && aligned.hiragana || key === 'romanized' && aligned.romanized)) return null;
-          if ((key === 'hiragana' || key === 'romanized') && !showJapanese && !content[key]) return null;
-          const lang = key === 'original' && !showJapanese ? undefined : language;
-          return <div key={key} className={`study-text study-text-${key}`}>
-            <dt>{aligned?.hasCorrection && (key === 'hiragana' || key === 'romanized') ? '整句' + label : label}</dt>
-            <dd lang={lang}>{key === 'original'
-              ? <StudyWordText value={content.original} isJapanese={showJapanese} words={readings[index]?.words}
-                edits={entry?.words} onEdit={editWord} onSelect={onWord} renderMarks={value => <MarkedText value={value} />} />
-              : content[key] ? <MarkedText value={content[key]} /> : <span className="study-unfilled">—</span>}</dd>
-          </div>;
-        })}
-        {notes.length > 0 && <div className="study-text study-text-note"><dt>注释</dt>
-          <dd><StudyNotes notes={notes} onEdit={() => onEdit(index)} /></dd>
-        </div>}
-      </dl> : <span className="study-interlude">· · ·</span>}
-    </article>;
-  })}</div>;
+  return <div className="lyric-study-lines">{lines.map((line, index) =>
+    <StudyRow key={line.id} line={line} index={index} active={index === current} canSeek={canSeek}
+      reading={readings[index]} entry={entries[line.id]} showJapanese={showJapanese}
+      matched={matches.has(index)} selected={selectedMatch === index}
+      onSeek={onSeek} onEdit={onEdit} onWord={onWord} />)}</div>;
+});
+
+const StudyRow = memo(function StudyRow({
+  line, index, active, canSeek, reading, entry, showJapanese, matched, selected, onSeek, onEdit, onWord,
+}: {
+  line: StudyLine; index: number; active: boolean; canSeek: boolean; reading?: JapaneseReading; entry?: StudyEntry;
+  showJapanese: boolean; matched: boolean; selected: boolean;
+  onSeek(time: number): void; onEdit(index: number, target?: WordTarget): void; onWord(selection: StudyWordSelection): void;
+}) {
+  const content = { ...defaults(line, reading), ...entry };
+  const aligned = showJapanese ? alignedReading(content, reading, entry) : null;
+  const editWord = (target: WordTarget) => onEdit(index, target);
+  const notes = lineNotes(entry);
+  const time = line.time;
+  return <article data-lyric-index={index} aria-current={active ? 'true' : undefined}
+    className={`study-line ${active ? 'current' : ''} ${matched ? 'search-match' : ''} ${selected ? 'selected-match' : ''}`}>
+    <div className="study-line-heading">
+      {time !== null && <button className="study-timestamp" disabled={!canSeek}
+        aria-label={`跳转到 ${formatTime(time)} ${line.text || '间奏'}`} title="跳转到这一句" onClick={() => onSeek(time)}>
+        <Play size={11} /><time>{formatTime(time)}</time>
+      </button>}
+      {line.text && <button className="icon-button study-edit" aria-label={`编辑歌词 ${line.text}`} title="编辑断句和注释"
+        onClick={() => onEdit(index)}><Pencil size={14} /></button>}
+    </div>
+    {line.text ? <dl>
+      {aligned && <AlignedStudyText aligned={aligned} edits={entry?.words} onWord={onWord} onEdit={editWord} />}
+      {fields.map(({ key, label, lang: language }) => {
+        if (aligned && (key === 'original' || key === 'hiragana' && aligned.hiragana || key === 'romanized' && aligned.romanized)) return null;
+        if ((key === 'hiragana' || key === 'romanized') && !showJapanese && !content[key]) return null;
+        const lang = key === 'original' && !showJapanese ? undefined : language;
+        return <div key={key} className={`study-text study-text-${key}`}>
+          <dt>{aligned?.hasCorrection && (key === 'hiragana' || key === 'romanized') ? '整句' + label : label}</dt>
+          <dd lang={lang}>{key === 'original'
+            ? <StudyWordText value={content.original} isJapanese={showJapanese} words={reading?.words}
+              edits={entry?.words} onEdit={editWord} onSelect={onWord} renderMarks={value => <MarkedText value={value} />} />
+            : content[key] ? <MarkedText value={content[key]} /> : <span className="study-unfilled">—</span>}</dd>
+        </div>;
+      })}
+      {notes.length > 0 && <div className="study-text study-text-note"><dt>注释</dt>
+        <dd><StudyNotes notes={notes} onEdit={() => onEdit(index)} /></dd>
+      </div>}
+    </dl> : <span className="study-interlude">· · ·</span>}
+  </article>;
 });
 
 export function LyricStudyEditor({ line, reading, entry, target, onClose, onSave }: {

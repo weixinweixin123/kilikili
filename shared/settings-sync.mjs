@@ -37,9 +37,10 @@ const extraFields = {
 const playbackFields = { shufflePrevious: value => value === 'history' || value === 'random' };
 const onlinePlaylistFields = { qqMusicRefreshMinutes: number(0, 1440) };
 const audioFields = { equalizer: isEqualizerSettings };
+const appearanceFields = { playlistScrollbar: value => ['always', 'auto', 'hidden'].includes(value) };
 const recordFields = { settings: legacyFields, extraSettings: extraFields, playbackSettings: playbackFields,
-  onlinePlaylistSettings: onlinePlaylistFields, audioSettings: audioFields };
-const fields = { ...legacyFields, ...extraFields, ...playbackFields, ...onlinePlaylistFields, ...audioFields };
+  onlinePlaylistSettings: onlinePlaylistFields, audioSettings: audioFields, appearanceSettings: appearanceFields };
+const fields = Object.assign({}, ...Object.values(recordFields));
 const equal = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 export const settingKeys = Object.freeze(Object.keys(fields));
 export function checkedSettings(values) {

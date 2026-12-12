@@ -11,10 +11,10 @@ function registerSettingsIpc({ handle, ui, audio, appearance, shortcuts, popup, 
   handle('settings:startup', async () => {
     const { fontScale, fontFamily, playlistDisplay, playlistIconButtons, neteaseFullPlaylist, shufflePlaylistTracks,
       trackIndicators, selectOnTrackLocate, reorderAnimation, trackHoverStyle, recentPlaylistsFirst, skipUnavailable,
-      wheelControls, shufflePrevious } = await ui.snapshot();
+      wheelControls, shufflePrevious, playlistScrollbar } = await ui.snapshot();
     return { ...runtime.appearance(), fontScale, fontFamily, playlistDisplay, playlistIconButtons, neteaseFullPlaylist,
       shufflePlaylistTracks, trackIndicators, selectOnTrackLocate, reorderAnimation, trackHoverStyle,
-      recentPlaylistsFirst, skipUnavailable, wheelControls, shufflePrevious };
+      recentPlaylistsFirst, skipUnavailable, wheelControls, shufflePrevious, playlistScrollbar };
   });
 
   handle('audio-settings:load', audio.load);
@@ -95,6 +95,7 @@ function registerSettingsIpc({ handle, ui, audio, appearance, shortcuts, popup, 
   synced('ui-settings:shuffle-playlist-tracks:save', ui.saveShufflePlaylistTracks);
   handle('ui-settings:track-hover-style:load', ui.loadTrackHoverStyle);
   synced('ui-settings:track-hover-style:save', ui.saveTrackHoverStyle);
+  synced('ui-settings:playlist-scrollbar:save', ui.savePlaylistScrollbar);
   handle('recent-playlists-first:load', ui.loadRecentPlaylistsFirst);
   synced('recent-playlists-first:save', ui.saveRecentPlaylistsFirst);
   handle('skip-unavailable:load', ui.loadSkipUnavailable);

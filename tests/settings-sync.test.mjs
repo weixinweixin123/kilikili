@@ -133,6 +133,7 @@ test('additional preferences, NetEase order and paused playback converge across 
   assert.deepEqual(normalizeSyncCategories(null, false), { ...normalizeSyncCategories(null), settings: false, netease: false });
   await a.sync.saveNeteaseOrder('42', ['3', '1']);
   await a.sync.saveSettings(() => a.ui.saveTrackHoverStyle('bounce'));
+  await a.sync.saveSettings(() => a.ui.savePlaylistScrollbar('hidden'));
   await a.sync.saveSettings(() => a.ui.saveWheelControls(false));
   const song = { url: 'kilikili-netease:123', kind: 'netease', title: 'Online', duration: 200 };
   const local = { url: 'kilikili-local:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', kind: 'local', localPath: 'C:\\private.wav' };
@@ -145,6 +146,7 @@ test('additional preferences, NetEase order and paused playback converge across 
   assert.deepEqual(b.player.value, a.player.value);
   assert.deepEqual(await b.order.load('42'), ['3', '1']);
   assert.equal(await b.ui.loadTrackHoverStyle(), 'bounce');
+  assert.equal((await b.ui.snapshot()).playlistScrollbar, 'hidden');
   assert.equal(await b.ui.loadWheelControls(), false);
   for (const document of documents.values()) {
     assert.ok(!JSON.stringify(document).includes('private.wav'));

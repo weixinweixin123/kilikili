@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { AudioLines, GripHorizontal, ListMusic, ListPlus, MicVocal, Music2, Pause, Pin, PinOff, Play, Power, SkipBack, SkipForward, SquareMinus, Volume2, VolumeX } from 'lucide-react';
+import { useEventCallback } from './useEventCallback';
 import { SeekBar } from './SeekBar';
 import { OptionSelect } from './OptionSelect';
 import { PlaybackModeSelect } from './PlaybackModeSelect';
@@ -67,7 +68,10 @@ export function TaskbarPopup() {
     let active = true, received = false;
     const off = bridge.onState(next => { received = true; if (active) setState(next); });
     void bridge.snapshot().then(next => { if (active && !received) setState(next); }).catch(() => {});
-    return () => { active = false; off(); bridge.interacting(false); };
+    const offTime = bridge.onTime((sourceKey, time) => {
+      if (active) setState(previous => previous.sourceKey === sourceKey ? { ...previous, time } : previous);
+    });
+    return () => { active = false; off(); offTime(); bridge.interacting(false); };
   }, []);
   useEffect(() => {
     const cancel = () => { volumeDragging.current = false; setVolumePreview(null); bridge.interacting(false); };
@@ -96,13 +100,13 @@ export function TaskbarPopup() {
     const timer = setTimeout(() => setError(''), 2500);
     return () => clearTimeout(timer);
   }, [error]);
-  async function request(action: TaskbarRequest['action'], value?: TaskbarRequest['value']) {
+  const request = useEventCallback(async (action: TaskbarRequest['action'], value?: TaskbarRequest['value']) => {
     try {
       const success = await bridge.request({ action, value, sourceKey: state.sourceKey });
       if (!success) setError('操作未完成');
       return success;
     } catch { setError('操作未完成'); return false; }
-  }
+  });
   async function changePopup(apply: () => Promise<boolean>) {
     try {
       if (!await apply()) setError('操作未完成');
@@ -122,6 +126,20 @@ export function TaskbarPopup() {
     if (next !== volume) void changeVolume(next);
   });
   const widget = state.widget ?? initial.widget;
+  const playlistWidget = useMemo(() => widget === 'playlists' && <section className="taskbar-popup-widget taskbar-popup-playlists" aria-label="歌单切换">
+      {state.playlists?.length ? state.playlists.map(list => {
+        const active = list.id === state.playlistId;
+        const qqMusic = Boolean(qqMusicPlaylistId(list.id));
+        const provider = list.id.startsWith('netease:') ? '网易云' : qqMusic ? 'QQ 音乐' : '';
+        const canPlay = list.count === undefined ? qqMusic : list.count > 0;
+        return <button key={list.id} type="button" aria-pressed={active} title={provider ? `${provider} · ${list.name}` : list.name} disabled={!canPlay || state.locked && !state.loading}
+          onClick={() => { if (!active || !state.available) void request('playlist', list.id); }}>
+          {active ? <AudioLines size={14} aria-hidden="true" /> : <ListMusic size={14} aria-hidden="true" />}
+          <span>{list.name}</span><small>{provider ? provider + ' · ' : ''}{list.count === undefined ? '曲目数待确认' : `${list.count} 首`}</small>
+        </button>;
+      }) : <p>{state.playMode ? '没有可切换的歌单' : '切换到听歌模式后可使用歌单'}</p>}
+    </section>,
+    [widget, state.playlists, state.playlistId, state.playMode, state.available, state.loading, state.locked, request]);
   const pinLabel = state.detached ? '返回任务栏悬浮窗' : '脱离任务栏并置顶';
   return <main className="taskbar-popup" data-detached={state.detached} data-widget={widget}
     aria-label="任务栏播放控制" tabIndex={0}
@@ -207,19 +225,7 @@ export function TaskbarPopup() {
         <output aria-label="音量百分比">{Math.round(volume * 100)}%</output>
       </div>
     </footer>
-    {widget === 'playlists' && <section className="taskbar-popup-widget taskbar-popup-playlists" aria-label="歌单切换">
-      {state.playlists?.length ? state.playlists.map(list => {
-        const active = list.id === state.playlistId;
-        const qqMusic = Boolean(qqMusicPlaylistId(list.id));
-        const provider = list.id.startsWith('netease:') ? '网易云' : qqMusic ? 'QQ 音乐' : '';
-        const canPlay = list.count === undefined ? qqMusic : list.count > 0;
-        return <button key={list.id} type="button" aria-pressed={active} title={provider ? `${provider} · ${list.name}` : list.name} disabled={!canPlay || state.locked && !state.loading}
-          onClick={() => { if (!active || !state.available) void request('playlist', list.id); }}>
-          {active ? <AudioLines size={14} aria-hidden="true" /> : <ListMusic size={14} aria-hidden="true" />}
-          <span>{list.name}</span><small>{provider ? provider + ' · ' : ''}{list.count === undefined ? '曲目数待确认' : `${list.count} 首`}</small>
-        </button>;
-      }) : <p>{state.playMode ? '没有可切换的歌单' : '切换到听歌模式后可使用歌单'}</p>}
-    </section>}
+    {playlistWidget}
     {error && <span className="taskbar-popup-error" role="status">{error}</span>}
   </main>;
 }
