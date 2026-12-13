@@ -90,7 +90,7 @@ function fixture(t, options = {}) {
   };
   const controller = createTaskbarPopup({
     host, BrowserWindow: Window, url: 'file:///app#taskbar-popup', preload: '/preload',
-    timing: options.timing, layout: options.layout, hiddenPlaylists: options.hiddenPlaylists,
+    timing: options.timing, layout: options.layout, hiddenPlaylists: options.hiddenPlaylists, coverGlow: options.coverGlow,
     getAudioFrame: options.getAudioFrame, loadLyrics: options.loadLyrics, platform: options.platform || 'win32',
     saveLayout: async value => { layouts.push(value); },
     ...(options.factoryFailures ? { createProbe: () => {
@@ -137,6 +137,25 @@ test('hover needs both this app native request and taskbar proximity; timeline c
   f.controller.thumbnailRequested(); f.advance(120);
   assert.equal(f.windows[0].visible, false, 'background DWM invalidation cannot open over another app');
   assert.deepEqual(f.errors, []);
+});
+
+test('popup glow follows the preference across visibility and song changes without hiding the artwork', t => {
+  const f = fixture(t, { coverGlow: false });
+  f.ready();
+  const cover = 'https://p1.music.126.net/blue.jpg';
+  f.controller.update({ ...state, cover });
+  assert.equal(f.controller.snapshot().coverGlow, false);
+  f.controller.setCoverGlow(true);
+  assert.equal(f.windows[0].messages.at(-1)[1].coverGlow, true);
+  assert.equal(f.windows[0].visible, false);
+  f.controller.thumbnailRequested(); f.advance(120);
+  f.controller.setCoverGlow(false);
+  const updated = f.windows[0].messages.at(-1)[1];
+  assert.equal(updated.coverGlow, false);
+  assert.equal(updated.cover, cover);
+  assert.equal(updated.time, state.time);
+  f.controller.update({ ...state, sourceKey: 'song:2', cover: 'https://p1.music.126.net/green.jpg' });
+  assert.equal(f.controller.snapshot().coverGlow, false);
 });
 
 test('font changes reach visible popup and remain in hidden snapshots without changing playback', t => {

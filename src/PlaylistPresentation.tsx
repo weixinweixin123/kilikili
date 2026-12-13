@@ -1,4 +1,5 @@
-import { createContext, useContext, useState } from 'react';
+import { createContext, useContext, useLayoutEffect, useState } from 'react';
+import { CoverWash } from './CoverWash';
 import type { ReactNode } from 'react';
 import { Clock3, Music2, Play } from 'lucide-react';
 import { formatTime } from '../shared/bilibili.mjs';
@@ -15,6 +16,26 @@ export function PlaylistCoverPlayCount({ plays }: { plays: number }) {
 }
 
 const defaultSleeve = `${import.meta.env.BASE_URL}assets/afterglow.webp`;
+type Backdrop = { cover?: string; history?: boolean };
+const PlaylistBackdrop = createContext<((value: Backdrop | null) => void) | null>(null);
+
+// One background stays mounted across playlist and lyric changes. The lyric
+// target can be a different song from the one playing in the transport.
+export function ListeningSurface({ active, lyrics, glow, children }: {
+  active: boolean; lyrics: { cover?: string } | null; glow: boolean; children: ReactNode;
+}) {
+  const [playlist, setPlaylist] = useState<Backdrop | null>(null);
+  const source = lyrics ?? playlist;
+  return <PlaylistBackdrop.Provider value={setPlaylist}>
+    {active && <div className="listen-backdrop" aria-hidden="true">
+      {glow && source && <div className={lyrics ? 'lyrics-ambient' : 'album-ambient'}
+        data-history={!lyrics && playlist?.history} data-artwork={!!source.cover}>
+        <CoverWash cover={source.cover || defaultSleeve} fallback={defaultSleeve} />
+      </div>}
+    </div>}
+    {children}
+  </PlaylistBackdrop.Provider>;
+}
 
 function playlistDuration(seconds: number) {
   if (seconds < 3600) return formatTime(seconds);
@@ -34,19 +55,21 @@ export function PlaylistSummary({ title, cover, plays, count, duration, history,
 }) {
   const [failed, setFailed] = useState<string>();
   const artwork = cover && cover !== failed ? cover : undefined;
+  const setBackdrop = useContext(PlaylistBackdrop);
+  useLayoutEffect(() => {
+    setBackdrop?.({ cover: artwork, history });
+    return () => setBackdrop?.(null);
+  }, [setBackdrop, artwork, history]);
   return <header className="playlist-header playlist-summary album-header" data-history={history} data-artwork={!!artwork}>
-    <div className="album-ambient" aria-hidden="true">
-      <img src={artwork || defaultSleeve} alt="" referrerPolicy="no-referrer" draggable={false} />
-    </div>
     <div className="album-sleeve">
       <div className="playlist-cover">
-        <img src={artwork || defaultSleeve} alt="" referrerPolicy="no-referrer" draggable={false}
+        <img key={artwork || defaultSleeve} src={artwork || defaultSleeve} alt="" referrerPolicy="no-referrer" draggable={false}
           onError={() => { if (artwork) setFailed(artwork); }} />
         {plays !== undefined && <PlaylistCoverPlayCount plays={plays} />}
       </div>
     </div>
     <div className="playlist-heading">
-      <h1 title={title}>{title}</h1>
+      <h1 key={title} title={title}>{title}</h1>
       <p>{pending ? '正在读取' : count !== undefined && <span><Music2 size={14} />{count.toLocaleString('zh-CN')} 首歌曲</span>}
         {!!duration && <span><Clock3 size={14} />{playlistDuration(duration)}</span>}
       </p>
@@ -60,7 +83,7 @@ export function PlaylistAction({ label, primary, disabled, onClick, children }: 
   label: string; primary?: boolean; disabled?: boolean; onClick?(): void; children: ReactNode;
 }) {
   const iconOnly = useContext(PlaylistIconButtons);
-  return <button type="button" className={iconOnly ? 'icon-button' : primary ? 'command primary' : 'command'}
+  return <button type="button" className={`${iconOnly ? 'icon-button' : 'command'}${primary ? ' primary' : ''}`}
     title={label} aria-label={label} disabled={disabled} onClick={onClick}>
     {children}{!iconOnly && <span className="playlist-action-label">{label}</span>}
   </button>;

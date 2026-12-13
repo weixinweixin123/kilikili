@@ -27,7 +27,7 @@ export function ActionMenu({ position, actions, onClose, label = '歌曲操作' 
       if (previous?.isConnected) previous.focus({ preventScroll: true });
     };
   }, [position.x, position.y, position.above, onClose]);
-  return createPortal(<div className="action-menu" role="menu" aria-label={label} ref={menu}
+  return createPortal(<div className="action-menu" role="menu" aria-label={label} ref={menu} data-above={position.above}
     style={{ left: location.x, top: location.y }} onContextMenu={event => event.preventDefault()}
     onKeyDown={event => {
       if (event.key === 'Escape' || event.key === 'Tab') { if (event.key === 'Escape') event.preventDefault(); onClose(); return; }

@@ -11,10 +11,10 @@ function registerSettingsIpc({ handle, ui, audio, appearance, shortcuts, popup, 
   handle('settings:startup', async () => {
     const { fontScale, fontFamily, playlistDisplay, playlistIconButtons, neteaseFullPlaylist, shufflePlaylistTracks,
       trackIndicators, selectOnTrackLocate, reorderAnimation, trackHoverStyle, recentPlaylistsFirst, skipUnavailable,
-      wheelControls, shufflePrevious, playlistScrollbar } = await ui.snapshot();
+      wheelControls, shufflePrevious, playlistScrollbar, trackDividers, coverGlow } = await ui.snapshot();
     return { ...runtime.appearance(), fontScale, fontFamily, playlistDisplay, playlistIconButtons, neteaseFullPlaylist,
       shufflePlaylistTracks, trackIndicators, selectOnTrackLocate, reorderAnimation, trackHoverStyle,
-      recentPlaylistsFirst, skipUnavailable, wheelControls, shufflePrevious, playlistScrollbar };
+      recentPlaylistsFirst, skipUnavailable, wheelControls, shufflePrevious, playlistScrollbar, trackDividers, coverGlow };
   });
 
   handle('audio-settings:load', audio.load);
@@ -96,6 +96,12 @@ function registerSettingsIpc({ handle, ui, audio, appearance, shortcuts, popup, 
   handle('ui-settings:track-hover-style:load', ui.loadTrackHoverStyle);
   synced('ui-settings:track-hover-style:save', ui.saveTrackHoverStyle);
   synced('ui-settings:playlist-scrollbar:save', ui.savePlaylistScrollbar);
+  synced('ui-settings:track-dividers:save', ui.saveTrackDividers);
+  synced('ui-settings:cover-glow:save', async (value, base) => {
+    const saved = await ui.saveCoverGlow(mergePreference(value, base, (await ui.snapshot()).coverGlow));
+    popup.setCoverGlow(saved.popup);
+    return saved;
+  });
   handle('recent-playlists-first:load', ui.loadRecentPlaylistsFirst);
   synced('recent-playlists-first:save', ui.saveRecentPlaylistsFirst);
   handle('skip-unavailable:load', ui.loadSkipUnavailable);

@@ -1,4 +1,5 @@
 import { isEqualizerSettings } from './equalizer.mjs';
+import { coverGlowPages } from './cover-glow.mjs';
 
 // Only these preferences may leave the device. Paths, sessions and playback state are excluded.
 const bool = value => typeof value === 'boolean';
@@ -38,8 +39,12 @@ const playbackFields = { shufflePrevious: value => value === 'history' || value 
 const onlinePlaylistFields = { qqMusicRefreshMinutes: number(0, 1440) };
 const audioFields = { equalizer: isEqualizerSettings };
 const appearanceFields = { playlistScrollbar: value => ['always', 'auto', 'hidden'].includes(value) };
+// Older clients validate known groups strictly and ignore new optional groups.
+const trackListFields = { trackDividers: bool };
+const coverGlowFields = Object.fromEntries(coverGlowPages.map(page => [`coverGlow.${page}`, bool]));
 const recordFields = { settings: legacyFields, extraSettings: extraFields, playbackSettings: playbackFields,
-  onlinePlaylistSettings: onlinePlaylistFields, audioSettings: audioFields, appearanceSettings: appearanceFields };
+  onlinePlaylistSettings: onlinePlaylistFields, audioSettings: audioFields, appearanceSettings: appearanceFields,
+  trackListSettings: trackListFields, coverGlowSettings: coverGlowFields };
 const fields = Object.assign({}, ...Object.values(recordFields));
 const equal = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 export const settingKeys = Object.freeze(Object.keys(fields));
@@ -84,7 +89,8 @@ export function captureSettingsEdits(document, baseline, current, now = Date.now
     const inheritsRefresh = key === 'qqMusicRefreshMinutes' && !qqMusicRefreshExplicit && value === current.neteaseRefreshMinutes;
     const flatEqualizer = key === 'equalizer' && !value.enabled && value.gains.every(gain => gain === 0);
     const implicitDefault = !Object.hasOwn(baseline ?? {}, key) &&
-      (key === 'shufflePrevious' && value === 'history' || inheritsRefresh || flatEqualizer);
+      (key === 'shufflePrevious' && value === 'history' || (key === 'trackDividers' || Object.hasOwn(coverGlowFields, key)) && value === true ||
+        inheritsRefresh || flatEqualizer);
     if (baseline === null || implicitDefault) {
       if (!seed || records.has(key)) continue;
     } else if (equal(baseline[key], value)) continue;

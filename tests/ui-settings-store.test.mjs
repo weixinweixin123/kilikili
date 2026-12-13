@@ -7,6 +7,35 @@ import { createRequire } from 'node:module';
 
 const { createUiSettingsStore, normalizeFontScale, normalizePageScale, normalizePopupTiming, normalizePlaylistDisplay, normalizeTrackIndicators } = createRequire(import.meta.url)('../electron/ui-settings-store.cjs');
 
+test('track dividers default on, persist across restarts and accept only a boolean', () => fixture(async file => {
+  const store = createUiSettingsStore(file);
+  assert.equal((await store.snapshot()).trackDividers, true);
+  await fs.writeFile(file, JSON.stringify({ trackDividers: 'false', fontScale: 1.2 }));
+  assert.equal((await store.snapshot()).trackDividers, true);
+  assert.equal(await store.saveTrackDividers(false), false);
+  await assert.rejects(store.saveTrackDividers(1), /分隔线/);
+  const reopened = createUiSettingsStore(file);
+  assert.equal((await reopened.snapshot()).trackDividers, false);
+  assert.equal(await reopened.loadFontScale(), 1.2);
+  await reopened.saveSynced({ trackDividers: true });
+  assert.equal((await store.snapshot()).trackDividers, true);
+}));
+
+test('cover glow defaults on for every page, recovers invalid fields and persists individual changes', () => fixture(async file => {
+  const store = createUiSettingsStore(file);
+  const defaults = { playlist: true, history: true, netease: true, qqmusic: true, lyrics: true, study: true, inspiration: true, popup: true };
+  assert.deepEqual((await store.snapshot()).coverGlow, defaults);
+  await fs.writeFile(file, JSON.stringify({ coverGlow: { popup: false, lyrics: 'false', unexpected: 'x' } }));
+  assert.deepEqual((await store.snapshot()).coverGlow, { ...defaults, popup: false });
+  await assert.rejects(store.saveCoverGlow({ ...defaults, study: 0 }), /封面光晕/);
+  const edited = { ...defaults, lyrics: false, inspiration: false };
+  await store.saveCoverGlow(edited);
+  const reopened = createUiSettingsStore(file);
+  assert.deepEqual((await reopened.snapshot()).coverGlow, edited);
+  await reopened.saveSynced({ coverGlow: { ...edited, study: false } });
+  assert.deepEqual((await store.snapshot()).coverGlow, { ...edited, study: false });
+}));
+
 test('popup theme defaults to the system and accepts synced changes', () => fixture(async file => {
   const store = createUiSettingsStore(file);
   await fs.writeFile(file, JSON.stringify({ fontScale: 1.2 }));

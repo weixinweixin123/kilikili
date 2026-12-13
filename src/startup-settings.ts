@@ -1,4 +1,5 @@
 import { normalizeFontFamily } from '../shared/fonts.mjs';
+import { normalizeCoverGlow } from '../shared/cover-glow.mjs';
 import { normalizeShufflePrevious } from '../shared/listening.mjs';
 import type { StartupSettings } from './types';
 
@@ -9,7 +10,7 @@ function defaults(): StartupSettings {
     playlistDisplay: { local: 'list', netease: 'tile' }, trackIndicators: { source: true, download: true },
     selectOnTrackLocate: false, reorderAnimation: true, playlistIconButtons: false, neteaseFullPlaylist: false,
     shufflePlaylistTracks: false, trackHoverStyle: 'highlight', recentPlaylistsFirst: false, skipUnavailable: false,
-    wheelControls: true, shufflePrevious: 'history', playlistScrollbar: 'always',
+    wheelControls: true, shufflePrevious: 'history', playlistScrollbar: 'always', trackDividers: true, coverGlow: normalizeCoverGlow(null),
   };
 }
 
@@ -39,6 +40,8 @@ function browserSettings(settings: StartupSettings) {
     settings.trackIndicators = { source: indicators?.source !== false, download: indicators?.download !== false };
     settings.selectOnTrackLocate = preference('select-on-track-locate') === 'true';
     settings.reorderAnimation = preference('reorder-animation') !== 'false';
+    settings.trackDividers = preference('track-dividers') !== 'false';
+    settings.coverGlow = normalizeCoverGlow(jsonPreference('cover-glow'));
     const hover = preference('track-hover-style');
     const scrollbar = preference('playlist-scrollbar');
     if (scrollbar === 'auto' || scrollbar === 'hidden') settings.playlistScrollbar = scrollbar;

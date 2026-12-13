@@ -1,33 +1,121 @@
-/* The sleeve and the ambient image share the same cached cover. */
-.playlist-page .album-header {
-  --sleeve-size: clamp(90px, 13cqw, 142px);
+/* Keep a single cover wash behind both grid rows, outside the scrolling lists. */
+.app.listen-mode { isolation: isolate; }
+.listen-backdrop {
+  grid-column: 1 / -1;
+  grid-row: 1 / 3;
   position: relative;
-  isolation: isolate;
-  gap: calc(var(--sleeve-size) * .49);
-  padding: clamp(22px, 3cqw, 34px) 0;
-}
-.album-ambient {
-  position: absolute;
   z-index: -1;
-  inset: 0 calc(-1 * var(--page-gutter));
   overflow: hidden;
   pointer-events: none;
-  mask-image: linear-gradient(black 0%, #000d 55%, transparent);
+  background: var(--surface);
 }
-.album-ambient img {
-  width: 100%;
-  height: 100%;
+.listen-backdrop ~ :is(.workspace-toolbar, .listen-sidebar, .comments-panel, .queue-panel),
+.listen-backdrop ~ .listen-workspace .playlist-page {
+  --listen-fill: color-mix(in srgb, var(--text) 6%, transparent);
+  --listen-edge: color-mix(in srgb, var(--text) 11%, transparent);
+  --listen-press: color-mix(in srgb, var(--text) 10%, transparent);
+  --listen-rail: color-mix(in srgb, var(--text) 3%, transparent);
+  --line: var(--listen-edge);
+  --track: color-mix(in srgb, var(--text) 18%, transparent);
+  --surface-hover: var(--listen-press);
+  --surface-hover-soft: var(--listen-fill);
+  --pink-soft: color-mix(in srgb, var(--pink) 14%, transparent);
+  --pink-hover: color-mix(in srgb, var(--pink) 22%, transparent);
+  --pink-border: color-mix(in srgb, var(--pink) 42%, transparent);
+  --blue-soft: color-mix(in srgb, var(--blue) 15%, transparent);
+  --muted: color-mix(in srgb, var(--text) 74%, var(--surface));
+  --text-secondary: color-mix(in srgb, var(--text) 86%, var(--surface));
+}
+.app.listen-mode > .listen-backdrop ~ :is(.workspace-toolbar, .listen-workspace) {
+  border: 0;
+  background: transparent;
+}
+.app.listen-mode > .listen-backdrop ~ :is(.listen-sidebar, .comments-panel, .queue-panel) {
+  border: 0;
+  background: linear-gradient(transparent, var(--listen-rail) 130px);
+}
+.listen-backdrop ~ .workspace-toolbar > .search-bar {
+  background: var(--listen-fill);
+  border-color: var(--listen-edge);
+  transition: background .16s, border-color .16s, box-shadow .16s;
+}
+.listen-backdrop ~ .workspace-toolbar > .search-bar:hover { background: var(--listen-press); }
+.listen-backdrop ~ .workspace-toolbar > .search-bar:focus-within {
+  border-color: var(--pink);
+  background: color-mix(in srgb, var(--surface) 44%, transparent);
+}
+.listen-backdrop ~ .workspace-toolbar .search-provider > .option-select-trigger {
+  height: 30px;
+  border: 0;
+  background: linear-gradient(var(--track), var(--track)) right center / 1px 16px no-repeat;
+}
+.listen-backdrop ~ .workspace-toolbar .option-select-trigger:focus-visible {
+  border-radius: 6px;
+  outline: 2px solid var(--pink);
+  outline-offset: 0;
+}
+.listen-backdrop ~ .workspace-toolbar .search-submit:enabled:hover { background: var(--listen-press); }
+.listen-backdrop ~ .listen-sidebar .netease-collection { border-radius: 10px; }
+.listen-backdrop ~ .listen-sidebar .netease-collection.selected .netease-collection-count { color: inherit; }
+.listen-backdrop ~ .listen-sidebar .playlist-link-cover:not(.favorites-cover),
+.listen-backdrop ~ .listen-sidebar .netease-collection-cover,
+.listen-backdrop ~ .listen-workspace .track-title .track-cover { background: var(--listen-fill); }
+.listen-backdrop ~ .comments-panel .comments-context { background: transparent; padding-top: 0; }
+.listen-backdrop ~ .comments-panel .comment-avatar,
+.listen-backdrop ~ .queue-panel .queue-pick-mode { background: var(--listen-fill); }
+.listen-backdrop ~ .queue-panel .queue-pick-mode label:has(input:checked) {
+  background: var(--pink-soft);
+  box-shadow: none;
+}
+:is(.album-ambient, .lyrics-ambient) {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+}
+.album-ambient {
+  height: min(100%, clamp(300px, 32vw, 480px));
+  mask-image: linear-gradient(black, #000a 33%, #0003 72%, transparent);
+}
+:is(.album-ambient, .lyrics-ambient) img {
+  position: absolute;
+  inset: 20% 30%;
+  width: 40%;
+  height: 60%;
   object-fit: cover;
-  object-position: 55% 53%;
-  opacity: .32;
-  filter: saturate(1.45) blur(38px);
-  transform: scale(1.15);
+  transform: scale(3.5, 2.5);
+  filter: saturate(1.6) blur(48px);
+  opacity: 0;
+  transition: opacity 300ms var(--ease-out);
 }
-.album-header[data-artwork="false"] .album-ambient img {
-  opacity: .43;
-  filter: none;
-  transform: none;
-  mask-image: linear-gradient(to right, #0005, #0005 35%, black 75%);
+:is(.album-ambient, .lyrics-ambient) img[data-visible="true"] { opacity: var(--wash-opacity, .32); }
+:root[data-theme="dark"] .album-ambient { --wash-opacity: .36; }
+
+/* Keep the glow in the app grid, independent of scrolling lyrics and the sidebar. */
+.lyrics-open > .listen-backdrop { grid-row: 1 / -1; }
+.app.lyrics-open > .listen-backdrop ~ .listen-sidebar { background: transparent; }
+.lyrics-open > .transport { background: color-mix(in srgb, var(--surface) 56%, transparent); }
+.lyrics-ambient {
+  --wash-opacity: .28;
+  mask-image: radial-gradient(ellipse 82% 98% at 31% 40%, black 4%, #0009 54%, #0001 93%, transparent);
+}
+.lyrics-open:has(.lyrics-page[data-study="true"]) .lyrics-ambient {
+  mask-image: radial-gradient(ellipse 100% 94% at 10% 0, black, #0006 46%, #0001 88%);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .album-sleeve .playlist-cover img { animation: cover-arrive 240ms var(--ease-out); }
+  .album-header .playlist-heading h1 { animation: title-arrive 190ms var(--ease-out); }
+}
+@keyframes cover-arrive {
+  from { opacity: .45; transform: scale(1.035); }
+}
+@keyframes title-arrive {
+  from { opacity: .45; translate: 0 4px; }
+}
+.album-ambient[data-history="true"][data-artwork="false"] { filter: hue-rotate(-76deg); }
+.playlist-page .album-header {
+  --sleeve-size: clamp(90px, 13cqw, 142px);
+  gap: calc(var(--sleeve-size) * .49);
+  padding: clamp(22px, 3cqw, 34px) 0;
 }
 .album-header[data-history="true"][data-artwork="false"] img { filter: hue-rotate(-76deg); }
 .album-sleeve {
@@ -83,8 +171,40 @@
 .album-header .playlist-heading > p:empty { display: none; }
 .album-header .playlist-heading > p span { display: inline-flex; align-items: center; gap: 6px; }
 .playlist-page .playlist-toolbar {
-  padding-block: 7px 12px;
+  padding-block: 9px 11px;
   box-shadow: 0 1px var(--line);
+}
+@supports (container-type: scroll-state) {
+  .playlist-page .playlist-toolbar {
+    container-type: scroll-state;
+    background: transparent;
+  }
+  @container scroll-state(stuck: top) {
+    .playlist-toolbar::before {
+      content: "";
+      position: absolute;
+      inset: 0 calc(-1 * var(--page-gutter));
+      z-index: -1;
+      background: color-mix(in srgb, var(--surface) 32%, transparent);
+      backdrop-filter: blur(24px);
+      pointer-events: none;
+    }
+  }
+}
+/* The scrollport's padding tracks the measured toolbar height, including wrapped controls.
+   Clip rows as they cross that edge so the uninterrupted cover stays visible behind the tools. */
+@supports (animation-range: exit-crossing) and (animation-timeline: view()) {
+  .playlist-toolbar:has(+ .track-table:not(.trash-table)) { background: transparent; }
+  .playlist-toolbar:has(+ .track-table:not(.trash-table))::before { content: none; }
+  .playlist-page > .track-table:not(.trash-table) {
+    animation: clip-playlist-rows linear both;
+    animation-timeline: view();
+    animation-range: exit-crossing;
+  }
+}
+@keyframes clip-playlist-rows {
+  from { clip-path: inset(0 -6px -6px); }
+  to { clip-path: inset(100% -6px -6px); }
 }
 .playlist-toolbar .playlist-commands > .command {
   min-height: 34px;
@@ -92,17 +212,34 @@
   padding-inline: 14px;
   gap: 7px;
 }
-.playlist-toolbar .command:not(.primary, .danger):not(:hover) { background: var(--surface-subtle); border-color: transparent; }
+.playlist-toolbar .command:not(.primary, .danger):not(:enabled:hover) {
+  background: var(--listen-fill, var(--surface-subtle));
+  border-color: transparent;
+}
+.playlist-toolbar .playlist-commands > .icon-button { border-radius: 50%; }
+.playlist-toolbar .playlist-commands > .icon-button.primary {
+  color: var(--on-accent);
+  background: var(--pink);
+}
+.playlist-toolbar .playlist-commands > .icon-button.primary:enabled:hover {
+  background: color-mix(in srgb, var(--pink) 87%, var(--text));
+}
 .playlist-toolbar .command.primary { padding-inline: 18px; font-weight: 600; }
 .playlist-toolbar .command.primary:enabled { box-shadow: 0 4px 12px color-mix(in srgb, var(--pink) 20%, transparent); }
-.playlist-toolbar .playlist-filter { border-color: transparent; border-radius: 18px; padding-inline: 12px; background: var(--surface-subtle); }
-.playlist-toolbar .playlist-filter:focus-within { border-color: var(--pink-border); }
+.playlist-toolbar .playlist-filter {
+  border-color: transparent;
+  border-radius: 18px;
+  padding-inline: 12px;
+  background: var(--listen-fill, var(--surface-subtle));
+}
+.playlist-toolbar .playlist-filter:hover { background: var(--surface-hover); }
+.playlist-toolbar .playlist-filter:focus-within { border-color: var(--pink); }
 .playlist-toolbar .netease-song-pagination {
   height: 32px;
   padding-inline: 3px;
   border: 0;
   border-radius: 18px;
-  background: var(--surface-subtle);
+  background: var(--listen-fill, var(--surface-subtle));
 }
 .playlist-toolbar .netease-song-pagination .icon-button { border-radius: 50%; }
 .playlist-toolbar .netease-page-select { border-radius: 14px; }

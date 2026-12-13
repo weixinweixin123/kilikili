@@ -18,11 +18,11 @@
   position: relative;
   width: min(100%, 726px);
   max-width: 100%;
-  margin: 3px auto 14px;
-  padding: 6px 9px;
+  margin: 6px auto 2px;
+  padding: 4px 8px;
   gap: 8px;
   border: 1px solid var(--line);
-  border-radius: 16px;
+  border-radius: 12px;
   color: var(--text-secondary);
   background: var(--surface);
   box-shadow: 0 4px 16px #0000000a, 0 1px 3px #00000005;
@@ -42,7 +42,7 @@
 .ink-bar button:disabled { opacity: .3; }
 .ink-bar button:hover:not(:disabled), .ink-pipette:hover { background: var(--surface-hover-soft); }
 .ink-bar button:is([aria-pressed="true"], [aria-expanded="true"]) { background: var(--ink-tint); color: var(--ink-active); }
-.ink-bar .ink-pens button { width: 36px; height: 38px; }
+.ink-bar .ink-pens button { width: 36px; height: 34px; }
 .ink-pens button:has(.ink-tip) svg { transform: translateY(-2px); }
 .ink-tip { position: absolute; width: 16px; height: 3px; border-radius: 2px; bottom: 4px; }
 .ink-bar .ink-colors { gap: 0; padding-inline: 4px; }

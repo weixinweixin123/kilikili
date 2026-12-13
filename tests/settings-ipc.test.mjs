@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import settingsIpc from '../electron/settings-ipc.cjs';
+import { normalizeCoverGlow } from '../shared/cover-glow.mjs';
 
 test('desktop startup reads interface settings once and sends only the renderer preferences', async () => {
   const handlers = new Map();
@@ -10,7 +11,7 @@ test('desktop startup reads interface settings once and sends only the renderer 
     playlistIconButtons: true, neteaseFullPlaylist: true, shufflePlaylistTracks: true,
     trackIndicators: { source: false, download: true }, selectOnTrackLocate: true, reorderAnimation: false,
     trackHoverStyle: 'bounce', recentPlaylistsFirst: true, skipUnavailable: true, wheelControls: false,
-    shufflePrevious: 'random', playlistScrollbar: 'auto',
+    shufflePrevious: 'random', playlistScrollbar: 'auto', trackDividers: false, coverGlow: normalizeCoverGlow({ study: false }),
   };
   const appearance = { theme: 'dark', pageScale: 1.25, webTheme: 'light' };
   settingsIpc.registerSettingsIpc({
@@ -28,5 +29,24 @@ test('desktop startup reads interface settings once and sends only the renderer 
   assert.equal(handlers.get('ui-settings:font-scale:save').options.syncSettings, true);
   assert.equal(handlers.get('ui-settings:track-hover-style:save').options.syncSettings, true);
   assert.equal(handlers.get('ui-settings:playlist-scrollbar:save').options.syncSettings, true);
+  assert.equal(handlers.get('ui-settings:track-dividers:save').options.syncSettings, true);
+  assert.equal(handlers.get('ui-settings:cover-glow:save').options.syncSettings, true);
   assert.equal(handlers.get('shuffle-previous:save').options.syncSettings, true);
+});
+
+test('editing a glow preference preserves concurrent edits and applies the popup setting immediately', async () => {
+  const handlers = new Map(), updates = [];
+  const base = normalizeCoverGlow(null);
+  settingsIpc.registerSettingsIpc({
+    handle: (channel, run) => handlers.set(channel, run),
+    ui: {
+      snapshot: async () => ({ coverGlow: { ...base, history: false } }),
+      saveCoverGlow: async value => value,
+    },
+    popup: { setCoverGlow: value => updates.push(value) },
+    audio: {}, shortcuts: {}, runtime: {},
+  });
+  const saved = await handlers.get('ui-settings:cover-glow:save')({ ...base, popup: false }, base);
+  assert.deepEqual(saved, { ...base, history: false, popup: false });
+  assert.deepEqual(updates, [false]);
 });

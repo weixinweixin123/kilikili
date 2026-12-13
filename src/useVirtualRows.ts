@@ -1,5 +1,5 @@
 import { useCallback, type RefObject } from 'react';
-import { defaultRangeExtractor, useVirtualizer, type Range } from '@tanstack/react-virtual';
+import { defaultRangeExtractor, measureElement, useVirtualizer, type Range } from '@tanstack/react-virtual';
 
 interface RowOptions {
   container: RefObject<HTMLElement | null>;
@@ -32,6 +32,13 @@ export function useVirtualRows<Row extends HTMLElement>({
     getItemKey,
     rangeExtractor,
     estimateSize: () => height,
+    measureElement(node, entry, instance) {
+      const size = measureElement(node, entry, instance);
+      if (size > 0) return size;
+      // Settings and lyrics hide the list. Zero-height rows would shift the scroll anchor.
+      const key = getItemKey(instance.indexFromElement(node));
+      return instance.itemSizeCache.get(key) ?? height;
+    },
     scrollMargin: margin,
     scrollPaddingStart: toolbar,
     overscan,

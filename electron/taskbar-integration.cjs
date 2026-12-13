@@ -17,6 +17,7 @@ async function setupTaskbar({
     url: `${appUrl}#taskbar-popup`, preload: path.join(__dirname, 'taskbar-popup-preload.cjs'),
     theme: popupTheme(taskbarTheme), timing: startupUi?.popupTiming,
     fontFamily: startupUi?.fontFamily, wheelControls: startupUi?.wheelControls,
+    coverGlow: startupUi?.coverGlow?.popup,
     hiddenPlaylists: startupUi?.taskbarHiddenPlaylists, layout: popupLayout,
     saveLayout: popupLayoutStore.save,
     dispatch: request => send('taskbar:request', request),

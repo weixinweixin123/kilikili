@@ -213,6 +213,8 @@ export function checkedSyncDocument(value) {
     ...(value.onlinePlaylistSettings === undefined ? {} : { onlinePlaylistSettings: checkedSettingsRecords(value.onlinePlaylistSettings, value.clock, uuid, 'onlinePlaylistSettings') }),
     ...(value.audioSettings === undefined ? {} : { audioSettings: checkedSettingsRecords(value.audioSettings, value.clock, uuid, 'audioSettings') }),
     ...(value.appearanceSettings === undefined ? {} : { appearanceSettings: checkedSettingsRecords(value.appearanceSettings, value.clock, uuid, 'appearanceSettings') }),
+    ...(value.trackListSettings === undefined ? {} : { trackListSettings: checkedSettingsRecords(value.trackListSettings, value.clock, uuid, 'trackListSettings') }),
+    ...(value.coverGlowSettings === undefined ? {} : { coverGlowSettings: checkedSettingsRecords(value.coverGlowSettings, value.clock, uuid, 'coverGlowSettings') }),
     ...(value.trackEdits === undefined ? {} : { trackEdits: checkedTrackEditRecords(value.trackEdits, value.clock) }),
     ...(value.neteaseOrder === undefined ? {} : { neteaseOrder: checkedVisibilityRecords(value.neteaseOrder, value.clock, uuid) }),
     ...(playback === undefined ? {} : { playbackSession: checkedPlaybackSession(playback, value.clock, uuid) }),
@@ -305,7 +307,7 @@ export function mergeSyncDocuments(local, documents) {
     ...(trackLists.size ? { qqMusicTrackLists: [...trackLists.values()].sort((a, b) => a.id.localeCompare(b.id, 'en')) } : {}),
     ...(peers.some(document => document.playlistBindings) ? { playlistBindings: mergeBindingRecords(...peers.map(document => document.playlistBindings ?? [])) } : {}),
     ...(peers.some(document => document.settings || document.extraSettings || document.playbackSettings || document.onlinePlaylistSettings ||
-      document.audioSettings || document.appearanceSettings) ? mergeSettingsRecords(peers) : {}),
+      document.audioSettings || document.appearanceSettings || document.trackListSettings || document.coverGlowSettings) ? mergeSettingsRecords(peers) : {}),
     ...(playbackSession ? { playbackSession } : {}),
     ...(peers.some(document => document.neteaseOrder) ? { neteaseOrder: mergeVisibilityRecords(peers, 'neteaseOrder') } : {}),
     ...(peers.some(document => document.neteaseVisibility) ? { neteaseVisibility: mergeVisibilityRecords(peers) } : {}),

@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 184 64">
+  <defs>
+    <path id="k" d="M2 7 12 3 16 48 7 51Z M13 32 26 19 33 24 22 36 35 45 26 50 13 39Z"/>
+  </defs>
+  <use href="#k" y="7"/>
+  <use href="#k" x="92" y="7"/>
+
+  <!-- The microphone stem forms the first l. -->
+  <g transform="rotate(-6 61 36)">
+    <path d="M36 26 44 24V53L36 55Z M36 12 44 10V19L36 21Z
+             M78 29 86 27V55L78 57Z M78 15 86 13V22L78 24Z"/>
+    <rect x="54" y="6" width="14" height="29" rx="7"/>
+    <path d="M49 28a12 12 0 0 0 24 0M61 40v13M54 53h14"
+          fill="none" stroke="black" stroke-width="5" stroke-linecap="round"/>
+  </g>
+
+  <!-- The two earcups double as the stems of the last two i's. -->
+  <g transform="translate(92) rotate(-6 61 36)">
+    <path d="M39 41V29a22 22 0 0 1 44 0v12" stroke="black" stroke-width="5" fill="none"/>
+    <path d="M57 18 65 16V54L57 56Z M43 34H49V55H43Q35 55 35 47V42Q35 34 43 34Z
+             M79 34H73V55H79Q87 55 87 47V42Q87 34 79 34Z"/>
+    <circle cx="47" cy="26" r="4"/>
+    <circle cx="75" cy="26" r="4"/>
+  </g>
+</svg>

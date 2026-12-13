@@ -203,6 +203,18 @@ verification: try {
   assert.equal((await media()).id, started.id);
   assert.equal((await media()).paused, false);
   assert.equal((await calls('song_url_v1')).length, streamCalls, 'opening lyrics does not resolve/play again');
+  const checkReader = async () => {
+    assert.equal(await lyrics.locator('.lyrics-reader-footer, .lyrics-reader .lyrics-song-actions').count(), 0);
+    assert.ok(await lyrics.locator('.lyrics-reader').evaluate(reader => {
+      const viewport = reader.querySelector('.lyrics-viewport');
+      const bottom = reader.getBoundingClientRect().bottom - parseFloat(getComputedStyle(reader).paddingBottom);
+      return Math.abs(viewport.getBoundingClientRect().bottom - bottom) <= 1;
+    }), 'lyrics use the space above the transport');
+  };
+  await checkReader();
+  await openOptions();
+  assert.equal(await lyrics.locator('.lyrics-song-actions').count(), 0, 'no duplicate actions for the playing song');
+  await page.keyboard.press('Escape');
   const setStyle = async style => {
     await openOptions();
     await button(style === 'immersive' ? '封面沉浸歌词风格' : '经典歌词风格').click();
@@ -212,11 +224,20 @@ verification: try {
   };
   const beforeStyles = (await calls('lyric')).length;
   assert.equal(await lyrics.getAttribute('data-style'), 'classic', 'existing users retain the original style by default');
+  const assertGlobalGlow = async () => {
+    await page.waitForFunction(() => document.querySelector('.listen-backdrop > .lyrics-ambient img[data-visible="true"]')?.naturalWidth > 0);
+    assert.equal(await page.locator('.listen-backdrop > div').count(), 1, 'the hidden playlist never tints the lyrics');
+    assert.equal(await page.evaluate(() => {
+      const app = document.querySelector('.app').getBoundingClientRect();
+      const glow = document.querySelector('.lyrics-ambient').getBoundingClientRect();
+      return ['top', 'right', 'bottom', 'left'].every(side => Math.abs(glow[side] - app[side]) <= 1) &&
+        ['.workspace-toolbar', '.listen-sidebar', '.listen-workspace', '.lyrics-page'].every(selector =>
+          getComputedStyle(document.querySelector(selector)).backgroundColor === 'rgba(0, 0, 0, 0)');
+    }), true, 'the song cover spans the toolbar, sidebar, lyric reader and transport');
+  };
+  await assertGlobalGlow();
   await setStyle('immersive');
-  await page.waitForFunction(() => {
-    const image = document.querySelector('.lyrics-ambient img');
-    return image?.complete && image.naturalWidth > 0;
-  });
+  await assertGlobalGlow();
   const artworkFit = await lyrics.evaluate(node => {
     const bounds = node.getBoundingClientRect(), cover = node.querySelector('.lyrics-album-image').getBoundingClientRect();
     return Math.abs(bounds.left - cover.left) < 1 && Math.abs(bounds.top - cover.top) < 1 && Math.abs(bounds.bottom - cover.bottom) < 1;
@@ -279,9 +300,9 @@ verification: try {
       await lyrics.getByText(label, { exact: true }).waitFor();
       assert.equal(await lyrics.getAttribute('data-style'), 'immersive', 'style survives song changes');
       if (id === 2) {
-        await page.waitForFunction(() => document.querySelector('.lyrics-ambient img')?.getAttribute('src')?.includes('qa-alt.png'));
+        await page.waitForFunction(() => document.querySelector('.lyrics-ambient img[data-visible="true"]')?.getAttribute('src')?.includes('qa-alt.png'));
       } else {
-        await page.waitForFunction(() => !document.querySelector('.lyrics-ambient'));
+        await page.waitForFunction(() => document.querySelector('.lyrics-ambient img[data-visible="true"]')?.src.endsWith('/assets/afterglow.webp'));
       }
       await capture(`style-cover-state-${id}`);
       await button('关闭歌词').click();
@@ -304,7 +325,7 @@ verification: try {
     await page.keyboard.press('Escape');
     await page.emulateMedia({ reducedMotion: 'reduce' });
     await setStyle('classic'); await setStyle('immersive');
-    assert.equal(await lyrics.locator('.lyrics-ambient').evaluate(node => getComputedStyle(node).animationName), 'none');
+    assert.equal(await page.locator('.lyrics-ambient img[data-visible="true"]').evaluate(node => getComputedStyle(node).transitionDuration), '0s');
     await capture('style-small-max-zoom');
     await page.reload();
     await button('查看当前歌曲歌词').click();
@@ -437,11 +458,12 @@ verification: try {
   await lyricOption('搜索歌词');
   await page.keyboard.press('Escape');
   assert.equal(await nativeFullscreen(), true, 'search Escape also takes priority over fullscreen');
-  await button('歌词页加入歌单').click();
+  await button('当前歌曲更多操作').click();
+  await page.getByRole('menuitem', { name: '加入其他歌单', exact: true }).click();
   await page.getByRole('dialog', { name: '加入歌单', exact: true }).waitFor();
   await page.keyboard.press('Escape');
   assert.equal(await nativeFullscreen(), true, 'collection Escape preserves fullscreen');
-  await button('查看网易云评论').click();
+  await button('网易云评论').click();
   await comments.getByText('歌曲1 热门网易云评论', { exact: true }).waitFor();
   await page.keyboard.press('Escape');
   await comments.waitFor({ state: 'hidden' });
@@ -515,7 +537,7 @@ verification: try {
   assert.equal(await lyrics.getAttribute('data-presentation'), 'screen', 'next NetEase song retains lyrics fullscreen');
   assert.equal(await nativeFullscreen(), true);
   await lyricMode('page');
-  await lyrics.getByRole('button', { name: '查看网易云评论', exact: true }).click();
+  await button('网易云评论').click();
   await comments.getByText('歌曲2 热门网易云评论', { exact: true }).waitFor();
   assert.equal(await page.evaluate(() => window.commentUnsafe), undefined);
   await capture('lyrics-with-comments');
@@ -631,7 +653,8 @@ verification: try {
   await button('暂停').waitFor();
   await button('查看歌词：网易歌曲 2').click();
   await lyrics.getByText('歌曲2 第1句', { exact: true }).waitFor();
-  await button('歌词页加入歌单').click();
+  await checkReader();
+  await lyricOption('歌词页加入歌单');
   const collect = page.getByRole('dialog', { name: '加入歌单', exact: true });
   assert.equal(await collect.locator('.collect-track-title').textContent(), '网易歌曲 2');
   await page.getByLabel('目标歌单', { exact: true }).selectOption('lyric-collection');
@@ -639,13 +662,14 @@ verification: try {
   await collect.waitFor({ state: 'hidden' });
   assert.deepEqual(await page.evaluate(async () => (await window.shengban.loadLibrary()).playlists
     .find(item => item.id === 'lyric-collection').tracks.map(track => track.url)), ['kilikili-netease:2']);
-  await button('歌词页取消喜欢').click();
+  await lyricOption('歌词页取消喜欢');
   await button('歌词页喜欢歌曲').waitFor();
   const favoriteUrls = await page.evaluate(async () => (await window.shengban.loadLibrary()).playlists[0].tracks.map(track => track.url));
   assert.equal(favoriteUrls.includes('kilikili-netease:2'), false);
   assert.equal(favoriteUrls.includes('kilikili-netease:1'), true);
   await button('歌词页喜欢歌曲').click();
   await button('歌词页取消喜欢').waitFor();
+  await page.keyboard.press('Escape');
   assert.equal(await page.locator('.now-playing-title').textContent(), '网易歌曲 1', 'song actions use viewed target without switching playback');
   await button('关闭提示').click();
   await button('关闭歌词').click();
@@ -659,13 +683,14 @@ verification: try {
     }, [width, height]);
     const clipped = await lyrics.evaluate(node => {
       const panel = node.getBoundingClientRect();
-      return [...node.querySelectorAll('.lyrics-song-action, .lyrics-album-image')].flatMap(child => {
+      return [...node.querySelectorAll('.lyrics-viewport, .lyrics-album-image')].flatMap(child => {
         const rect = child.getBoundingClientRect();
         return rect.width && rect.height && (rect.top < panel.top - 1 || rect.bottom > panel.bottom + 1
           || rect.left < panel.left - 1 || rect.right > panel.right + 1) ? [child.className] : [];
       });
     });
-    assert.deepEqual(clipped, [], `artwork and song actions fit ${width}x${height}`);
+    assert.deepEqual(clipped, [], `artwork and lyrics fit ${width}x${height}`);
+    await checkReader();
     await capture(`lyrics-${width}x${height}`);
   }
   await button('设置').click();
@@ -688,7 +713,7 @@ verification: try {
   });
   assert.deepEqual(overflow, [], 'lyrics controls and lines fit smallest window with maximum scale');
   const compactMetrics = await lyrics.evaluate(node => Object.fromEntries(
-    ['.lyrics-heading', '.lyrics-body', '.lyrics-reader', '.lyrics-reader-footer', '.lyrics-scroll']
+    ['.lyrics-heading', '.lyrics-body', '.lyrics-reader', '.lyrics-viewport', '.lyrics-scroll']
       .map(selector => { const child = node.querySelector(selector); return [selector, { height: child.clientHeight,
         display: getComputedStyle(child).display, rect: child.getBoundingClientRect().toJSON() }]; })));
   assert.ok(compactMetrics['.lyrics-scroll'].height >= 35,
@@ -705,7 +730,7 @@ verification: try {
   await lyricMode('stage');
   await capture('lyrics-small-zoom-stage');
   await lyricMode('page');
-  await lyrics.getByRole('button', { name: '查看网易云评论', exact: true }).click();
+  await button('网易云评论').click();
   await comments.getByText('歌曲1 热门网易云评论', { exact: true }).waitFor();
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
   await capture('comments-small-zoom');

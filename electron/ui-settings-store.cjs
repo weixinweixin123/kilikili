@@ -3,6 +3,7 @@ const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { normalizeGlobalShortcuts } = require('./global-shortcuts.cjs');
 const { isTaskbarPlaylistId } = require('./taskbar.cjs');
+const coverGlowSchema = import('../shared/cover-glow.mjs');
 
 const taskbarPopupThemes = ['system', 'app', 'light', 'dark'];
 const trackHoverStyles = ['highlight', 'glide', 'sweep', 'bounce', 'off'];
@@ -51,10 +52,11 @@ function normalizeNeteaseRefreshMinutes(value) {
 
 function createUiSettingsStore(filePath) {
   let pending = Promise.resolve();
-  const defaults = () => ({ fontScale: 1, fontFamily: '', pageScale: 1, webTheme: 'app', popupTiming: normalizePopupTiming(null),
+  const defaults = async () => ({ fontScale: 1, fontFamily: '', pageScale: 1, webTheme: 'app', popupTiming: normalizePopupTiming(null),
     downloadsDirectory: null, taskbarPopupTheme: 'system', taskbarHiddenPlaylists: [], playlistDisplay: normalizePlaylistDisplay(null), trackIndicators: normalizeTrackIndicators(null),
     playlistIconButtons: false, neteaseFullPlaylist: false, shufflePlaylistTracks: false, selectOnTrackLocate: false, reorderAnimation: true,
-    trackHoverStyle: 'highlight', playlistScrollbar: 'always', recentPlaylistsFirst: false, skipUnavailable: false, shufflePrevious: 'history',
+    trackHoverStyle: 'highlight', trackDividers: true, playlistScrollbar: 'always', recentPlaylistsFirst: false, skipUnavailable: false, shufflePrevious: 'history',
+    coverGlow: (await coverGlowSchema).normalizeCoverGlow(null),
     wheelControls: true, neteaseRefreshMinutes: 30, qqMusicRefreshMinutes: 30, qqMusicRefreshExplicit: false,
     globalShortcuts: normalizeGlobalShortcuts(null) });
   async function read() {
@@ -80,6 +82,8 @@ function createUiSettingsStore(filePath) {
         trackIndicators: normalizeTrackIndicators(value?.trackIndicators),
         selectOnTrackLocate: value?.selectOnTrackLocate === true,
         reorderAnimation: value?.reorderAnimation !== false,
+        trackDividers: value?.trackDividers !== false,
+        coverGlow: (await coverGlowSchema).normalizeCoverGlow(value?.coverGlow),
         trackHoverStyle: trackHoverStyles.includes(value?.trackHoverStyle) ? value.trackHoverStyle : 'highlight',
         playlistScrollbar: playlistScrollbars.includes(value?.playlistScrollbar) ? value.playlistScrollbar : 'always',
         recentPlaylistsFirst: value?.recentPlaylistsFirst === true,
@@ -118,7 +122,7 @@ function createUiSettingsStore(filePath) {
       const allowed = ['fontScale', 'fontFamily', 'pageScale', 'webTheme', 'popupTiming', 'playlistDisplay', 'trackIndicators',
         'selectOnTrackLocate', 'reorderAnimation', 'neteaseRefreshMinutes', 'qqMusicRefreshMinutes', 'globalShortcuts', 'playlistIconButtons',
         'neteaseFullPlaylist', 'shufflePlaylistTracks', 'trackHoverStyle', 'recentPlaylistsFirst', 'skipUnavailable', 'wheelControls',
-        'taskbarPopupTheme', 'taskbarHiddenPlaylists', 'shufflePrevious', 'playlistScrollbar'];
+        'taskbarPopupTheme', 'taskbarHiddenPlaylists', 'shufflePrevious', 'playlistScrollbar', 'trackDividers', 'coverGlow'];
       return save(Object.fromEntries(allowed.filter(key => Object.hasOwn(patch, key)).map(key => [key, patch[key]])));
     },
     async loadGlobalShortcuts() {
@@ -254,6 +258,17 @@ function createUiSettingsStore(filePath) {
     saveReorderAnimation(value) {
       if (typeof value !== 'boolean') return Promise.reject(new Error('无效的拖动排序动效设置'));
       return save({ reorderAnimation: value }).then(settings => settings.reorderAnimation);
+    },
+    async saveCoverGlow(value) {
+      const { coverGlowPages, normalizeCoverGlow } = await coverGlowSchema;
+      if (!coverGlowPages.every(page => typeof value?.[page] === 'boolean')) {
+        throw new Error('无效的封面光晕设置');
+      }
+      return (await save({ coverGlow: normalizeCoverGlow(value) })).coverGlow;
+    },
+    saveTrackDividers(value) {
+      if (typeof value !== 'boolean') return Promise.reject(new Error('无效的歌曲分隔线设置'));
+      return save({ trackDividers: value }).then(settings => settings.trackDividers);
     },
     savePlaylistScrollbar(value) {
       if (!playlistScrollbars.includes(value)) return Promise.reject(new Error('无效的歌单滚动条设置'));

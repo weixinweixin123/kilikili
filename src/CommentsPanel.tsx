@@ -1,6 +1,7 @@
 import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowUpRight, ChevronDown, ChevronLeft, ChevronRight, LoaderCircle, MessageCircle, RefreshCcw, ThumbsUp, UserRound, X } from 'lucide-react';
 import type { CommentCursor, DouyinCommentsRequest, VideoComment, VideoCommentsPage } from './types';
+import { TabIndicator } from './TabIndicator';
 import { canonicalDouyinUrl } from '../shared/douyin.mjs';
 import { neteaseSongId } from '../shared/netease.mjs';
 import { qqMusicSongId } from '../shared/qqmusic.mjs';
@@ -48,15 +49,27 @@ export function useCommentTotal(url: string | undefined, panelOpen: boolean) {
   return { total, updateTotal };
 }
 
+function commentBadge(total = 0) {
+  if (total >= 1_000_000) return '100w+';
+  if (total >= 100_000) return '10w+';
+  if (total >= 10_000) return '1w+';
+  if (total >= 1_000) return '1k+';
+  if (total >= 100) return '100+';
+  return '';
+}
+
 export function CommentButton({ label, total, expanded, onClick }: {
   label: string; total: number | undefined; expanded: boolean; onClick(): void;
 }) {
   const description = total === undefined ? undefined : `${total.toLocaleString('zh-CN')} 条评论`;
+  const badge = commentBadge(total);
   return <button type="button" className={`icon-button comment-count-button ${expanded ? 'active' : ''}`}
     aria-label={label} title={description ? `${label} · ${description}` : label} aria-description={description}
     aria-expanded={expanded} aria-controls="song-comments" onClick={onClick}>
-    <MessageCircle size={18} strokeWidth={1.7} />
-    {total !== undefined && <span className="comment-count" aria-hidden="true">{compact(total)}</span>}
+    <MessageCircle size={21} strokeWidth={1.7} aria-hidden="true">
+      <path d="M8 10h4m-4 4h8" />
+    </MessageCircle>
+    {badge && <span className="comment-count" data-wide={badge.length > 4 || undefined} aria-hidden="true">{badge}</span>}
   </button>;
 }
 function Message({ comment }: { comment: VideoComment }) {
@@ -192,6 +205,7 @@ export const CommentsPanel = memo(function CommentsPanel({ url, title, onClose, 
     <div className="comments-context"><strong title={title}>{title}</strong><div className="comments-sort" role="group" aria-label="评论排序">
       {sorts.map(([value, label]) => <button key={value} aria-pressed={sort === value} className={sort === value ? 'active' : ''}
         onClick={() => { setSort(value); setPage(1); }}>{label}</button>)}
+      <TabIndicator active={sort} />
     </div>
     {result?.collectedCount !== undefined && <p className="comments-coverage" role="status">
       已读取 {compact(result.collectedCount)} 条公开评论，{sort === 'likes' ? '按点赞数排序' : '按时间排序'}

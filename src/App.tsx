@@ -1,10 +1,10 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { ArrowLeft, ArrowUpRight, AudioLines, ChartNoAxesColumn, Clock3, Download, Check, HardDrive, Headphones, Heart, House, Info, ListPlus, LoaderCircle, ListMusic, MoreHorizontal, Copy, Maximize, MessageCircle, Mic2, Minus, Music2, PanelTop, Pause, Play, Plus, Settings, Square, RectangleHorizontal, RefreshCcw, Repeat1, RotateCcw, Scissors, Search, Video, SkipBack, SkipForward, Sparkles, Volume2, VolumeX, X } from 'lucide-react';
+import { ArrowLeft, ArrowUpRight, AudioLines, ChartNoAxesColumn, Clock3, Download, Check, HardDrive, Heart, House, Info, ListPlus, LoaderCircle, ListMusic, MoreHorizontal, Copy, Maximize, MessageCircle, Minus, Music2, PanelTop, Pause, Play, Plus, Settings, Square, RectangleHorizontal, RefreshCcw, Repeat1, RotateCcw, Scissors, Search, Video, SkipBack, SkipForward, Sparkles, Volume2, VolumeX, X } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { KaraokeAudio } from './audio';
 import { SingingRecorder } from './recorder.mjs';
 import { RecordingPanel } from './RecordingPanel';
-import { PlaylistDialog, PlaylistIconButtons, PlaylistSidebar, PlaylistView, TrashView, type LibraryDialog, type TrackReveal } from './MusicLibrary';
+import { ListeningSurface, PlaylistDialog, PlaylistIconButtons, PlaylistSidebar, PlaylistView, TrashView, type LibraryDialog, type TrackReveal } from './MusicLibrary';
 import { PlaylistBindingsDialog } from './PlaylistBindingsDialog';
 import { PlaylistCleanupDialog } from './PlaylistCleanupDialog';
 import { MultiPlaylistDialog, type PlaylistChoice } from './MultiPlaylistDialog';
@@ -42,6 +42,7 @@ import { usePreferences } from './usePreferences';
 import { usePlaybackHistory } from './usePlaybackHistory';
 import { useDownloads } from './useDownloads';
 import { useAudioSettings } from './useAudioSettings';
+import { TabIndicator } from './TabIndicator';
 import { useQQMusic } from './useQQMusic';
 import { QQMusicPage } from './QQMusicPage';
 
@@ -53,6 +54,7 @@ const ListeningStatsPage = lazy(() => import('./ListeningStatsPage').then(module
 
 type AppMode = 'karaoke' | 'listen';
 type ListenPage = WorkspaceState['listenPage'];
+const studyModeKey = 'kilikili:lyric-study-mode';
 
 function linkedVideoProvider(input: string) {
   if (douyinShareUrl(input)) return 'douyin';
@@ -79,8 +81,8 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
   const fail = useCallback((error: unknown) => inform(error instanceof Error ? error.message.replace(/^Error invoking remote method '[^']+': Error: /, '') : '操作失败，请重试'), [inform]);
   const preferences = usePreferences(initialSettings, fail);
   const { pageScale, playlistDisplay, trackIndicators, playlistIconButtons, neteaseFullPlaylist,
-    shufflePlaylistTracks, selectOnTrackLocate, reorderAnimation, playlistScrollbar, trackHoverStyle,
-    recentPlaylistsFirst, skipUnavailable, shufflePrevious, wheelControls } = preferences.values;
+    shufflePlaylistTracks, selectOnTrackLocate, reorderAnimation, playlistScrollbar, trackHoverStyle, trackDividers,
+    recentPlaylistsFirst, skipUnavailable, shufflePrevious, wheelControls, coverGlow } = preferences.values;
   const [localPlaylistVisit, setLocalPlaylistVisit] = useState(0);
   const [recentPlaylistIds, setRecentPlaylistIds] = useState<string[]>([]);
   const engine = useMemo(() => new KaraokeAudio(), []);
@@ -125,6 +127,7 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
   const [displayBusy, setDisplayBusy] = useState(false);
   const [windowMaximized, setWindowMaximized] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsSearchTarget, setSettingsSearchTarget] = useState<HTMLDivElement | null>(null);
   const [appMode, setAppMode] = useState<AppMode>('karaoke');
   const [listeningMounted, setListeningMounted] = useState(false);
   useEffect(() => { if (appMode === 'listen') setListeningMounted(true); }, [appMode]);
@@ -150,6 +153,14 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
   const [commentsTarget, setCommentsTarget] = useState<VideoTrack | 'current' | null>(null);
   const [lyricsTarget, setLyricsTarget] = useState<VideoTrack | 'current' | null>(null);
   const [lyricsPresentation, setLyricsPresentation] = useState<Presentation>('page');
+  const [lyricStudy, setLyricStudy] = useState(() => {
+    try { return localStorage.getItem(studyModeKey) === 'true'; }
+    catch { return false; }
+  });
+  function changeLyricStudy(enabled: boolean) {
+    setLyricStudy(enabled);
+    try { localStorage.setItem(studyModeKey, String(enabled)); } catch { /* Optional preference. */ }
+  }
   const [lyricsDisplayBusy, setLyricsDisplayBusy] = useState(false);
   const [inspiration, setInspiration] = useState(false);
   const inspirationTrigger = useRef<HTMLButtonElement>(null);
@@ -608,6 +619,9 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
   const lyricsTrack = appMode === 'listen' ? lyricsTarget === 'current'
     ? hasTrackLyrics(listeningTrack) ? listeningTrack : null : lyricsTarget : null;
   const lyricsOpen = Boolean(lyricsTrack);
+  const playlistGlow = listenPage === 'netease' || listenPage === 'qqmusic'
+    ? coverGlow[listenPage] : historySelected ? coverGlow.history : coverGlow.playlist;
+  const surfaceGlow = lyricsOpen ? (lyricStudy ? coverGlow.study : coverGlow.lyrics) : playlistGlow;
   const effectiveLyricsPresentation = lyricsOpen ? lyricsPresentation : 'page';
   useEffect(() => {
     if (!lyricsOpen) setLyricsPresentation('page');
@@ -1149,6 +1163,7 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
     try { library.removeTracks(id, urls); } catch (error) { fail(error); }
   });
   const onPlaylistSelect = useEventCallback((id: string) => {
+    setSettingsOpen(false);
     if (qqMusicPlaylistId(id)) {
       openQQMusic(id);
       void refreshQQMusic(id);
@@ -1160,7 +1175,10 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
   const shuffleLocalView = shufflePlaylistTracks && !historySelected && appMode === 'listen' && listenPage === 'playlist';
   const localPlaylistKey = `${library.selected.id}:${localPlaylistVisit}`;
   const localDisplayTracks = usePlaylistTrackOrder(library.selected.tracks, shuffleLocalView, localPlaylistKey);
-  const onPlaylistCreate = useEventCallback(() => setLibraryDialog({ type: 'create' }));
+  const onPlaylistCreate = useEventCallback(() => {
+    setSettingsOpen(false);
+    setLibraryDialog({ type: 'create' });
+  });
   const onTrashEmpty = useEventCallback(() => setLibraryDialog({ type: 'empty-trash', entries: [...library.library.trash] }));
   const onTrashRestore = useEventCallback((ids: string[]) => {
     try { library.restore(ids); } catch (error) { fail(error); }
@@ -1174,7 +1192,8 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
     <button type="button" className="window-close" aria-label="关闭窗口" title="关闭窗口" onClick={() => void bridge?.closeWindow().catch(fail)}><X size={17} strokeWidth={1.6} /></button>
   </>;
   return <div className={`app ${appMode === 'listen' ? 'listen-mode' : ''} ${queueOpen && appMode === 'listen' ? 'queue-open' : ''} ${commentsOpen ? 'comments-open' : ''} ${lyricsOpen ? 'lyrics-open' : ''} ${effectiveLyricsPresentation !== 'page' ? 'lyrics-expanded' : ''} ${inspiration ? 'inspiration-mode' : ''} ${settingsOpen ? 'settings-open' : ''} ${recordingPage ? 'recording-page' : ''}`}
-    data-track-hover={trackHoverStyle} data-playlist-scrollbar={playlistScrollbar}>
+    data-track-hover={trackHoverStyle} data-track-dividers={trackDividers} data-playlist-scrollbar={playlistScrollbar}>
+    <ListeningSurface active={appMode === 'listen' && !settingsOpen && !inspiration} lyrics={lyricsTrack} glow={surfaceGlow}>
     {bridge && <TaskbarPlaybackSync state={taskbarState} clock={playback.clock} restoredTime={restoredPlayback?.time} />}
     <main className="recording-workspace" aria-label="录音编辑" hidden={!recordingPage} ref={setRecordingEditorTarget} />
     <aside className="sidebar" aria-label="操作区">
@@ -1220,17 +1239,18 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
     </aside>
 
     <aside className="listen-sidebar" aria-label="听歌导航">
+      <div className="listen-view-switch" role="group" aria-label="听歌视图" data-view={listenPage}>
+        <button className={listenPage === 'playlist' ? 'active' : ''} aria-pressed={listenPage === 'playlist'}
+          onClick={() => onPlaylistSelect(qqMusicPlaylistId(displayedPlaylist.id) ? 'favorites' : displayedPlaylist.id)}><ListMusic size={15} />歌单</button>
+        <button className={listenPage === 'video' ? 'active' : ''} aria-pressed={listenPage === 'video'} onClick={() => {
+          setSettingsOpen(false); setLyricsTarget(null); setListenPage('video');
+          if (isMusicProvider(searchProvider)) setSearchProvider(viewingDouyin ? 'douyin' : 'bilibili');
+        }}><Video size={15} />视频</button>
+        <button className={listenPage === 'stats' ? 'active' : ''} aria-label="听歌统计" title="听歌统计" aria-pressed={listenPage === 'stats'}
+          onClick={() => { setSettingsOpen(false); setLyricsTarget(null); setCommentsTarget(null); setQueueOpen(false); setListenPage('stats'); }}><ChartNoAxesColumn size={15} />统计</button>
+        <TabIndicator active={listenPage} />
+      </div>
       <div className="sidebar-scroll listen-sidebar-scroll">
-        <div className="listen-view-switch" role="group" aria-label="听歌视图" data-view={listenPage}>
-          <button className={listenPage === 'playlist' ? 'active' : ''} aria-pressed={listenPage === 'playlist'}
-            onClick={() => onPlaylistSelect(qqMusicPlaylistId(displayedPlaylist.id) ? 'favorites' : displayedPlaylist.id)}><ListMusic size={15} />歌单</button>
-          <button className={listenPage === 'video' ? 'active' : ''} aria-pressed={listenPage === 'video'} onClick={() => {
-            setLyricsTarget(null); setListenPage('video');
-            if (isMusicProvider(searchProvider)) setSearchProvider(viewingDouyin ? 'douyin' : 'bilibili');
-          }}><Video size={15} />视频</button>
-          <button className={listenPage === 'stats' ? 'active' : ''} aria-label="听歌统计" title="听歌统计" aria-pressed={listenPage === 'stats'}
-            onClick={() => { setLyricsTarget(null); setCommentsTarget(null); setQueueOpen(false); setListenPage('stats'); }}><ChartNoAxesColumn size={15} />统计</button>
-        </div>
         <PlaylistSidebar playlists={sidebarWithHistory} pinnedIds={playlistRecency} selectedId={displayedPlaylist.id} ready={library.ready} trashCount={library.library.trash.length}
           active={listenPage === 'playlist'}
           displayMode={playlistDisplay.local}
@@ -1254,7 +1274,7 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
           }); }}
           onDirectoryRetry={qqDirectoryError ? retryQQDirectory : syncQQAccountPlaylists}
           onPreferencesRetry={retryQQPreferences} onReorder={reorderQQPlaylist} onDialog={setLibraryDialog}
-          onManage={() => { if (listenPage !== 'qqmusic') openQQMusic(); setQQPickerAccount(qqAccountId); }}
+          onManage={() => { setSettingsOpen(false); if (listenPage !== 'qqmusic') openQQMusic(); setQQPickerAccount(qqAccountId); }}
           onCreate={() => { if (qqAccountId) setLibraryDialog({ type: 'cloud-create', provider: 'qqmusic', account: qqAccountId }); }}
           onBrowse={() => openQQMusic()} onSelect={onPlaylistSelect} onFollow={followQQMusic} onOnlineSelect={openQQAccountPlaylist}
           onLogin={() => void bridge?.qqMusicLogin().catch(fail)} onLogout={async () => {
@@ -1263,16 +1283,23 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
       </div>
     </aside>
 
-    <header className={`workspace-toolbar ${appMode === 'listen' && isMusicProvider(searchProvider) ? 'netease-toolbar' : ''}`} aria-label="音乐导航">
+    <header className="workspace-toolbar" aria-label="音乐导航">
       <div className="toolbar-identity">
-        <div className="toolbar-brand" title="kilikili">
+        {settingsOpen ? <div className="toolbar-brand" title="kilikili">
           <img src={`${import.meta.env.BASE_URL}assets/kilikili-wordmark.svg`} alt="kilikili" />
-        </div>
-        <div className="mode-switch" role="group" aria-label="应用模式" data-mode={appMode}>
-          <button className={appMode === 'karaoke' ? 'active' : ''} disabled={!workspaceLoaded} aria-pressed={appMode === 'karaoke'} onClick={() => switchMode('karaoke')}><MicModeIcon />K歌</button>
-          <button className={appMode === 'listen' ? 'active' : ''} disabled={!workspaceLoaded} aria-pressed={appMode === 'listen'} onClick={() => switchMode('listen')}><Headphones size={15} />听歌</button>
-        </div>
+        </div> : <div className="mode-switch" role="group" aria-label="应用模式" data-mode={appMode}>
+          <button disabled={!workspaceLoaded} aria-label="K歌" aria-pressed={appMode === 'karaoke'} title="K歌模式" onClick={() => switchMode('karaoke')}>
+            <span className="mode-wordmark" aria-hidden="true" />
+          </button>
+          <button disabled={!workspaceLoaded} aria-label="听歌" aria-pressed={appMode === 'listen'} title="听歌模式" onClick={() => switchMode('listen')}>
+            <span className="mode-wordmark" aria-hidden="true" />
+          </button>
+        </div>}
       </div>
+      {settingsOpen && <div className="settings-tools">
+        <IconButton className="settings-toggle" icon={ArrowLeft} label="返回主页面" onClick={() => setSettingsOpen(false)} />
+        <div ref={setSettingsSearchTarget} />
+      </div>}
       <div className="source-tools">
         <IconButton icon={ArrowLeft} label={viewingDouyin ? '抖音返回上一页' : 'B站返回上一页'} disabled={!sourceOpen || recordingActive} onClick={() => {
           setLyricsTarget(null);
@@ -1320,14 +1347,12 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
       </form>
       <span className="connection-dot" data-active={playing} title={playing ? '正在播放' : '未播放'} />
       <div className="window-controls" role="group" aria-label="窗口控制">
-        <IconButton className="settings-toggle" icon={settingsOpen ? ArrowLeft : Settings}
-          label={settingsOpen ? '返回主页面' : '设置'} active={settingsOpen}
-          onClick={() => settingsOpen ? setSettingsOpen(false) : void openSettings()} />
+        {!settingsOpen && <IconButton className="settings-toggle" icon={Settings} label="设置" onClick={() => void openSettings()} />}
         {windowButtons}
       </div>
     </header>
 
-    {settingsOpen && <Suspense fallback={null}><SettingsPage preferences={preferences}
+    {settingsOpen && <Suspense fallback={null}><SettingsPage preferences={preferences} searchTarget={settingsSearchTarget}
     equalizer={defaultEqualizer} onEqualizerChange={changeEqualizer}
     equalizerOutputs={audioOutputs} equalizerDevices={equalizerDevices} equalizerDevicesReady={equalizerDevicesReady}
     onDeviceEqualizerChange={changeDeviceEqualizer}
@@ -1353,6 +1378,7 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
     {inspiration && inspirationPlaylist && <main className="inspiration-workspace" aria-label="灵感模式" tabIndex={-1}>
       <Suspense fallback={null}>
         <InspirationView key={inspirationPlaylist.id} tracks={inspirationTracks} activeUrl={listeningTrack?.url || ''} playing={playing}
+          glow={coverGlow.inspiration}
           disabled={!library.ready} onPlay={index => {
             if (listenPage === 'netease') onNeteasePlay(inspirationPlaylist, index);
             else if (listenPage === 'qqmusic' && qqPaginated) playQQPlaylist(inspirationPlaylist, true, index);
@@ -1417,6 +1443,8 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
           </div>
         </section>)}
       {lyricsTrack && <Suspense fallback={null}><LyricsPage key={lyricsTrack.url} track={lyricsTrack} clock={playback.clock}
+        study={lyricStudy} onStudyChange={changeLyricStudy}
+        isCurrent={lyricsTrack.url === listeningTrack?.url}
         canSeek={source.available && source.url === lyricsTrack.url && !listening.loading}
         favorite={Boolean(library.library.playlists.find(item => item.id === 'favorites')?.tracks.some(track => track.url === lyricsTrack.url))}
         actionsDisabled={!library.ready} onFavorite={() => library.toggleFavorite(lyricsTrack)}
@@ -1425,6 +1453,7 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
         onSeek={seek} onClose={closeLyrics} onComments={openComments} /></Suspense>}
     </main>
     </PlaylistIconButtons.Provider>
+    </ListeningSurface>
     {queueOpen && appMode === 'listen' && <PlaybackQueue queue={listening.queue} playing={playing} disabled={false}
       reorderAnimation={reorderAnimation}
       indicators={trackIndicators} downloadedUrls={downloadedUrls}
@@ -1464,7 +1493,7 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
               : source.cached && <span className="cache-indicator" role="img" aria-label="本地缓存播放" title="本地缓存播放"><HardDrive size={12} /></span>}
           </small>}</div>
         {appMode === 'listen' && <>
-          <IconButton icon={Heart} label={favorite ? '取消喜欢' : '收藏当前视频'} active={favorite} aria-pressed={favorite} className="collect-current"
+          <IconButton icon={Heart} label={favorite ? '取消喜欢' : hasTrackLyrics(listeningTrack) ? '喜欢歌曲' : '收藏当前视频'} active={favorite} aria-pressed={favorite} className="collect-current"
             disabled={!listeningTrack || !library.ready} onClick={() => { if (listeningTrack) library.toggleFavorite(listeningTrack); }} />
           <IconButton icon={MoreHorizontal} label="当前歌曲更多操作" aria-haspopup="menu" aria-expanded={Boolean(footerMenu)} disabled={!listeningTrack || !library.ready} onClick={event => {
             const rect = event.currentTarget.getBoundingClientRect(); setFooterMenu({ x: rect.left, y: rect.top - 5 });
@@ -1600,5 +1629,3 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
       }} />}
   </div>;
 }
-
-function MicModeIcon() { return <Mic2 size={15} strokeWidth={1.8} />; }

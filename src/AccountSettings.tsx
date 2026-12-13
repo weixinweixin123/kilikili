@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { LoaderCircle, LogIn, LogOut, Music2, RefreshCw, Tv, UserRound } from 'lucide-react';
+import { AudioLines, Disc3, LoaderCircle, Music2, RefreshCw, Tv, UserRoundCog } from 'lucide-react';
 import type { AccountState } from './types';
 import { NeteaseLogin } from './NeteasePage';
 import { SettingsGroup, SettingsRow } from './SettingsSearch';
@@ -62,24 +62,24 @@ export function AccountSettings() {
   const [login, setLogin] = useState(false);
   useEffect(() => bridge?.onNeteaseAccountChanged(() => setLogin(false)), []);
   return <>
-    <SettingsGroup id="settings-accounts-title" title="账号控制" keywords="账号 登录 退出 切换 account login">
+    <SettingsGroup id="settings-accounts-title" title="账号" keywords="账号控制 登录 退出 切换 account login">
       {([
         { key: 'bilibili', name: 'B站', aliases: '哔哩哔哩 bilibili', icon: Tv, account: bilibili },
-        { key: 'douyin', name: '抖音', aliases: 'douyin', icon: Tv, account: douyin },
-        { key: 'netease', name: '网易云音乐', aliases: '网易云 netease', icon: Music2, account: netease },
+        { key: 'douyin', name: '抖音', aliases: 'douyin', icon: AudioLines, account: douyin },
+        { key: 'netease', name: '网易云音乐', aliases: '网易云 netease', icon: Disc3, account: netease },
         { key: 'qqmusic', name: 'QQ 音乐', aliases: 'qqmusic', icon: Music2, account: qqmusic },
       ] as const).map(({ key, name, aliases, icon: Icon, account }) => {
         const profile = account.state?.profile;
         const disabled = !bridge || account.busy || login;
         return <SettingsRow key={key} className="settings-account-row" searchText={`${name} ${aliases} 头像 昵称 登录状态 刷新`}>
           <div className="settings-account-identity">
-            <span className="settings-account-avatar">
+            <span className="settings-account-avatar" data-provider={key}>
               {profile?.avatar ? <img key={profile.avatar} src={profile.avatar} alt="" referrerPolicy="no-referrer"
                 onError={event => { event.currentTarget.style.display = 'none'; }} /> : null}
-              <UserRound size={20} aria-hidden="true" />
+              <Icon size={20} strokeWidth={1.8} aria-hidden="true" />
             </span>
             <div className="settings-label">
-              <strong><Icon size={14} aria-hidden="true" />{name}</strong>
+              <strong>{name}</strong>
               <span className="settings-account-name" title={profile?.name} role="status">
                 {!bridge ? '仅桌面版可用' : profile ? profile.name : account.reading ? '读取中' : account.state ? '未登录' : '状态未获取'}
               </span>
@@ -87,10 +87,11 @@ export function AccountSettings() {
             </div>
           </div>
           <div className="settings-account-actions">
-            {(key === 'douyin' || key === 'qqmusic') && profile && <button className="command" disabled={disabled || account.reading}
+            {(key === 'douyin' || key === 'qqmusic') && profile && <button className="icon-button" title={`管理${name}账号`}
+              aria-label={`管理${name}账号`} disabled={disabled || account.reading}
               onClick={() => {
                 if (bridge) void account.run(() => key === 'douyin' ? bridge.douyinLogin() : bridge.qqMusicLogin());
-              }}>管理账号</button>}
+              }}><UserRoundCog size={17} /></button>}
             <button className="icon-button" title={`刷新${name}账号状态`} aria-label={`刷新${name}账号状态`}
               disabled={disabled || account.reading} onClick={() => void account.refresh()}>
               <RefreshCw size={16} className={account.reading ? 'spin' : ''} />
@@ -105,7 +106,7 @@ export function AccountSettings() {
               else if (key === 'qqmusic') void account.run(() => bridge.qqMusicLogin());
               else setLogin(true);
             }} aria-label={`${profile ? '退出' : '登录'}${name}账号`}>
-              {account.busy ? <LoaderCircle size={15} className="spin" /> : profile ? <LogOut size={15} /> : <LogIn size={15} />}
+              {account.busy && <LoaderCircle size={15} className="spin" />}
               {profile ? '退出登录' : '登录'}
             </button>
           </div>

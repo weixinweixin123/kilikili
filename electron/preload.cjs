@@ -44,6 +44,8 @@ contextBridge.exposeInMainWorld('shengban', {
   loadTrackHoverStyle: () => ipcRenderer.invoke('ui-settings:track-hover-style:load'),
   saveTrackHoverStyle: value => ipcRenderer.invoke('ui-settings:track-hover-style:save', value),
   savePlaylistScrollbar: value => ipcRenderer.invoke('ui-settings:playlist-scrollbar:save', value),
+  saveTrackDividers: value => ipcRenderer.invoke('ui-settings:track-dividers:save', value),
+  saveCoverGlow: (value, base) => ipcRenderer.invoke('ui-settings:cover-glow:save', value, base),
   loadRecentPlaylistsFirst: () => ipcRenderer.invoke('recent-playlists-first:load'),
   saveRecentPlaylistsFirst: value => ipcRenderer.invoke('recent-playlists-first:save', value),
   loadSkipUnavailable: () => ipcRenderer.invoke('skip-unavailable:load'),

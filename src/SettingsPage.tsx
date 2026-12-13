@@ -1,11 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
-import { Check, Cloud, Download, HardDrive, Keyboard, LayoutGrid, List, ListMusic, Monitor, Moon, PanelBottom, Play, RefreshCw, Search, Sun, Trash2, Type, UserRound, X, ZoomIn } from 'lucide-react';
+import { createPortal } from 'react-dom';
+import { Check, HardDrive, LayoutGrid, List, ListMusic, Monitor, Moon, RefreshCw, Search, Sun, Trash2, Type, X, ZoomIn } from 'lucide-react';
 import type { AudioCacheStats, AudioOutputs, EqualizerDeviceProfile, TaskbarPlaylist } from './types';
 import type { Preferences } from './usePreferences';
+import { coverGlowPages, type CoverGlow } from '../shared/cover-glow.mjs';
 import { NeteaseLocalSettings } from './NeteaseLocalSettings';
 import { DownloadSettings } from './DownloadSettings';
 import { TaskbarPopupSettings } from './TaskbarPopupSettings';
-import { SettingsCategoryContext, SettingsGroup, SettingsRow, SettingsSearchContext } from './SettingsSearch';
+import { SettingsGroup, SettingsRow, SettingsSearchContext } from './SettingsSearch';
+import { SettingsNavigation } from './SettingsNavigation';
 import { AccountSettings } from './AccountSettings';
 import { NeteaseRefreshSettings } from './NeteaseRefreshSettings';
 import { FontSettings } from './FontSettings';
@@ -16,21 +19,41 @@ import { LoginStartupSettings } from './LoginStartupSettings';
 import { EqualizerSettings } from './EqualizerSettings';
 import type { EqualizerSettings as EqualizerValue } from '../shared/equalizer.mjs';
 
-const categories = [
-  { label: '外观', icon: Sun, groups: ['settings-appearance-title'] },
-  { label: '常规', icon: Monitor, groups: ['settings-general-title'] },
-  { label: '播放', icon: Play, groups: ['settings-playback-title'] },
-  { label: '歌单与歌曲', icon: ListMusic, groups: ['settings-playlist-display-title', 'settings-track-indicators-title', 'settings-netease-refresh-title'] },
-  { label: '任务栏悬浮窗', icon: PanelBottom, groups: ['settings-taskbar-popup-title'] },
-  { label: '快捷键', icon: Keyboard, groups: ['settings-global-shortcuts-title'] },
-  { label: '账号', icon: UserRound, groups: ['settings-accounts-title'] },
-  { label: '跨设备同步', icon: Cloud, groups: ['settings-library-sync-title'] },
-  { label: '下载与缓存', icon: HardDrive, groups: ['settings-download-title', 'settings-local-music-title', 'settings-cache-title'] },
-  { label: '应用更新', icon: Download, groups: ['settings-app-update-title'] },
-] as const;
+
+const glowLabels = {
+  playlist: '我的歌单', history: '历史播放', netease: '网易云歌单', qqmusic: 'QQ 音乐歌单',
+  lyrics: '歌词页', study: '学唱模式', inspiration: '灵感模式', popup: '悬浮窗',
+};
+
+function CoverGlowSettings({ values: { coverGlow }, saving, change }: Preferences) {
+  function setAll(enabled: boolean) {
+    const next: CoverGlow = { ...coverGlow };
+    for (const page of coverGlowPages) next[page] = enabled;
+    void change('coverGlow', next);
+  }
+  return <SettingsRow className="settings-cover-glow"
+    searchText={`封面光晕 背景光晕 歌词光晕 背景颜色 晕染 渐变 取色 任务栏悬浮窗 浮窗 本地歌单 QQ音乐 ${Object.values(glowLabels).join('光晕 ')}光晕`}>
+    <div className="settings-label">
+      <strong>封面光晕</strong>
+      <div className="settings-glow-all">
+        {[true, false].map(enabled => <button key={String(enabled)} type="button"
+          disabled={saving.coverGlow || coverGlowPages.every(page => coverGlow[page] === enabled)}
+          onClick={() => setAll(enabled)}>{enabled ? '全部开启' : '全部关闭'}</button>)}
+      </div>
+    </div>
+    <div className="settings-glow-pages" role="group" aria-label="封面光晕">
+      {coverGlowPages.map(page => <label key={page}>
+        <input type="checkbox" checked={coverGlow[page]} disabled={saving.coverGlow}
+          onChange={event => change('coverGlow', { ...coverGlow, [page]: event.target.checked })} />
+        {glowLabels[page]}
+      </label>)}
+    </div>
+  </SettingsRow>;
+}
 
 interface Props {
   preferences: Preferences;
+  searchTarget: HTMLDivElement | null;
   volumeLeveling: boolean;
   levelingDisabled: boolean;
   onVolumeLevelingChange(enabled: boolean): void;
@@ -53,7 +76,7 @@ interface Props {
   onTaskbarSettingsActive(active: boolean): void;
 }
 
-export function SettingsPage({ preferences,
+export function SettingsPage({ preferences, searchTarget,
   volumeLeveling, levelingDisabled, onVolumeLevelingChange, pauseOnLeaveVideo, playbackSettingsDisabled, onPauseOnLeaveVideoChange,
   equalizer, onEqualizerChange, equalizerOutputs, equalizerDevices, equalizerDevicesReady, onDeviceEqualizerChange,
   cache, cacheBusy, onRefreshCache, onClearCache, onSaveCacheLimit, onOpenDownloads,
@@ -61,19 +84,20 @@ export function SettingsPage({ preferences,
   const { values, saving, change } = preferences;
   const { theme, fontScale, pageScale, fontFamily, webTheme, playlistDisplay, trackIndicators,
     playlistIconButtons, neteaseFullPlaylist, shufflePlaylistTracks, selectOnTrackLocate, reorderAnimation,
-    trackHoverStyle, playlistScrollbar, recentPlaylistsFirst, skipUnavailable, shufflePrevious, wheelControls } = values;
+    trackHoverStyle, trackDividers, playlistScrollbar, recentPlaylistsFirst, skipUnavailable, shufflePrevious, wheelControls } = values;
   const [clearing, setClearing] = useState(false);
   const [cacheLimitDraft, setCacheLimitDraft] = useState<string | null>(null);
   const [query, setQuery] = useState('');
-  const [category, setCategory] = useState<(typeof categories)[number]>(categories[0]);
   const searchInput = useRef<HTMLInputElement>(null);
   const content = useRef<HTMLDivElement>(null);
-  const searching = Boolean(query.trim());
   useEffect(() => {
-    onTaskbarSettingsActive(Boolean(content.current?.querySelector('#settings-taskbar-playlists:not([hidden])')?.closest('.settings-group:not([hidden])')));
-    return () => onTaskbarSettingsActive(false);
-  }, [category, query, onTaskbarSettingsActive]);
-  useEffect(() => { if (content.current) content.current.scrollTop = 0; }, [category, query]);
+    const row = content.current?.querySelector('#settings-taskbar-playlists');
+    if (!row) return;
+    const observer = new IntersectionObserver(([entry]) => onTaskbarSettingsActive(entry.isIntersecting),
+      { root: content.current, rootMargin: '200px 0px' });
+    observer.observe(row);
+    return () => { observer.disconnect(); onTaskbarSettingsActive(false); };
+  }, [onTaskbarSettingsActive]);
   const [pageScaleDraft, setPageScaleDraft] = useState(pageScale);
   const pageScaleTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pageScaleDraftRef = useRef(pageScale);
@@ -120,35 +144,28 @@ export function SettingsPage({ preferences,
     ? `${(cache.bytes / 1048576).toFixed(1)} MB / ${limitMb % 1024 === 0 ? `${limitMb / 1024} GB` : `${limitMb} MB`}` : '读取中';
   return <main className="settings-workspace" aria-label="设置">
     <section className="settings-page">
+      {searchTarget && createPortal(
+        <div className="settings-search">
+          <Search size={16} aria-hidden="true" />
+          <input ref={searchInput} type="search" aria-label="搜索设置" placeholder="搜索设置" value={query}
+            onChange={event => setQuery(event.target.value)}
+            onKeyDown={event => {
+              if (event.key === 'Escape' && query) { event.preventDefault(); event.stopPropagation(); setQuery(''); }
+            }} />
+          {query && <button className="icon-button" title="清空搜索" aria-label="清空设置搜索"
+            onClick={() => { setQuery(''); searchInput.current?.focus(); }}><X size={15} /></button>}
+        </div>, searchTarget)}
       <header className="settings-heading">
-        <h1>设置</h1>
-        <div className="settings-heading-search">
-          <div className="settings-column">
-            <div className="settings-search">
-              <Search size={16} aria-hidden="true" />
-              <input ref={searchInput} type="search" aria-label="搜索设置" placeholder="搜索设置" value={query}
-                onChange={event => setQuery(event.target.value)}
-                onKeyDown={event => {
-                  if (event.key === 'Escape' && query) { event.preventDefault(); event.stopPropagation(); setQuery(''); }
-                }} />
-              {query && <button className="icon-button" title="清空搜索" aria-label="清空设置搜索"
-                onClick={() => { setQuery(''); searchInput.current?.focus(); }}><X size={15} /></button>}
-            </div>
-          </div>
+        <div className="settings-column">
+          <h1>设置</h1>
+          <SettingsNavigation content={content} query={query} clearSearch={() => setQuery('')} />
         </div>
       </header>
-      <nav className="settings-categories" aria-label="设置分类">
-        {categories.map(item => <button key={item.label} type="button" aria-current={!searching && category === item ? 'true' : undefined}
-          onClick={() => { setCategory(item); setQuery(''); }}>
-          <item.icon size={16} aria-hidden="true" /><span>{item.label}</span>
-        </button>)}
-      </nav>
       <div className="settings-content" ref={content}>
-      <SettingsCategoryContext.Provider value={category}>
       <SettingsSearchContext.Provider value={query}>
       <div className="settings-column settings-groups">
-      <h2 className="settings-category-title">{searching ? '搜索结果' : category.label}</h2>
       <AccountSettings />
+      <LoginStartupSettings />
       <SettingsGroup id="settings-appearance-title" title="外观">
         <SettingsRow searchText={`应用字体 字体选择 字体样式 字形 font family 微软雅黑 宋体 楷体 黑体 系统字体 ${fontFamily}`}>
           <FontSettings value={fontFamily} saving={Boolean(saving.fontFamily)} onChange={family => change('fontFamily', family)} />
@@ -189,9 +206,10 @@ export function SettingsPage({ preferences,
             </button>
           </div>
         </SettingsRow>
-        <SettingsRow searchText="歌单滚动条 侧栏 侧边栏 歌曲列表 始终显示 仅滚动时显示 自动隐藏 始终隐藏 不显示">
-          <div className="settings-label"><strong>歌单滚动条</strong><span>适用于左侧歌单栏和歌曲列表</span></div>
-          <div className="settings-segmented" role="group" aria-label="歌单滚动条">
+        <CoverGlowSettings {...preferences} />
+        <SettingsRow searchText="列表滚动条 歌单滚动条 侧栏 侧边栏 歌曲列表 评论 播放队列 始终显示 仅滚动时显示 自动隐藏 始终隐藏 不显示">
+          <div className="settings-label"><strong>列表滚动条</strong><span>适用于歌单侧栏、歌曲列表、评论和播放队列</span></div>
+          <div className="settings-segmented" role="group" aria-label="列表滚动条">
             {([
               { value: 'always', label: '始终显示' },
               { value: 'auto', label: '仅滚动时显示' },
@@ -211,6 +229,47 @@ export function SettingsPage({ preferences,
                 <Icon size={15} />{label}
               </button>)}
           </div>
+        </SettingsRow>
+      </SettingsGroup>
+
+      <SettingsGroup id="settings-playback-title" title="播放">
+        <SettingsRow searchText="随机播放时的上一首 回到上一首已播歌曲 播放历史 再随机选一首 切歌" className="settings-shuffle-previous">
+          <div className="settings-label"><strong>随机播放时的上一首</strong></div>
+          <div className="settings-segmented" role="group" aria-label="随机播放时的上一首">
+            {([{ value: 'history', label: '回到上一首已播歌曲' }, { value: 'random', label: '再随机选一首' }] as const)
+              .map(({ value, label }) => <button key={value} aria-pressed={shufflePrevious === value}
+                className={shufflePrevious === value ? 'active' : ''} disabled={saving.shufflePrevious}
+                onClick={() => change('shufflePrevious', value)}>{label}</button>)}
+          </div>
+        </SettingsRow>
+        <SettingsRow searchText="自动跳过失效歌曲 网易云 QQ 音乐 抖音 版权 下架 试听 无法播放">
+          <div className="settings-label"><strong>自动跳过无法播放的歌曲</strong><span>平台确认歌曲受限、仅可试听或视频已失效时，继续播放下一首。</span></div>
+          <button className={`toggle ${skipUnavailable ? 'on' : ''}`} role="switch" aria-label="自动跳过无法播放的歌曲"
+            aria-checked={skipUnavailable} disabled={saving.skipUnavailable}
+            onClick={() => change('skipUnavailable', !skipUnavailable)}><span /></button>
+        </SettingsRow>
+        <SettingsRow searchText="滚轮控制音量和进度 倍速 鼠标 滑条 快进 快退 任务栏">
+          <div className="settings-label"><strong>播放控件滚轮调节</strong><span>悬停在音量条、进度条或倍速按钮和滑块上滚动鼠标滚轮</span></div>
+          <button className={`toggle ${wheelControls ? 'on' : ''}`} role="switch" aria-label="播放控件滚轮调节"
+            aria-checked={wheelControls} disabled={saving.wheelControls}
+            onClick={() => change('wheelControls', !wheelControls)}><span /></button>
+        </SettingsRow>
+        <SettingsRow searchText="离开视频页时暂停播放 退出视频 B站">
+          <div className="settings-label"><strong>离开视频页时暂停播放</strong></div>
+          <button className={`toggle ${pauseOnLeaveVideo ? 'on' : ''}`} role="switch" aria-label="离开视频页时暂停播放"
+            aria-checked={pauseOnLeaveVideo} disabled={playbackSettingsDisabled}
+            onClick={() => onPauseOnLeaveVideoChange(!pauseOnLeaveVideo)}><span /></button>
+        </SettingsRow>
+        <SettingsRow searchText="音量平衡 减小歌曲之间的音量差异 响度 均衡">
+          <div className="settings-label"><strong>音量平衡</strong><span>减小歌曲之间的音量差异</span></div>
+          <button className={`toggle ${volumeLeveling ? 'on' : ''}`} role="switch" aria-label="音量平衡"
+            aria-checked={volumeLeveling} disabled={levelingDisabled}
+            onClick={() => onVolumeLevelingChange(!volumeLeveling)}><span /></button>
+        </SettingsRow>
+        <SettingsRow className="settings-equalizer-row" searchText="均衡器 平衡器 EQ 频段 增益 音效 低音 高音 人声 预设 输出设备 绑定 耳机 扬声器">
+          <EqualizerSettings value={equalizer} disabled={playbackSettingsDisabled} onChange={onEqualizerChange}
+            outputs={equalizerOutputs} profiles={equalizerDevices} profilesReady={equalizerDevicesReady}
+            onDeviceChange={onDeviceEqualizerChange} />
         </SettingsRow>
       </SettingsGroup>
 
@@ -244,6 +303,12 @@ export function SettingsPage({ preferences,
           <button className={`toggle ${recentPlaylistsFirst ? 'on' : ''}`} role="switch" aria-label="最近播放的歌单置顶"
             aria-checked={recentPlaylistsFirst} disabled={saving.recentPlaylistsFirst}
             onClick={() => change('recentPlaylistsFirst', !recentPlaylistsFirst)}><span /></button>
+        </SettingsRow>
+        <SettingsRow searchText="歌曲分隔线 歌曲分割线 歌曲之间的分割线 列表 行间 横线 显示 隐藏 本地 在线">
+          <div className="settings-label"><strong>歌曲分隔线</strong><span>在歌单的相邻歌曲之间显示细线</span></div>
+          <button className={`toggle ${trackDividers ? 'on' : ''}`} role="switch" aria-label="歌曲分隔线"
+            aria-checked={trackDividers} disabled={saving.trackDividers}
+            onClick={() => change('trackDividers', !trackDividers)}><span /></button>
         </SettingsRow>
         <SettingsRow searchText="歌曲悬停样式 歌单 鼠标 高亮 轻移 掠光 轻跳 跳跃 动效 动画 关闭" className="settings-playlist-display">
           <div className="settings-label"><strong>歌曲悬停样式</strong></div>
@@ -295,53 +360,10 @@ export function SettingsPage({ preferences,
           </SettingsRow>)}
       </SettingsGroup>
 
-      <SettingsGroup id="settings-playback-title" title="播放">
-        <SettingsRow searchText="随机播放时的上一首 回到上一首已播歌曲 播放历史 再随机选一首 切歌" className="settings-shuffle-previous">
-          <div className="settings-label"><strong>随机播放时的上一首</strong></div>
-          <div className="settings-segmented" role="group" aria-label="随机播放时的上一首">
-            {([{ value: 'history', label: '回到上一首已播歌曲' }, { value: 'random', label: '再随机选一首' }] as const)
-              .map(({ value, label }) => <button key={value} aria-pressed={shufflePrevious === value}
-                className={shufflePrevious === value ? 'active' : ''} disabled={saving.shufflePrevious}
-                onClick={() => change('shufflePrevious', value)}>{label}</button>)}
-          </div>
-        </SettingsRow>
-        <SettingsRow searchText="自动跳过失效歌曲 网易云 QQ 音乐 抖音 版权 下架 试听 无法播放">
-          <div className="settings-label"><strong>自动跳过无法播放的歌曲</strong><span>平台确认歌曲受限、仅可试听或视频已失效时，继续播放下一首。</span></div>
-          <button className={`toggle ${skipUnavailable ? 'on' : ''}`} role="switch" aria-label="自动跳过无法播放的歌曲"
-            aria-checked={skipUnavailable} disabled={saving.skipUnavailable}
-            onClick={() => change('skipUnavailable', !skipUnavailable)}><span /></button>
-        </SettingsRow>
-        <SettingsRow searchText="滚轮控制音量和进度 倍速 鼠标 滑条 快进 快退 任务栏">
-          <div className="settings-label"><strong>播放控件滚轮调节</strong><span>悬停在音量条、进度条或倍速按钮和滑块上滚动鼠标滚轮</span></div>
-          <button className={`toggle ${wheelControls ? 'on' : ''}`} role="switch" aria-label="播放控件滚轮调节"
-            aria-checked={wheelControls} disabled={saving.wheelControls}
-            onClick={() => change('wheelControls', !wheelControls)}><span /></button>
-        </SettingsRow>
-        <SettingsRow searchText="离开视频页时暂停播放 退出视频 B站">
-          <div className="settings-label"><strong>离开视频页时暂停播放</strong></div>
-          <button className={`toggle ${pauseOnLeaveVideo ? 'on' : ''}`} role="switch" aria-label="离开视频页时暂停播放"
-            aria-checked={pauseOnLeaveVideo} disabled={playbackSettingsDisabled}
-            onClick={() => onPauseOnLeaveVideoChange(!pauseOnLeaveVideo)}><span /></button>
-        </SettingsRow>
-        <SettingsRow searchText="音量平衡 减小歌曲之间的音量差异 响度 均衡">
-          <div className="settings-label"><strong>音量平衡</strong><span>减小歌曲之间的音量差异</span></div>
-          <button className={`toggle ${volumeLeveling ? 'on' : ''}`} role="switch" aria-label="音量平衡"
-            aria-checked={volumeLeveling} disabled={levelingDisabled}
-            onClick={() => onVolumeLevelingChange(!volumeLeveling)}><span /></button>
-        </SettingsRow>
-        <SettingsRow className="settings-equalizer-row" searchText="均衡器 平衡器 EQ 频段 增益 音效 低音 高音 人声 预设 输出设备 绑定 耳机 扬声器">
-          <EqualizerSettings value={equalizer} disabled={playbackSettingsDisabled} onChange={onEqualizerChange}
-            outputs={equalizerOutputs} profiles={equalizerDevices} profilesReady={equalizerDevicesReady}
-            onDeviceChange={onDeviceEqualizerChange} />
-        </SettingsRow>
-      </SettingsGroup>
-
+      <NeteaseRefreshSettings />
       <TaskbarPopupSettings playlists={taskbarPlaylists} />
       <GlobalShortcutSettings />
-      <NeteaseRefreshSettings />
       <LibrarySyncSettings />
-      <AppUpdateSettings />
-      <LoginStartupSettings />
 
       <DownloadSettings onOpen={onOpenDownloads} />
 
@@ -374,10 +396,10 @@ export function SettingsPage({ preferences,
         </SettingsRow>
         {cache?.active && <p className="settings-cache-status"><HardDrive size={13} />后台缓存任务正在运行，清理时会一并停止。</p>}
       </SettingsGroup>
+      <AppUpdateSettings />
       <div className="settings-search-empty" role="status"><Search size={28} /><p>没有找到匹配的设置</p></div>
       </div>
       </SettingsSearchContext.Provider>
-      </SettingsCategoryContext.Provider>
       </div>
     </section>
   </main>;

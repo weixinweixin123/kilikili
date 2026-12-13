@@ -3,10 +3,22 @@ body:has(.taskbar-popup) { min-width: 0; overflow: hidden; }
 .taskbar-popup {
   --cover-size: 48px;
   height: 100dvh; padding: 9px 14px 10px;
-  background: radial-gradient(ellipse at 0% 0%, color-mix(in srgb, var(--pink) 10%, transparent), transparent 70%), var(--surface);
+  position: relative; isolation: isolate; background: var(--surface);
   color: var(--text); display: grid; grid-template-columns: minmax(0, 1fr); grid-auto-rows: min-content;
   gap: 4px; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; user-select: none;
 }
+.taskbar-popup-ambient {
+  position: absolute; inset: 0; z-index: -1; overflow: hidden; pointer-events: none;
+  mask-image: radial-gradient(ellipse 98% 108% at 8% 24%, black, #0009 43%, #0002 76%, transparent);
+}
+.taskbar-popup-ambient img {
+  position: absolute; inset: 20% 30%; width: 40%; height: 60%;
+  object-fit: cover; transform: scale(3.5, 2.5);
+  filter: saturate(1.65) blur(20px);
+  opacity: 0; transition: opacity 300ms var(--ease-out);
+}
+.taskbar-popup-ambient img[data-visible="true"] { opacity: .26; }
+:root[data-theme="dark"] .taskbar-popup-ambient img[data-visible="true"] { opacity: .34; }
 .taskbar-popup[data-widget="none"] {
   grid-template-rows: 24px minmax(48px, 1fr) 24px 36px;
 }
@@ -117,7 +129,7 @@ body:has(.taskbar-popup) { min-width: 0; overflow: hidden; }
 .taskbar-popup-controls { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-width: 0; }
 .taskbar-popup-transport { display: flex; align-items: center; gap: 6px; }
 .taskbar-popup-transport .icon-button { width: 28px; height: 30px; }
-.taskbar-popup .play-button { width: 36px; height: 36px; box-shadow: 0 3px 10px color-mix(in srgb, var(--pink) 22%, transparent); }
+.taskbar-popup .play-button { width: 36px; height: 36px; box-shadow: 0 2px 7px var(--shadow); }
 .taskbar-popup-volume { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .taskbar-popup-volume .icon-button { width: 26px; height: 28px; }
 .taskbar-popup-volume input { width: 78px; flex: 0 1 78px; }

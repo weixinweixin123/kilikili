@@ -206,7 +206,7 @@ function readStyle() {
   catch { return normalizeInspirationStyle(null); }
 }
 
-export function InspirationView({ tracks, activeUrl, playing, disabled, onPlay, onExit }: Props) {
+export function InspirationView({ tracks, activeUrl, playing, disabled, onPlay, onExit, glow }: Props & { glow: boolean }) {
   const stage = useRef<HTMLDivElement>(null);
   const [glowTarget, setGlowTarget] = useState<HTMLDivElement | null>(null);
   const [stopped, setStopped] = useState(false);
@@ -246,9 +246,9 @@ export function InspirationView({ tracks, activeUrl, playing, disabled, onPlay, 
   return <InspirationGlowCache.Provider value={glowCache}><div className={`inspiration-stage inspiration-${style}`} data-style={style}
     style={{ '--cover-size': `${coverSize}px` } as React.CSSProperties}
     ref={stage} role="region" aria-label="灵感封面墙">
-    <div className="inspiration-ambience" aria-hidden="true">
+    {glow && <div className="inspiration-ambience" aria-hidden="true">
       <div className="inspiration-plane" style={planeStyle} ref={setGlowTarget} />
-    </div>
+    </div>}
     <div className="inspiration-reveal" role="toolbar" aria-label="灵感模式控制">
       <OptionSelect<typeof style> className="inspiration-style" label="灵感样式" value={style}
         options={styles} disabled={disabled} showIcon onChange={setStyle} />

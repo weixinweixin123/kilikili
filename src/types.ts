@@ -4,6 +4,7 @@ import type { PortablePlayback } from '../shared/playback-sync.mjs';
 import type { SyncCategories, SyncCategory } from '../shared/sync-categories.mjs';
 import type { SongTrim } from '../shared/song-trim.mjs';
 import type { EqualizerSettings } from '../shared/equalizer.mjs';
+import type { CoverGlow } from '../shared/cover-glow.mjs';
 
 export type ListeningStatsPeriod = 7 | 30 | 0;
 export interface ListeningStatsRow { id: string; name: string; artist?: string; ms: number; plays: number; }
@@ -187,13 +188,13 @@ export interface SyncedSettings {
   volumeLeveling: boolean; pauseOnLeaveVideo: boolean; equalizer?: EqualizerSettings;
   playlistIconButtons: boolean; neteaseFullPlaylist: boolean; shufflePlaylistTracks: boolean;
   trackHoverStyle: TrackHoverStyle; recentPlaylistsFirst: boolean; skipUnavailable: boolean; wheelControls: boolean;
-  playlistScrollbar: PlaylistScrollbar;
+  playlistScrollbar: PlaylistScrollbar; trackDividers: boolean; coverGlow: CoverGlow;
   shufflePrevious: ShufflePrevious;
   taskbarPopupTheme: TaskbarPopupTheme; taskbarHiddenPlaylists: string[];
 }
 export type StartupSettings = Pick<SyncedSettings,
-  'theme' | 'fontScale' | 'fontFamily' | 'pageScale' | 'webTheme' |
-  'playlistDisplay' | 'playlistScrollbar' | 'trackIndicators' | 'selectOnTrackLocate' | 'reorderAnimation' |
+  'theme' | 'fontScale' | 'fontFamily' | 'pageScale' | 'webTheme' | 'coverGlow' |
+  'playlistDisplay' | 'playlistScrollbar' | 'trackDividers' | 'trackIndicators' | 'selectOnTrackLocate' | 'reorderAnimation' |
   'playlistIconButtons' | 'neteaseFullPlaylist' | 'shufflePlaylistTracks' | 'trackHoverStyle' |
   'recentPlaylistsFirst' | 'skipUnavailable' | 'shufflePrevious' | 'wheelControls'>;
 export interface TaskbarRequest {
@@ -228,6 +229,7 @@ export interface TaskbarState {
 }
 export type TaskbarPopupWidget = 'visualizer' | 'playlists' | 'lyrics' | 'none';
 export interface TaskbarPopupState extends TaskbarState {
+  coverGlow: boolean;
   theme: Theme; fontFamily?: string; wheelControls: boolean; detached: boolean; widget: TaskbarPopupWidget; visible: boolean;
   spectrumSourceKey?: string;
 }
@@ -289,6 +291,8 @@ export interface DesktopBridge {
   loadTrackHoverStyle(): Promise<TrackHoverStyle>;
   saveTrackHoverStyle(value: TrackHoverStyle): Promise<TrackHoverStyle>;
   savePlaylistScrollbar(value: PlaylistScrollbar): Promise<PlaylistScrollbar>;
+  saveTrackDividers(value: boolean): Promise<boolean>;
+  saveCoverGlow(value: CoverGlow, base: CoverGlow): Promise<CoverGlow>;
   loadRecentPlaylistsFirst(): Promise<boolean>;
   saveRecentPlaylistsFirst(value: boolean): Promise<boolean>;
   loadSkipUnavailable(): Promise<boolean>;

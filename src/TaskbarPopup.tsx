@@ -5,6 +5,7 @@ import { SeekBar } from './SeekBar';
 import { OptionSelect } from './OptionSelect';
 import { PlaybackModeSelect } from './PlaybackModeSelect';
 import { TaskbarSpectrum } from './TaskbarSpectrum';
+import { CoverWash } from './CoverWash';
 import { stepVolume, useRangeWheel } from './useRangeWheel';
 import { fontStack } from '../shared/fonts.mjs';
 import { activeLyricIndex, prepareLyrics } from '../shared/lyrics.mjs';
@@ -21,7 +22,7 @@ const widgets = [
   { value: 'none', label: '隐藏组件', icon: SquareMinus },
 ] as const;
 const initial: TaskbarPopupState = { title: '', playing: false, available: false, canPrevious: false, canNext: false,
-  locked: true, theme: 'light', wheelControls: true, detached: false, widget: 'visualizer', visible: false,
+  locked: true, theme: 'light', wheelControls: true, coverGlow: true, detached: false, widget: 'visualizer', visible: false,
   volume: 0.75, muted: false, time: 0, duration: 0, audioReady: false, sourceKey: '' };
 
 function TaskbarLyrics({ sourceKey, songId, time, visible }: { sourceKey: string; songId: string; time: number; visible: boolean }) {
@@ -158,6 +159,9 @@ export function TaskbarPopup() {
     onKeyDown={event => {
       if (event.target === event.currentTarget && ['Enter', ' '].includes(event.key)) { event.preventDefault(); bridge.openMain(); }
     }}>
+    {state.coverGlow && state.cover && !artFailed && <div className="taskbar-popup-ambient" aria-hidden="true">
+      <CoverWash cover={state.cover} />
+    </div>}
     <header className="taskbar-popup-heading">
       <span className="taskbar-popup-brand">{state.detached && <GripHorizontal size={14} aria-hidden="true" />}kilikili</span>
       <div className="taskbar-popup-heading-actions">

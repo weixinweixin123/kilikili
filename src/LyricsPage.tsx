@@ -9,6 +9,7 @@ import { activeLyricIndex, prepareLyrics } from '../shared/lyrics.mjs';
 import { findLyricMatches, lyricCopyText, lyricStyles, normalizeLyricDisplay } from '../shared/lyric-display.mjs';
 import { formatTime } from '../shared/bilibili.mjs';
 import { useEventCallback } from './useEventCallback';
+import './lyrics.css';
 import { LyricStudyEditor, LyricStudyLines, type JapaneseReading, type StudyEntries, type StudyLine } from './LyricStudy';
 import { useStudyPage } from './useStudyPage';
 import { studyPrefix } from '../shared/study-sync.mjs';
@@ -16,7 +17,6 @@ import { StudyWordLookup, type StudyWordSelection } from './StudyWordLookup';
 import type { WordTarget } from './StudyAnnotations';
 import { StudyPaper } from './StudyPaper';
 import { StudyNotebook } from './StudyNotebook';
-import './lyrics.css';
 
 function readDisplay() {
   try { return normalizeLyricDisplay(JSON.parse(localStorage.getItem('kilikili:lyric-display') || 'null')); }
@@ -24,13 +24,7 @@ function readDisplay() {
 }
 
 const styleIcons = [PanelLeft, Image, Disc3, Type, BookOpen];
-const studyModeKey = 'kilikili:lyric-study-mode';
 const kana = /[\p{Script=Hiragana}\p{Script=Katakana}]/u;
-
-function readStudyMode() {
-  try { return localStorage.getItem(studyModeKey) === 'true'; }
-  catch { return false; }
-}
 
 interface LyricDisplayProps {
   canSeek: boolean;
@@ -63,9 +57,10 @@ const LyricLines = memo(function LyricLines({ lines, current, matchSet, selected
       selected={selectedMatch === index} {...display} />)}</div>;
 });
 
-export function LyricsPage({ track, clock, canSeek, onSeek, onClose, onComments, favorite, actionsDisabled,
-  onFavorite, onCollect, presentation, onPresentationChange }: {
-  track: VideoTrack; clock: PlaybackClock; canSeek: boolean; onSeek(time: number): Promise<unknown>;
+export function LyricsPage({ track, clock, isCurrent, canSeek, onSeek, onClose, onComments, favorite, actionsDisabled,
+  onFavorite, onCollect, presentation, onPresentationChange, study, onStudyChange }: {
+  study: boolean; onStudyChange(value: boolean): void;
+  track: VideoTrack; clock: PlaybackClock; isCurrent: boolean; canSeek: boolean; onSeek(time: number): Promise<unknown>;
   onClose(): void; onComments(track: VideoTrack): void; favorite: boolean; actionsDisabled: boolean;
   onFavorite(): void; onCollect(): void; presentation: Presentation; onPresentationChange(value: Presentation): void;
 }) {
@@ -84,7 +79,6 @@ export function LyricsPage({ track, clock, canSeek, onSeek, onClose, onComments,
   const [copyState, setCopyState] = useState<'idle' | 'busy' | 'done' | 'error'>('idle');
   const [failedCover, setFailedCover] = useState('');
   const studyKey = studyPrefix + (trackIdentity(track) || track.url);
-  const [study, setStudy] = useState(readStudyMode);
   const [drawing, setDrawing] = useState(false);
   const [inkHidden, setInkHidden] = useState(false);
   const inkTools = useRef<HTMLDivElement>(null);
@@ -164,14 +158,13 @@ export function LyricsPage({ track, clock, canSeek, onSeek, onClose, onComments,
     setWordSelection(null);
   });
   function toggleStudy() {
-    setStudy(!study);
+    onStudyChange(!study);
     setInkHidden(false);
     setDrawing(false);
     setWordSelection(null);
     setOptionsOpen(false);
     setSearchOpen(false);
     setQuery('');
-    try { localStorage.setItem(studyModeKey, String(!study)); } catch { /* Optional preference. */ }
   }
   function saveStudy(line: StudyLine, entry: StudyEntries[string]) {
     if (!studyReady) throw new Error('批注尚未读取');
@@ -269,7 +262,9 @@ export function LyricsPage({ track, clock, canSeek, onSeek, onClose, onComments,
   function jumpToNote(index: number) {
     browse();
     setInkHidden(false);
-    scrollToLine(index)?.animate([
+    const line = scrollToLine(index);
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    line?.animate([
       { backgroundColor: 'var(--pink-soft)', offset: .65 },
       { backgroundColor: 'transparent' },
     ], 1800);
@@ -305,25 +300,25 @@ export function LyricsPage({ track, clock, canSeek, onSeek, onClose, onComments,
   const artwork = hasCover
     ? <img src={track.cover} alt={`${track.title} 封面`} draggable={false} referrerPolicy="no-referrer" onError={() => setFailedCover(track.cover || '')} />
     : <Music2 size={64} strokeWidth={1} />;
-  const songActions = <>
-    <button className={`lyrics-song-action ${favorite ? 'active' : ''}`} aria-label={favorite ? '歌词页取消喜欢' : '歌词页喜欢歌曲'}
+  const songActions = <div className="lyrics-song-actions" role="group" aria-label={`歌曲操作：${track.title}`}>
+    <button className={`icon-button ${favorite ? 'active' : ''}`} aria-label={favorite ? '歌词页取消喜欢' : '歌词页喜欢歌曲'}
       aria-pressed={favorite} disabled={actionsDisabled} onClick={onFavorite} title={favorite ? '取消喜欢' : '喜欢歌曲'}>
-      <Heart size={18} fill={favorite ? 'currentColor' : 'none'} /><span>{favorite ? '已喜欢' : '喜欢'}</span>
+      <Heart size={18} fill={favorite ? 'currentColor' : 'none'} />
     </button>
-    <button className="lyrics-song-action" aria-label="歌词页加入歌单" title="加入歌单" disabled={actionsDisabled} onClick={onCollect}><ListPlus size={18} /><span>加入歌单</span></button>
-    {(track.kind === 'netease' || track.kind === 'qqmusic') && <button className="lyrics-song-action"
+    <button className="icon-button" aria-label="歌词页加入歌单" title="加入歌单" disabled={actionsDisabled}
+      onClick={() => { setOptionsOpen(false); onCollect(); }}><ListPlus size={18} /></button>
+    {(track.kind === 'netease' || track.kind === 'qqmusic') && <button className="icon-button"
       aria-label={track.kind === 'netease' ? '查看网易云评论' : '查看 QQ 音乐评论'}
-      title={track.kind === 'netease' ? '网易云评论' : 'QQ 音乐评论'} onClick={() => onComments(track)}><MessageCircle size={18} /><span>评论</span></button>}
-  </>;
+      title={track.kind === 'netease' ? '网易云评论' : 'QQ 音乐评论'}
+      onClick={() => { setOptionsOpen(false); onComments(track); }}><MessageCircle size={18} /></button>}
+  </div>;
   const lyricsLabel = track.kind === 'qqmusic' ? 'QQ 音乐歌词' : '网易云歌词';
   return <section className="lyrics-page" data-style={display.style} data-presentation={presentation} data-study={study} data-ink-hidden={inkHidden} aria-label={lyricsLabel} ref={panel}
     style={{ '--lyric-size': `${display.size / 16}rem` } as CSSProperties}>
-    {(display.style === 'immersive' || (display.style === 'classic' && !study)) && hasCover && <div className="lyrics-ambient" aria-hidden="true">
-      <img src={track.cover} alt="" draggable={false} referrerPolicy="no-referrer" onError={() => setFailedCover(track.cover || '')} />
-    </div>}
     <header className="lyrics-heading">
       <button className="icon-button" title="返回歌曲列表" aria-label="关闭歌词" onClick={onClose}><ArrowLeft size={18} /></button>
       <div className="lyrics-title"><h1 title={track.title}>{track.title}</h1><p title={track.artist}>{track.artist || '网易云音乐'}</p></div>
+      {study && songActions}
       <div className="lyrics-actions">
         {study && !loading && !error && !lyrics?.instrumental && studyLines.length > 0 && <>
           {studyReady && <StudyNotebook lines={studyLines} entries={studyEntries} marks={studyPage.marks}
@@ -353,6 +348,8 @@ export function LyricsPage({ track, clock, canSeek, onSeek, onClose, onComments,
         if (next < 0 || next >= controls.length) { event.preventDefault(); setOptionsOpen(false); optionsTrigger.current?.focus(); }
       }}>
       <div className="lyrics-options-heading"><strong>歌词选项</strong>
+        {/* The transport targets the playing song, even while previewing another song's lyrics. */}
+        {!study && !isCurrent && songActions}
         <button className="icon-button" aria-label="关闭歌词选项" title="关闭" onClick={() => { setOptionsOpen(false); optionsTrigger.current?.focus(); }}><X size={16} /></button>
       </div>
       <div className="lyrics-style-control">
@@ -370,6 +367,10 @@ export function LyricsPage({ track, clock, canSeek, onSeek, onClose, onComments,
         </div>
       </div>
       <div className="lyrics-language-controls" role="group" aria-label="歌词语言">
+        {study && !studyIsJapanese && studyLines.length > 0 &&
+          <button className="lyrics-option-command" disabled={drawing} onClick={() => { setReadingRequested(true); setOptionsOpen(false); }}>
+            <Languages size={17} /><span>生成日语读音</span>
+          </button>}
         <button className={`lyrics-option-command ${display.translation ? 'active' : ''}`} title="翻译" aria-label="显示歌词翻译"
           disabled={!hasTranslation} aria-pressed={display.translation}
           onClick={() => setDisplay(value => ({ ...value, translation: !value.translation }))}><Languages size={17} /><span>翻译</span>{display.translation && <Check size={15} />}</button>
@@ -405,11 +406,9 @@ export function LyricsPage({ track, clock, canSeek, onSeek, onClose, onComments,
         {study && (studyPage.status === 'loadError' || studyPage.status === 'saveError') &&
           <button className="study-ink-error" role="alert" onClick={studyPage.retry}>
             {studyPage.status === 'loadError' ? '批注读取失败，点击重试' : '批注保存失败，点击重试'}</button>}
-        {study && !loading && !error && !lyrics?.instrumental && studyLines.length > 0 && (readingStatus !== 'idle' || !studyIsJapanese) &&
-          <div className="study-reading-status">
-            {readingStatus === 'loading' ? <span role="status">正在生成日语读音</span>
-              : readingStatus === 'error' ? <span role="status">日语读音生成失败，可逐句填写</span>
-              : <button className="study-reading-button" disabled={drawing} onClick={() => setReadingRequested(true)}>生成日语读音</button>}
+        {study && readingStatus !== 'idle' &&
+          <div className="study-reading-status" role="status">
+            {readingStatus === 'loading' ? '正在生成日语读音' : '日语读音生成失败，可逐句填写'}
           </div>}
         {searchOpen && <div className="lyrics-searchbar">
           <Search size={15} />
@@ -444,9 +443,6 @@ export function LyricsPage({ track, clock, canSeek, onSeek, onClose, onComments,
             : parsed.plain ? <div className="lyrics-plain">{parsed.plain}</div>
             : <div className="lyrics-empty"><Music2 size={36} /><p>暂无歌词</p></div>}
         </div>
-        </div>
-        <div className="lyrics-reader-footer">
-          <div className="lyrics-song-actions">{songActions}</div>
           {!drawing && !following && canSeek && hasTimedLyrics && current >= 0 && <button className="icon-button lyrics-follow" title="定位当前歌词" aria-label="定位当前歌词"
             onClick={() => { followingRef.current = true; setFollowing(true); setSeekError(''); setSearchOpen(false); setQuery(''); scrollToLine(current); }}><LocateFixed size={17} /></button>}
         </div>

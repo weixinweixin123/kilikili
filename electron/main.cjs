@@ -1296,6 +1296,7 @@ async function createWindow() {
     taskbarPopup?.setFontFamily(settings.fontFamily);
     taskbarPopup?.setTiming(settings.popupTiming);
     taskbarPopup?.setWheelControls(settings.wheelControls);
+    taskbarPopup?.setCoverGlow(settings.coverGlow.popup);
     taskbarPopup?.setHiddenPlaylists(settings.taskbarHiddenPlaylists);
     popupThemePreference = settings.taskbarPopupTheme;
     taskbarPopup?.setTheme(popupTheme());

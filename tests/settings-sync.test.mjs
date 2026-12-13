@@ -8,6 +8,7 @@ import { checkedSettings, captureSettingsEdits, materializeSettings, portableSet
 import { checkedSyncDocument, emptySyncDocument, mergeSyncDocuments } from '../shared/library-sync.mjs';
 import { portablePlayback } from '../shared/playback-sync.mjs';
 import { normalizeSyncCategories } from '../shared/sync-categories.mjs';
+import { normalizeCoverGlow } from '../shared/cover-glow.mjs';
 const require = createRequire(import.meta.url);
 const { createSettingsSyncStore } = require('../electron/settings-sync-store.cjs');
 const { createUiSettingsStore } = require('../electron/ui-settings-store.cjs');
@@ -49,17 +50,33 @@ test('field edits converge, same-field ties are deterministic and playlist-only 
   assert.throws(() => checkedSyncDocument(duplicate));
 });
 
-test('upgrading a synced device adopts an existing shuffle-previous preference before seeding defaults', () => {
-  const baseline = { theme: 'light' };
-  const current = { ...baseline, shufflePrevious: 'history' };
-  const peer = captureSettingsEdits(emptySyncDocument(A), null, { shufflePrevious: 'random' }, 100, true);
-  let local = captureSettingsEdits(emptySyncDocument(B), baseline, current, 200);
-  assert.equal(local.playbackSettings, undefined);
-  local = mergeSyncDocuments(local, [peer]);
-  local = captureSettingsEdits(local, baseline, current, 200, true);
-  assert.equal(materializeSettings(local, current).shufflePrevious, 'random');
-  local = captureSettingsEdits(local, { ...current, shufflePrevious: 'random' }, current, 300);
-  assert.equal(materializeSettings(local, current).shufflePrevious, 'history');
+for (const [key, group, initial, saved] of [
+  ['shufflePrevious', 'playbackSettings', 'history', 'random'],
+  ['trackDividers', 'trackListSettings', true, false],
+  ['coverGlow.popup', 'coverGlowSettings', true, false],
+]) {
+  test(`upgrading a synced device adopts an existing ${key} preference before seeding defaults`, () => {
+    const baseline = { theme: 'light' };
+    const current = { ...baseline, [key]: initial };
+    const peer = captureSettingsEdits(emptySyncDocument(A), null, { [key]: saved }, 100, true);
+    let local = captureSettingsEdits(emptySyncDocument(B), baseline, current, 200);
+    assert.equal(local[group], undefined);
+    local = mergeSyncDocuments(local, [peer]);
+    local = captureSettingsEdits(local, baseline, current, 200, true);
+    assert.equal(materializeSettings(local, current)[key], saved);
+    local = captureSettingsEdits(local, { ...current, [key]: saved }, current, 300);
+    assert.equal(materializeSettings(mergeSyncDocuments(peer, [local]), current)[key], initial);
+  });
+}
+
+test('independent glow settings merge per page and reject unknown fields and invalid values', () => {
+  const base = portableSettings({ coverGlow: normalizeCoverGlow(null) });
+  const a = captureSettingsEdits(emptySyncDocument(A), base, { ...base, 'coverGlow.playlist': false }, 101);
+  const b = captureSettingsEdits(emptySyncDocument(B), base, { ...base, 'coverGlow.lyrics': false }, 102);
+  const merged = checkedSyncDocument(mergeSyncDocuments(a, [b]));
+  assert.deepEqual(materializeSettings(merged, base), { ...base, 'coverGlow.playlist': false, 'coverGlow.lyrics': false });
+  assert.throws(() => checkedSettings({ 'coverGlow.popup': 1 }));
+  assert.throws(() => checkedSettings({ 'coverGlow.other': true }));
 });
 
 for (const manuallySaved of [false, true]) {
@@ -134,6 +151,8 @@ test('additional preferences, NetEase order and paused playback converge across 
   await a.sync.saveNeteaseOrder('42', ['3', '1']);
   await a.sync.saveSettings(() => a.ui.saveTrackHoverStyle('bounce'));
   await a.sync.saveSettings(() => a.ui.savePlaylistScrollbar('hidden'));
+  await a.sync.saveSettings(() => a.ui.saveTrackDividers(false));
+  await a.sync.saveSettings(() => a.ui.saveCoverGlow(normalizeCoverGlow({ popup: false, netease: false })));
   await a.sync.saveSettings(() => a.ui.saveWheelControls(false));
   const song = { url: 'kilikili-netease:123', kind: 'netease', title: 'Online', duration: 200 };
   const local = { url: 'kilikili-local:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', kind: 'local', localPath: 'C:\\private.wav' };
@@ -147,6 +166,8 @@ test('additional preferences, NetEase order and paused playback converge across 
   assert.deepEqual(await b.order.load('42'), ['3', '1']);
   assert.equal(await b.ui.loadTrackHoverStyle(), 'bounce');
   assert.equal((await b.ui.snapshot()).playlistScrollbar, 'hidden');
+  assert.equal((await b.ui.snapshot()).trackDividers, false);
+  assert.deepEqual((await b.ui.snapshot()).coverGlow, normalizeCoverGlow({ popup: false, netease: false }));
   assert.equal(await b.ui.loadWheelControls(), false);
   for (const document of documents.values()) {
     assert.ok(!JSON.stringify(document).includes('private.wav'));
@@ -162,6 +183,8 @@ test('additional preferences, NetEase order and paused playback converge across 
   await b.sync.setCategory('playback', false);
   await b.sync.saveNeteaseOrder('42', ['9']);
   await b.sync.saveSettings(() => b.ui.saveWheelControls(true));
+  await b.sync.saveSettings(() => b.ui.saveTrackDividers(true));
+  await b.sync.saveSettings(() => b.ui.saveCoverGlow(normalizeCoverGlow(null)));
   a.player.value = portablePlayback({ ...a.player.value, playback: { track: song, time: 64 } });
   await a.sync.saveNeteaseOrder('42', ['1', '3']);
   await a.sync.sync(); await b.sync.sync(); await a.sync.sync();
@@ -169,6 +192,10 @@ test('additional preferences, NetEase order and paused playback converge across 
   assert.deepEqual(await b.order.load('42'), ['9']);
   assert.deepEqual(await a.order.load('42'), ['1', '3']);
   assert.equal(await a.ui.loadWheelControls(), false);
+  assert.equal((await a.ui.snapshot()).trackDividers, false);
+  assert.equal((await b.ui.snapshot()).trackDividers, true);
+  assert.equal((await a.ui.snapshot()).coverGlow.popup, false);
+  assert.equal((await b.ui.snapshot()).coverGlow.popup, true);
   b.player.active = true;
   await b.sync.setCategory('playback', true); await b.sync.sync();
   assert.equal(b.player.value.playback.time, 42, 'incoming playback does not interrupt the local player');

@@ -103,7 +103,7 @@ function normalizePopupAction(input, state) {
 }
 
 function createTaskbarPopup({ host, BrowserWindow, screen, url, preload, dispatch, probe, preview,
-  createProbe, order, createOrder, timing, theme = 'light', fontFamily = '', wheelControls = true,
+  createProbe, order, createOrder, timing, theme = 'light', fontFamily = '', wheelControls = true, coverGlow = true,
   layout, saveLayout, getAudioFrame, onPlaylistWidget, loadLyrics, hiddenPlaylists = [], platform = process.platform, onError = console.error }) {
   let delays = normalizePopupTiming(timing);
   let preferences = normalizePopupLayout(layout);
@@ -121,7 +121,7 @@ function createTaskbarPopup({ host, BrowserWindow, screen, url, preload, dispatc
   const visible = () => Boolean(popup && !popup.isDestroyed() && popup.isVisible());
   const spectrumKey = () => !disposed && !disabled && delays.enabled && ready &&
     preferences.widget === 'visualizer' && state.available && state.playing && !state.muted && state.volume > 0 ? state.sourceKey : '';
-  const snapshot = () => ({ ...state, theme, fontFamily, wheelControls, detached, widget: preferences.widget,
+  const snapshot = () => ({ ...state, theme, fontFamily, wheelControls, coverGlow, detached, widget: preferences.widget,
     playlists: hiddenPlaylistIds.size ? state.playlists.filter(list => !hiddenPlaylistIds.has(list.id)) : state.playlists,
     visible: visible(), spectrumSourceKey: spectrumKey() });
   const publish = (includeHidden = false) => {
@@ -440,6 +440,11 @@ function createTaskbarPopup({ host, BrowserWindow, screen, url, preload, dispatc
     setWheelControls(value) {
       wheelControls = value;
       publish();
+    },
+    setCoverGlow(value) {
+      if (coverGlow === value) return;
+      coverGlow = value;
+      publish(true);
     },
     setHiddenPlaylists(ids) {
       hiddenPlaylistIds = new Set(ids);

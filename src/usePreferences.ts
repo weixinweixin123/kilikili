@@ -24,6 +24,8 @@ const writers: Writers = {
   selectOnTrackLocate: (desktop, value) => desktop.saveTrackLocateSelection(value),
   reorderAnimation: (desktop, value) => desktop.saveReorderAnimation(value),
   playlistScrollbar: (desktop, value) => desktop.savePlaylistScrollbar(value),
+  trackDividers: (desktop, value) => desktop.saveTrackDividers(value),
+  coverGlow: (desktop, value, previous) => desktop.saveCoverGlow(value, previous),
   trackHoverStyle: (desktop, value) => desktop.saveTrackHoverStyle(value),
   recentPlaylistsFirst: (desktop, value) => desktop.saveRecentPlaylistsFirst(value),
   skipUnavailable: (desktop, value) => desktop.saveSkipUnavailable(value),
@@ -52,7 +54,7 @@ export function usePreferences(initial: StartupSettings, fail: (error: unknown) 
     const timers = new Map<HTMLElement, number>();
     function showScrollbar(event: Event) {
       const panel = event.target;
-      if (!(panel instanceof HTMLElement) || !panel.matches('.listen-sidebar-scroll, .playlist-page')) return;
+      if (!(panel instanceof HTMLElement) || !panel.matches('.listen-sidebar-scroll, .playlist-page, .comments-list, .queue-list')) return;
       if (!timers.has(panel)) panel.classList.add('is-scrolling');
       window.clearTimeout(timers.get(panel));
       timers.set(panel, window.setTimeout(() => {
@@ -86,8 +88,8 @@ export function usePreferences(initial: StartupSettings, fail: (error: unknown) 
       pending.current.add(key);
       setSaving(current => ({ ...current, [key]: true }));
     }
-    const optimistic = continuous || key === 'theme' || key === 'webTheme' || key === 'fontFamily' ||
-      key === 'playlistDisplay' || key === 'trackIndicators' || key === 'selectOnTrackLocate' || key === 'reorderAnimation';
+    const optimistic = continuous || key === 'theme' || key === 'webTheme' || key === 'fontFamily' || key === 'coverGlow' ||
+      key === 'playlistDisplay' || key === 'trackDividers' || key === 'trackIndicators' || key === 'selectOnTrackLocate' || key === 'reorderAnimation';
     if (optimistic) {
       setValues(current => ({ ...current, [key]: value }));
       applyAppearance(key, { ...values, [key]: value });

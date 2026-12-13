@@ -4,7 +4,7 @@ import { SettingsGroup, SettingsRow } from './SettingsSearch';
 
 const bridge = window.shengban;
 export function NeteaseRefreshSettings() {
-  return <SettingsGroup id="settings-netease-refresh-title" title="在线歌单刷新" keywords="网易云 QQ 音乐 自动 同步 更新 后台 启动 缓存">
+  return <SettingsGroup id="settings-netease-refresh-title" title="在线歌单刷新" keywords="自动 同步 更新 后台 启动 缓存">
     <RefreshPreference provider="netease" />
     <RefreshPreference provider="qqmusic" />
   </SettingsGroup>;
@@ -13,6 +13,7 @@ export function NeteaseRefreshSettings() {
 function RefreshPreference({ provider }: { provider: 'netease' | 'qqmusic' }) {
   const qq = provider === 'qqmusic';
   const name = qq ? 'QQ 音乐' : '网易云';
+  const aliases = qq ? 'QQ音乐 qqmusic' : '网易云音乐 netease';
   const [minutes, setMinutes] = useState(30);
   const [draft, setDraft] = useState('30');
   const [ready, setReady] = useState(!bridge);
@@ -65,12 +66,12 @@ function RefreshPreference({ provider }: { provider: 'netease' | 'qqmusic' }) {
     else setDraft(String(minutes));
   }
   return <>
-    <SettingsRow searchText={`自动刷新${name}歌单 开启 关闭 开关`}>
+    <SettingsRow searchText={`自动刷新${name}歌单 ${aliases} 开启 关闭 开关`}>
       <div className="settings-label"><strong>自动刷新{name}歌单</strong><span>{qq ? '更新账号歌单和已关注歌单' : '更新账号歌单和已浏览的歌曲页'}</span></div>
       <button className={`toggle ${minutes ? 'on' : ''}`} role="switch" aria-label={`自动刷新${name}歌单`}
         aria-checked={Boolean(minutes)} disabled={!ready} onClick={() => void save(minutes ? 0 : lastInterval.current)}><span /></button>
     </SettingsRow>
-    <SettingsRow searchText={`${name}自动刷新间隔 时间 分钟 周期`}>
+    <SettingsRow searchText={`${name}自动刷新间隔 ${name}刷新间隔 ${aliases} 时间 分钟 周期`}>
       <div className="settings-label"><strong>{name}刷新间隔</strong></div>
       <label className="settings-number-control"><Clock3 size={15} aria-hidden="true" />
         <input type="number" min="1" max="1440" step="1" aria-label={`${name}刷新间隔`}

@@ -28,6 +28,7 @@ const fields = [
   { key: 'translation', label: '中文', lang: 'zh', canMark: false },
 ] as const;
 const mark = '｜';
+const creditPrefix = /^\s*(?:作[词詞曲]|[编編]曲|[词詞]曲|[词詞]|曲|演唱|制作人|製作人|混音|录音|监制|吉他|贝斯|和声|母带|lyrics by|composed by|arranged by|produced by)\s*[:：]/i;
 
 function defaults(line: StudyLine, reading?: JapaneseReading) {
   return {
@@ -105,8 +106,8 @@ function AlignedStudyText({ aligned, edits, onWord, onEdit }: {
 }) {
   const showKana = aligned.hasCorrection || !!aligned.hiragana;
   const showRomaji = aligned.hasCorrection || !!aligned.romanized;
-  return <div className="study-text study-aligned" data-hiragana={showKana} data-romanized={showRomaji}>
-    <dt className="study-aligned-labels">
+  return <div className="study-text study-aligned">
+    <dt className="visually-hidden">
       <span>原文</span>
       {showKana && <span>平假名</span>}
       {showRomaji && <span>罗马音</span>}
@@ -118,6 +119,7 @@ function AlignedStudyText({ aligned, edits, onWord, onEdit }: {
       const open = () => onEdit(target);
       const hiragana = edit?.hiragana ?? aligned.hiragana?.[index] ?? word.reading;
       const romanized = edit?.romanized ?? aligned.romanized?.[index] ?? word.romanized;
+      const repeated = target.kana === undefined && hiragana === original && romanized === original;
       const pronunciation = edit?.hiragana?.replace(/[｜\s]/g, '');
       if (!word.text.trim() && !original.includes(mark)) {
         return word.text.includes('\n') ? <span className="study-aligned-newline" key={index} aria-hidden="true" /> : null;
@@ -133,8 +135,8 @@ function AlignedStudyText({ aligned, edits, onWord, onEdit }: {
           <StudyWordButton term={word.text} reading={word.reading} pronunciation={pronunciation} isJapanese
             onSelect={onWord} onEdit={open}><MarkedText value={original} /></StudyWordButton>
         </span>
-        {showKana && <span lang="ja">{readingText(hiragana, '平假名')}</span>}
-        {showRomaji && <span lang="ja-Latn">{readingText(romanized, '罗马音')}</span>}
+        {showKana && !repeated && <span lang="ja">{readingText(hiragana, '平假名')}</span>}
+        {showRomaji && !repeated && <span lang="ja-Latn">{readingText(romanized, '罗马音')}</span>}
         <StudyNotes notes={edit?.notes} onEdit={open} />
       </span>;
     })}</dd>
@@ -148,7 +150,7 @@ export const LyricStudyLines = memo(function LyricStudyLines({
   showJapanese: boolean; matches: Set<number>; selectedMatch: number; onSeek(time: number): void;
   onEdit(index: number, target?: WordTarget): void; onWord(selection: StudyWordSelection): void;
 }) {
-  return <div className="lyric-study-lines">{lines.map((line, index) =>
+  return <div className="lyric-study-lines" data-timed={lines[0]?.time !== null}>{lines.map((line, index) =>
     <StudyRow key={line.id} line={line} index={index} active={index === current} canSeek={canSeek}
       reading={readings[index]} entry={entries[line.id]} showJapanese={showJapanese}
       matched={matches.has(index)} selected={selectedMatch === index}
@@ -162,39 +164,38 @@ const StudyRow = memo(function StudyRow({
   showJapanese: boolean; matched: boolean; selected: boolean;
   onSeek(time: number): void; onEdit(index: number, target?: WordTarget): void; onWord(selection: StudyWordSelection): void;
 }) {
-  const content = { ...defaults(line, reading), ...entry };
-  const aligned = showJapanese ? alignedReading(content, reading, entry) : null;
+  const credit = !entry && !line.translation && !line.romanized && creditPrefix.test(line.text);
+  const content = { ...defaults(line, credit ? undefined : reading), ...entry };
+  const aligned = showJapanese && !credit ? alignedReading(content, reading, entry) : null;
   const editWord = (target: WordTarget) => onEdit(index, target);
   const notes = lineNotes(entry);
   const time = line.time;
-  return <article data-lyric-index={index} aria-current={active ? 'true' : undefined}
+  return <article data-lyric-index={index} data-credit={credit || undefined} aria-current={active ? 'true' : undefined}
     className={`study-line ${active ? 'current' : ''} ${matched ? 'search-match' : ''} ${selected ? 'selected-match' : ''}`}>
-    <div className="study-line-heading">
-      {time !== null && <button className="study-timestamp" disabled={!canSeek}
-        aria-label={`跳转到 ${formatTime(time)} ${line.text || '间奏'}`} title="跳转到这一句" onClick={() => onSeek(time)}>
-        <Play size={11} /><time>{formatTime(time)}</time>
-      </button>}
-      {line.text && <button className="icon-button study-edit" aria-label={`编辑歌词 ${line.text}`} title="编辑断句和注释"
-        onClick={() => onEdit(index)}><Pencil size={14} /></button>}
-    </div>
+    {time !== null && <button className="study-timestamp" disabled={!canSeek}
+      aria-label={`跳转到 ${formatTime(time)} ${line.text || '间奏'}`} title="跳转到这一句" onClick={() => onSeek(time)}>
+      <Play size={11} fill="currentColor" /><time>{formatTime(time)}</time>
+    </button>}
     {line.text ? <dl>
       {aligned && <AlignedStudyText aligned={aligned} edits={entry?.words} onWord={onWord} onEdit={editWord} />}
       {fields.map(({ key, label, lang: language }) => {
         if (aligned && (key === 'original' || key === 'hiragana' && aligned.hiragana || key === 'romanized' && aligned.romanized)) return null;
-        if ((key === 'hiragana' || key === 'romanized') && !showJapanese && !content[key]) return null;
+        if (key !== 'original' && !content[key]?.trim()) return null;
         const lang = key === 'original' && !showJapanese ? undefined : language;
         return <div key={key} className={`study-text study-text-${key}`}>
-          <dt>{aligned?.hasCorrection && (key === 'hiragana' || key === 'romanized') ? '整句' + label : label}</dt>
+          <dt className="visually-hidden">{aligned?.hasCorrection && (key === 'hiragana' || key === 'romanized') ? '整句' + label : label}</dt>
           <dd lang={lang}>{key === 'original'
             ? <StudyWordText value={content.original} isJapanese={showJapanese} words={reading?.words}
               edits={entry?.words} onEdit={editWord} onSelect={onWord} renderMarks={value => <MarkedText value={value} />} />
-            : content[key] ? <MarkedText value={content[key]} /> : <span className="study-unfilled">—</span>}</dd>
+            : <MarkedText value={content[key]} />}</dd>
         </div>;
       })}
-      {notes.length > 0 && <div className="study-text study-text-note"><dt>注释</dt>
+      {notes.length > 0 && <div className="study-text study-text-note"><dt className="visually-hidden">注释</dt>
         <dd><StudyNotes notes={notes} onEdit={() => onEdit(index)} /></dd>
       </div>}
     </dl> : <span className="study-interlude">· · ·</span>}
+    {line.text && <button className="icon-button study-edit" aria-label={`编辑歌词 ${line.text}`} title="编辑断句和注释"
+      onClick={() => onEdit(index)}><Pencil size={15} /></button>}
   </article>;
 });
 

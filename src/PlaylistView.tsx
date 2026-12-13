@@ -118,8 +118,8 @@ export const PlaylistView = memo(function PlaylistView({ playlist, playlistCover
     setLocated(null); setRowToFocus(null); clearDrag(); setMenu(null);
   }, [playlist.id, remote?.resetKey, pageSize, searchPageNumber]);
   useLayoutEffect(() => {
-    if (searchPageNumber !== undefined && localPageRef.current) localPageRef.current.scrollTop = 0;
-  }, [searchPageNumber]);
+    if (localPageRef.current) localPageRef.current.scrollTop = 0;
+  }, [playlist.id, searchPageNumber]);
   useEffect(() => {
     if (!located) return;
     const timer = setTimeout(() => setLocated(null), 1800);
@@ -171,8 +171,9 @@ export const PlaylistView = memo(function PlaylistView({ playlist, playlistCover
     if (pageRef.current) pageRef.current.scrollTop = 0;
   }
   useLayoutEffect(() => {
-    if (page !== visiblePage) setPage(visiblePage);
-  }, [page, visiblePage]);
+    // Clamp the latest state so a shorter playlist cannot override its page-one reset.
+    setPage(current => Math.min(current, totalPages));
+  }, [totalPages]);
   useLayoutEffect(() => {
     if (!ready || !reveal || reveal.playlistId !== playlist.id) return;
     setFilter('');
@@ -207,6 +208,7 @@ export const PlaylistView = memo(function PlaylistView({ playlist, playlistCover
   useLayoutEffect(() => {
     const page = pageRef.current!, table = tableRef.current!;
     const update = () => {
+      if (!page.clientHeight) return;
       const top = table.getBoundingClientRect().top - page.getBoundingClientRect().top + page.scrollTop;
       const toolbar = toolbarRef.current!.offsetHeight;
       setListGeometry(previous => Math.abs(previous.top - top) < 0.5 && previous.toolbar === toolbar ? previous : { top, toolbar });
