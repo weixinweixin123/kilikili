@@ -1,7 +1,9 @@
+import { usePageWheel } from './useRangeWheel';
 import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowUpRight, ChevronDown, ChevronLeft, ChevronRight, LoaderCircle, MessageCircle, RefreshCcw, ThumbsUp, UserRound, X } from 'lucide-react';
 import type { CommentCursor, DouyinCommentsRequest, VideoComment, VideoCommentsPage } from './types';
 import { TabIndicator } from './TabIndicator';
+import { TrackThumbnail } from './PlaylistPresentation';
 import { canonicalDouyinUrl } from '../shared/douyin.mjs';
 import { neteaseSongId } from '../shared/netease.mjs';
 import { qqMusicSongId } from '../shared/qqmusic.mjs';
@@ -80,15 +82,22 @@ function Message({ comment }: { comment: VideoComment }) {
     : part)}</p>;
 }
 function Comment({ comment, children }: { comment: VideoComment; children?: React.ReactNode }) {
+  const [failedAvatar, setFailedAvatar] = useState('');
   return <article className="comment" data-comment-id={comment.id}>
-    <span className="comment-avatar">{comment.avatar
-      ? <img src={comment.avatar} alt="" loading="lazy" referrerPolicy="no-referrer" /> : <UserRound size={17} />}</span>
-    <div className="comment-content"><div className="comment-author">{comment.pinned && <span className="comment-pinned">置顶</span>}<strong>{comment.author}</strong></div>
+    <span className="comment-avatar" aria-hidden="true">{comment.avatar && comment.avatar !== failedAvatar
+      ? <img src={comment.avatar} alt="" loading="lazy" referrerPolicy="no-referrer" onError={() => setFailedAvatar(comment.avatar)} />
+      : comment.author.trim() ? Array.from(comment.author.trim())[0] : <UserRound size={17} />}</span>
+    <div className="comment-content">
+      <div className="comment-author">
+        {comment.pinned && <span className="comment-pinned">置顶</span>}
+        <strong title={comment.author}>{comment.author}</strong>
+        <time>{date(comment.created)}</time>
+        <span className="comment-likes" aria-label={`${comment.likes}个赞`}><ThumbsUp size={12} />{compact(comment.likes)}</span>
+      </div>
       {comment.message && <Message comment={comment} />}
       {Boolean(comment.pictures?.length) && <div className="comment-pictures">
         {comment.pictures?.map(url => <img key={url} src={url} alt="评论图片" loading="lazy" referrerPolicy="no-referrer" />)}
       </div>}
-      <div className="comment-meta"><time>{date(comment.created)}</time><span aria-label={`${comment.likes}个赞`}><ThumbsUp size={12} />{compact(comment.likes)}</span></div>
       {children}
     </div>
   </article>;
@@ -101,6 +110,7 @@ function Replies({ url, comment, parentPage, parentCursor, onWebsite }: { url: s
   const [revision, setRevision] = useState(0);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const pageWheel = usePageWheel(page, Boolean(result?.hasMore), loading, setPage);
   const cursors = useRef(new Map<number, CommentCursor>());
   useEffect(() => {
     if (!open || !window.shengban) return;
@@ -126,7 +136,7 @@ function Replies({ url, comment, parentPage, parentCursor, onWebsite }: { url: s
       {onWebsite && <button className="comment-link" onClick={onWebsite}>在抖音查看</button>}
     </div>}
     {open && result && !result.items.length && <span className="comment-reply-status">暂无回复</span>}
-    {open && result && (page > 1 || result.hasMore) && <div className="comment-pagination">
+    {open && result && (page > 1 || result.hasMore) && <div ref={pageWheel} className="comment-pagination">
       <button className="icon-button" aria-label="上一页回复" disabled={page <= 1 || loading} onClick={() => setPage(value => value - 1)}><ChevronLeft size={15} /></button>
       <span>第 {page} 页</span>
       <button className="icon-button" aria-label="下一页回复" disabled={!result.hasMore || loading} onClick={() => setPage(value => value + 1)}><ChevronRight size={15} /></button>
@@ -137,8 +147,8 @@ function Replies({ url, comment, parentPage, parentCursor, onWebsite }: { url: s
   </div>;
 }
 
-export const CommentsPanel = memo(function CommentsPanel({ url, title, onClose, onTotal }: {
-  url: string; title: string; onClose(): void; onTotal?(total: number): void;
+export const CommentsPanel = memo(function CommentsPanel({ url, title, artist, cover, onClose, onTotal }: {
+  url: string; title: string; artist?: string; cover?: string; onClose(): void; onTotal?(total: number): void;
 }) {
   const douyin = Boolean(canonicalDouyinUrl(url));
   const provider = douyin ? '抖音' : neteaseSongId(url) ? '网易云' : qqMusicSongId(url) ? 'QQ 音乐' : 'B站';
@@ -154,6 +164,7 @@ export const CommentsPanel = memo(function CommentsPanel({ url, title, onClose, 
   const [result, setResult] = useState<VideoCommentsPage | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const pageWheel = usePageWheel(page, Boolean(result?.hasMore && !error), loading, setPage);
   useEffect(() => {
     if (result) onTotal?.(result.total);
   }, [result, onTotal]);
@@ -202,14 +213,19 @@ export const CommentsPanel = memo(function CommentsPanel({ url, title, onClose, 
         <button className="icon-button" aria-label="关闭评论" title="关闭评论" onClick={onClose}><X size={18} /></button>
       </div>
     </header>
-    <div className="comments-context"><strong title={title}>{title}</strong><div className="comments-sort" role="group" aria-label="评论排序">
-      {sorts.map(([value, label]) => <button key={value} aria-pressed={sort === value} className={sort === value ? 'active' : ''}
-        onClick={() => { setSort(value); setPage(1); }}>{label}</button>)}
-      <TabIndicator active={sort} />
+    <div className="comments-context">
+      <TrackThumbnail cover={cover} />
+      <strong title={title}>{title}</strong>
+      {artist && <small title={artist}>{artist}</small>}
+      <div className="comments-sort" role="group" aria-label="评论排序">
+        {sorts.map(([value, label]) => <button key={value} aria-pressed={sort === value} className={sort === value ? 'active' : ''}
+          onClick={() => { setSort(value); setPage(1); }}>{label}</button>)}
+        <TabIndicator active={sort} />
+      </div>
+      {result?.collectedCount !== undefined && <p className="comments-coverage" role="status">
+        已读取 {compact(result.collectedCount)} 条公开评论，{sort === 'likes' ? '按点赞数排序' : '按时间排序'}
+      </p>}
     </div>
-    {result?.collectedCount !== undefined && <p className="comments-coverage" role="status">
-      已读取 {compact(result.collectedCount)} 条公开评论，{sort === 'likes' ? '按点赞数排序' : '按时间排序'}
-    </p>}</div>
     <div className="comments-list" ref={list} aria-busy={loading}>
       {loading ? <div className="comments-empty" role="status"><LoaderCircle size={24} className="spin" /><span>加载评论中</span></div>
         : error ? <div className="comments-empty" role="alert"><MessageCircle size={28} strokeWidth={1.4} /><span>{error}</span><button className="comment-link" onClick={refresh}>重新加载</button></div>
@@ -221,7 +237,7 @@ export const CommentsPanel = memo(function CommentsPanel({ url, title, onClose, 
           } : {})} />
         </Comment>)}
     </div>
-    {(page > 1 || result?.hasMore) && <nav className="comment-pagination comments-footer" aria-label="评论分页">
+    {(page > 1 || result?.hasMore) && <nav ref={pageWheel} className="comment-pagination comments-footer" aria-label="评论分页">
       <button className="icon-button" aria-label="上一页评论" title="上一页评论" disabled={page <= 1 || loading} onClick={() => setPage(value => value - 1)}><ChevronLeft size={17} /></button>
       <span>第 {page} 页</span>
       <button className="icon-button" aria-label="下一页评论" title="下一页评论" disabled={!result?.hasMore || loading || Boolean(error)} onClick={() => setPage(value => value + 1)}><ChevronRight size={17} /></button>

@@ -72,3 +72,7 @@ SOFTWARE.
 Bilibili is an independent service. This application is not affiliated with Bilibili.
 NetEase Cloud Music is an independent service. This application is not affiliated with NetEase.
 The included demo melody was created for this application, not copied from a commercial recording.
+
+## FFmpeg 9.0.2 (Windows x64)
+
+The Windows build uses a separate, unmodified FFmpeg executable from @seankit/ffmpeg-win32-x64 (Gyan essentials build). FFmpeg is copyright the FFmpeg developers, licensed in this build under GPL-3.0-or-later. License and build details are included with the executable in resources/app.asar.unpacked/node_modules/@seankit/ffmpeg-win32-x64. [Source](https://ffmpeg.org/releases/ffmpeg-9.0.2.tar.xz) · [Build information](https://www.gyan.dev/ffmpeg/builds/).

@@ -1,8 +1,8 @@
 .study-ink-tools { flex: none; }
 .lyrics-page[data-style="immersive"] :is(.study-ink-tools, .ink-layer, .study-index) {
   --surface: #27272f;
-  --pink-text: #f2b5d0;
-  --pink-soft: #f2b5d01c;
+  --pink-text: var(--accent-night-text, #f2b5d0);
+  --pink-soft: color-mix(in srgb, var(--pink) 11%, transparent);
   --surface-hover-soft: #ffffff14;
 }
 .study-ink-error { display: block; margin: 6px auto; font-size: .8rem; color: var(--pink-text); }
@@ -13,24 +13,21 @@
   justify-content: center;
 }
 .ink-bar {
-  --ink-active: color-mix(in srgb, var(--blue) 85%, var(--text));
-  --ink-tint: color-mix(in srgb, var(--blue) 11%, var(--surface));
+  --ink-active: var(--pink-text);
+  --ink-tint: var(--pink-soft);
   position: relative;
-  width: min(100%, 726px);
-  max-width: 100%;
-  margin: 6px auto 2px;
-  padding: 4px 8px;
-  gap: 8px;
-  border: 1px solid var(--line);
-  border-radius: 12px;
+  justify-content: flex-start;
+  gap: clamp(6px, 1cqw, 16px);
+  padding: 5px clamp(6px, 1cqw, 16px);
+  border-bottom: 1px solid var(--line);
   color: var(--text-secondary);
-  background: var(--surface);
-  box-shadow: 0 4px 16px #0000000a, 0 1px 3px #00000005;
+  -webkit-app-region: no-drag;
 }
-.ink-bar div { gap: 2px; }
-.ink-bar .ink-context { flex: 1; min-height: 34px; }
+.ink-bar div { gap: 3px; }
 .ink-bar button { padding: 0; flex-shrink: 0; }
-.ink-bar .ink-pens, .ink-bar .ink-context { border-left: 1px solid var(--line); padding-left: 8px; }
+.ink-bar .ink-pens { border-left: 1px solid var(--line); padding-left: clamp(6px, 1cqw, 16px); }
+.ink-bar .ink-study button { gap: 5px; width: auto; padding-inline: 10px; font-size: .8rem; }
+.ink-bar .ink-history { margin-left: auto; }
 .ink-bar button, .ink-pipette {
   position: relative;
   width: 31px;
@@ -42,7 +39,7 @@
 .ink-bar button:disabled { opacity: .3; }
 .ink-bar button:hover:not(:disabled), .ink-pipette:hover { background: var(--surface-hover-soft); }
 .ink-bar button:is([aria-pressed="true"], [aria-expanded="true"]) { background: var(--ink-tint); color: var(--ink-active); }
-.ink-bar .ink-pens button { width: 36px; height: 34px; }
+.ink-bar .ink-pens button { width: clamp(30px, 3.8cqw, 40px); height: 32px; }
 .ink-pens button:has(.ink-tip) svg { transform: translateY(-2px); }
 .ink-tip { position: absolute; width: 16px; height: 3px; border-radius: 2px; bottom: 4px; }
 .ink-bar .ink-colors { gap: 0; padding-inline: 4px; }
@@ -55,13 +52,10 @@
 .ink-pipette:focus-within { outline: 1px solid var(--ink-active); }
 .ink-bar .ink-widths button { width: 24px; height: 28px; border-radius: 6px; }
 .ink-widths i { display: block; background: currentColor; width: 14px; border-radius: 4px; }
-.ink-bar .ink-done { border-radius: 50%; width: 30px; height: 30px; color: white; background: var(--ink-active); }
-.ink-bar .ink-done:hover:not(:disabled) { background: var(--blue); }
-.ink-context > span { font-size: .75rem; color: var(--muted); padding: 0 12px; }
 .ink-popover {
   position: absolute;
   top: calc(100% + 8px);
-  right: 0;
+  right: 6px;
   width: min(242px, 100%);
   display: grid;
   gap: 9px;
@@ -80,20 +74,20 @@
 .ink-option[aria-pressed="true"] span { background: var(--ink-active); }
 .ink-option[aria-pressed="true"] span::after { transform: translateX(10px); }
 .ink-segments button { flex: auto; width: auto; gap: 3px; font-size: .75rem; padding-inline: 8px; }
-@container (max-width: 750px) {
-  .ink-bar { display: grid; grid-template-columns: auto auto auto; width: min(100%, 410px); padding: 5px 8px; gap: 5px; }
-  .ink-bar .ink-context { grid-column: 1 / -1; grid-row: 2; border: 0; border-top: 1px solid var(--line); padding: 4px 0 0; }
-  .ink-bar .ink-done { justify-self: end; }
+@container (max-width: 560px) {
+  .ink-bar { padding-inline: 0; gap: 4px; }
+  .ink-bar div { gap: 1px; }
+  .ink-bar .ink-study button { padding-inline: 6px; }
+  .ink-bar .ink-pens { padding-left: 4px; }
+  .ink-bar .ink-pens button, .ink-bar .ink-history button { width: clamp(23px, 6.4cqw, 30px); }
 }
-@container (max-width: 400px) {
-  .ink-bar .ink-pens button, .ink-history button { width: 27px; }
-  .ink-bar .ink-pens { padding-left: 3px; }
-  .ink-bar .ink-colors button { width: 23px; }
+@container (max-width: 438px) {
+  .ink-study button span { display: none; }
+  .ink-bar .ink-study button { padding-inline: 5px; }
 }
 @container (max-width: 320px) {
-  .ink-bar .ink-pens button, .ink-bar .ink-history button, .ink-bar .ink-widths button { width: 22px; }
-  .ink-bar .ink-colors button { width: 21px; }
-  .ink-bar .ink-colors { padding: 0; }
+  .ink-bar { flex-wrap: wrap; }
+  .ink-bar .ink-pens { order: 3; width: 100%; padding-left: 0; border-left: none; justify-content: space-evenly; }
 }
 .study-paper { position: relative; min-height: 100%; }
 .ink-layer {

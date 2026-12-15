@@ -3,7 +3,7 @@ import { canonicalDouyinUrl, douyinShareUrl } from '../shared/douyin.mjs';
 import { neteaseId, neteaseSongId, neteaseTrack } from '../shared/netease.mjs';
 import { bindingSourceId, MAX_BOUND_TRACKS } from '../shared/playlist-bindings.mjs';
 import { prepareLyrics } from '../shared/lyrics.mjs';
-import { isReadableQQMusicDirectory, qqMusicCollection, qqMusicLink, qqMusicMetadata, qqMusicPlaylistCover, qqMusicSongId, readQQMusicDirectoryPages, readQQMusicLyrics, readQQMusicPlaylistPages } from '../shared/qqmusic.mjs';
+import { isReadableQQMusicDirectory, preferQQMusicPlaylist, qqMusicCollection, qqMusicLink, qqMusicMetadata, qqMusicPlaylistCover, qqMusicSongId, readQQMusicDirectoryPages, readQQMusicLyrics, readQQMusicPlaylistPages } from '../shared/qqmusic.mjs';
 import { listDouyinCollections, readDouyinCollection, readDouyinCollectionsAccount } from './douyin-collections';
 
 export type Source = 'bilibili' | 'douyin' | 'netease' | 'qqmusic';
@@ -58,7 +58,7 @@ async function request(provider: Exclude<Source, 'douyin'>, action: string, para
   try {
     const response = await fetch('/api/' + provider + '/' + action + '?' + new URLSearchParams(params),
       { signal: signal ?? controller?.signal });
-    if ([412, 429].includes(response.status)) throw new SourceRequestLimited();
+    if ([412, 429].includes(response.status) || provider === 'qqmusic' && response.status === 403) throw new SourceRequestLimited();
     if (provider === 'qqmusic' && response.status === 401) throw new QQMusicLoginExpired();
     if (!response.ok) throw new Error('暂时无法连接，请稍后重试。');
     const data = await response.json();
@@ -107,26 +107,35 @@ type QQPlaylistSource = Pick<QQAccountPlaylistEntry, 'id'> & Partial<Omit<QQAcco
 export async function readQQAccountPlaylist(account: string, entry: QQPlaylistSource, isStale?: (trackCount: number) => boolean) {
   const read = (dir?: number) => {
     const params = { account, id: entry.id, ...(dir ? { dir: String(dir) } : {}) };
-    return withRequestTimeout(45_000, signal => readQQMusicPlaylistPages(entry.id, MAX_BOUND_TRACKS, offset =>
-      request('qqmusic', 'account-playlist', { ...params, offset: String(offset) }, signal)));
+    return withRequestTimeout(45_000, signal => readQQMusicPlaylistPages(entry.id, MAX_BOUND_TRACKS, async offset => {
+      const page = await request('qqmusic', 'account-playlist', { ...params, offset: String(offset) }, signal);
+      const returnedDir = page?.list?.data?.dirinfo?.dirid;
+      return entry.dir && returnedDir != null && Number(returnedDir) !== entry.dir ? null : page;
+    }));
   };
-  const hasExpectedTracks = (result: Awaited<ReturnType<typeof read>>) =>
-    Boolean(result && (result.tracks.length || !entry.count));
-  const byDirectory = entry.dir ? await read(entry.dir).catch(error => {
+  const behind = (count: number) => (entry.count !== undefined && count < entry.count) || Boolean(isStale?.(count));
+  const recover = (error: unknown) => {
     if (error instanceof QQMusicLoginExpired || error instanceof SourceRequestLimited) throw error;
     return null;
-  }) : null;
-  let result = byDirectory;
-  if (!hasExpectedTracks(result)) {
-    result = await read();
-  } else if (result && isStale?.(result.tracks.length)) {
-    const byId = await read();
-    if (byId && !isStale(byId.tracks.length)) result = byId;
+  };
+  let result = entry.dir ? await read(entry.dir).catch(recover) : null;
+  if (!result || result.partial || behind(result.tracks.length)) {
+    const byId = result?.tracks.length ? await read().catch(recover) : await read();
+    result = preferQQMusicPlaylist(result, byId, behind);
   }
-  if (!result || !hasExpectedTracks(result)) throw new Error('QQ 音乐歌单未完整读取，请稍后重试');
+  if (result && (result.partial || behind(result.tracks.length)) && entry.count !== undefined) {
+    const data = await withRequestTimeout(12_000, signal =>
+      request('qqmusic', 'playlist', { id: entry.id }, signal)).catch(recover);
+    const returnedDir = data?.cdlist?.[0]?.dirid;
+    if (!entry.dir || returnedDir == null || Number(returnedDir) === entry.dir) {
+      result = preferQQMusicPlaylist(result, qqMusicCollection(data, entry.id), behind);
+    }
+  }
+  if (!result || (!result.tracks.length && entry.count)) throw new Error('QQ 音乐歌单未完整读取，请稍后重试');
   const tracks = qqTracks(result.tracks);
   if (tracks.length !== result.tracks.length) throw new Error('QQ 音乐歌单曲目数据不完整');
-  return { id: 'qqmusic-' + entry.id, name: entry.name ?? result.name, tracks };
+  return { id: 'qqmusic-' + entry.id, name: entry.name ?? result.name, tracks,
+    ...(result.partial || behind(tracks.length) ? { partial: true } : {}) };
 }
 
 export async function readQQPublicPlaylist(id: string) {
@@ -144,7 +153,7 @@ export async function readQQPublicPlaylist(id: string) {
   try {
     const full = await withRequestTimeout(45_000, signal => readQQMusicPlaylistPages(id, MAX_BOUND_TRACKS, offset =>
       request('qqmusic', 'playlist-page', { id, offset: String(offset) }, signal)));
-    if (full) return normalizeQQPlaylist(id, full);
+    list = preferQQMusicPlaylist(list, full);
   } catch (error) {
     failure ??= error;
   }

@@ -48,7 +48,7 @@ function registerNeteaseIpc({
   handle('netease:visibility:load', accountId => neteaseVisibilityStore.load(accountId));
   handle('netease:visibility:save', (accountId, selected) => librarySync.saveNeteaseVisibility(accountId, selected));
   handle('netease:search', (query, page) => netease.search(query, page));
-  handle('netease:playlist', (input, page, all, force) => neteaseRefresh.playlist(input, page, all === true, force === true));
+  handle('netease:playlist', (input, page, all, force, pinnedUrl) => neteaseRefresh.playlist(input, page, all === true, force === true, pinnedUrl));
   handle('netease:cleanup-playlist', input => netease.cleanupPlaylist(input));
   handle('netease:check-tracks', async tracks => {
     if (!Array.isArray(tracks) || !tracks.length || tracks.length > 200) throw new Error('请选择 1–200 首网易云歌曲');

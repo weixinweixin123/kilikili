@@ -1,9 +1,12 @@
+import { InspirationControls } from './InspirationControls';
+import { useEventCallback } from './useEventCallback';
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { MoveHorizontal, MoveVertical, MoveUpRight, Orbit, Music2, Pause, Play, Shuffle, X } from 'lucide-react';
-import { createInspirationDeck, inspirationGeometry, inspirationOrbits, normalizeInspirationStyle } from '../shared/inspiration.mjs';
+import { SlidersHorizontal, MoveHorizontal, MoveVertical, MoveUpRight, Orbit, Music2, Pause, Play, Shuffle, X } from 'lucide-react';
+import { createInspirationDeck, inspirationGeometry, inspirationOrbits, type InspirationSettings, type InspirationEffect } from '../shared/inspiration.mjs';
 import type { VideoTrack } from '../shared/library.mjs';
 import { InspirationGlow, InspirationGlowCache } from './InspirationGlow';
+import { glowStyle } from './CoverWash';
 import { useInspirationMotion } from './inspirationMotion';
 import { OptionSelect } from './OptionSelect';
 
@@ -31,17 +34,18 @@ const TileCover = memo(function TileCover({ track }: { track: VideoTrack }) {
     {track.cover && !failed
       ? <img src={track.cover} alt="" draggable={false} referrerPolicy="no-referrer" loading="lazy" onError={() => setFailed(true)} />
       : <span className="inspiration-fallback"><Music2 size={36} strokeWidth={1} /></span>}
+    <span className="inspiration-caption">{track.title}</span>
     <span className="inspiration-play"><Play size={24} fill="currentColor" /></span>
   </>;
 });
 
-const ConveyorLane = memo(function ConveyorLane({ tracks, activeUrl, playing, disabled, onPlay, row, coverSize, offset, speed, width, stopped, glowTarget, vertical, keyboard }: Omit<Props, 'onExit'> & {
-  row: number; coverSize: number; offset: number; speed: number;
+const ConveyorLane = memo(function ConveyorLane({ tracks, activeUrl, playing, disabled, onPlay, row, coverSize, offset, speed, gap, hoverPause, width, stopped, glowTarget, vertical, keyboard }: Omit<Props, 'onExit'> & {
+  gap: number; hoverPause: boolean; row: number; coverSize: number; offset: number; speed: number;
   width: number; stopped: boolean; glowTarget: HTMLElement | null; vertical: boolean; keyboard: boolean;
 }) {
   const belt = useRef<HTMLDivElement>(null);
   const glow = useRef<HTMLDivElement>(null);
-  const pitch = coverSize + 16;
+  const pitch = coverSize + gap;
   const count = Math.ceil(width / pitch) + 2;
   const batchWidth = count * pitch;
   const [deck] = useState(() => createInspirationDeck(tracks.map(entry => entry.track.url)));
@@ -50,7 +54,19 @@ const ConveyorLane = memo(function ConveyorLane({ tracks, activeUrl, playing, di
   const [batches, setBatches] = useState(() => [makeBatch(), makeBatch(), makeBatch()]);
   const currentBatches = useRef(batches);
   const position = useRef(batchWidth);
+  const previousWidth = useRef(batchWidth);
   const pending = useRef(false);
+  useLayoutEffect(() => {
+    // Keep the current batch and its normalized progress when dragging layout controls.
+    position.current *= batchWidth / previousWidth.current;
+    previousWidth.current = batchWidth;
+    if (currentBatches.current[0].urls.length !== count) {
+      const next = currentBatches.current.map(batch => ({ ...batch, urls: batch.urls.length >= count
+        ? batch.urls.slice(0, count) : [...batch.urls, ...deck.take(count - batch.urls.length)] }));
+      currentBatches.current = next;
+      setBatches(next);
+    }
+  }, [batchWidth, count, deck]);
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
   const entries = useMemo(() => new Map(tracks.map(entry => [entry.track.url, entry])), [tracks]);
@@ -59,9 +75,9 @@ const ConveyorLane = memo(function ConveyorLane({ tracks, activeUrl, playing, di
     if (belt.current) belt.current.style.transform = transform;
     if (glow.current) glow.current.style.transform = transform;
   };
-  useLayoutEffect(() => { paint(); pending.current = false; }, [batches, glowTarget]);
+  useLayoutEffect(() => { paint(); pending.current = false; }, [batches, glowTarget, batchWidth]);
 
-  useInspirationMotion(!stopped && !disabled && !hovered && !focused, elapsed => {
+  useInspirationMotion(!stopped && !disabled && (!hoverPause || !hovered) && !focused, elapsed => {
       if (!pending.current) {
         position.current += elapsed * speed;
         if (position.current >= batchWidth * 2 || position.current <= 0) {
@@ -121,8 +137,8 @@ const ConveyorLane = memo(function ConveyorLane({ tracks, activeUrl, playing, di
   </>;
 });
 
-const OrbitRing = memo(function OrbitRing({ tracks, activeUrl, playing, disabled, onPlay, row, radius, count, stopped, glowTarget, keyboard }: Omit<Props, 'onExit'> & {
-  row: number; radius: number; count: number; stopped: boolean; glowTarget: HTMLElement | null; keyboard: boolean;
+const OrbitRing = memo(function OrbitRing({ tracks, activeUrl, playing, disabled, onPlay, row, radius, count, hoverPause, speed, interval, stopped, glowTarget, keyboard }: Omit<Props, 'onExit'> & {
+  hoverPause: boolean; speed: number; interval: number; row: number; radius: number; count: number; stopped: boolean; glowTarget: HTMLElement | null; keyboard: boolean;
 }) {
   const foreground = useRef<HTMLDivElement>(null);
   const ambience = useRef<HTMLDivElement>(null);
@@ -133,14 +149,14 @@ const OrbitRing = memo(function OrbitRing({ tracks, activeUrl, playing, disabled
   const currentUrls = useRef(urls);
   const elapsed = useRef(1.2);
   const entries = useMemo(() => new Map(tracks.map(entry => [entry.track.url, entry])), [tracks]);
-  const interval = 26 + row * 3;
+  const rotation = useRef(1.2);
   const positions = useMemo(() => Array.from({ length: count }, (_, index) => {
     const angle = index / count * Math.PI * 2 + row * .36;
     return `translate(${Math.cos(angle) * radius}px, ${Math.sin(angle) * radius}px) rotate(${angle * 180 / Math.PI + 45}deg)`;
   }), [count, row, radius]);
   const opacity = useRef<number[]>([]);
   const paint = () => {
-    const transform = `rotate(${elapsed.current * (row ? 7 / Math.sqrt(row) : -4)}deg)`;
+    const transform = `rotate(${rotation.current * (row ? 7 / Math.sqrt(row) : -4)}deg)`;
     if (foreground.current) foreground.current.style.transform = transform;
     if (ambience.current) ambience.current.style.transform = transform;
     for (let index = 0; index < count; index++) {
@@ -155,8 +171,9 @@ const OrbitRing = memo(function OrbitRing({ tracks, activeUrl, playing, disabled
       }
     }
   };
-  useLayoutEffect(() => { opacity.current = []; paint(); }, [urls, glowTarget, stopped, disabled]);
-  useInspirationMotion(!stopped && !disabled && !hovered && !focused, delta => {
+  useLayoutEffect(() => { opacity.current = []; paint(); }, [urls, glowTarget, stopped, disabled, interval]);
+  useInspirationMotion(!stopped && !disabled && (!hoverPause || !hovered) && !focused, delta => {
+        rotation.current += delta * speed;
         const nextElapsed = elapsed.current + delta;
         let next: string[] | undefined;
         for (let index = 0; index < count; index++) {
@@ -201,16 +218,45 @@ const OrbitRing = memo(function OrbitRing({ tracks, activeUrl, playing, disabled
   </>;
 });
 
-function readStyle() {
-  try { return normalizeInspirationStyle(localStorage.getItem('kilikili:inspiration-style')); }
-  catch { return normalizeInspirationStyle(null); }
-}
-
-export function InspirationView({ tracks, activeUrl, playing, disabled, onPlay, onExit, glow }: Props & { glow: boolean }) {
+export function InspirationView({ tracks, activeUrl, playing, disabled, onPlay, onExit, glowStrength, settings, onChange }: Props & {
+  glowStrength: number; settings: InspirationSettings; onChange(value: InspirationSettings): void;
+}) {
   const stage = useRef<HTMLDivElement>(null);
   const [glowTarget, setGlowTarget] = useState<HTMLDivElement | null>(null);
   const [stopped, setStopped] = useState(false);
-  const [style, setStyle] = useState(readStyle);
+  const [panel, setPanel] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const [draft, setDraft] = useState<{ style: InspirationSettings['style']; effect: InspirationEffect } | null>(null);
+  const style = settings.style;
+  const preview = draft ? { ...settings, [draft.style]: draft.effect } : settings;
+  const effect = preview[style];
+  const commit = useEventCallback(() => {
+    if (!draft) return;
+    onChange(preview);
+    setDraft(null);
+  });
+  useEffect(() => {
+    if (!draft) return;
+    if (draft.style !== style) return commit();
+    const timer = setTimeout(commit, 220);
+    return () => clearTimeout(timer);
+  }, [draft, style, commit]);
+  useEffect(() => () => commit(), [commit]);
+  function closePanel() {
+    commit();
+    setPanel(false);
+    trigger.current?.focus({ preventScroll: true });
+  }
+  useEffect(() => {
+    if (!panel) return;
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || stage.current?.querySelector('[role="listbox"]')) return;
+      event.preventDefault();
+      closePanel();
+    };
+    document.addEventListener('keydown', escape, true);
+    return () => document.removeEventListener('keydown', escape, true);
+  }, [panel, commit]);
   const [epoch, setEpoch] = useState(0);
   const [glowCache] = useState(() => new Map<string, HTMLCanvasElement>());
   const play = useRef(onPlay);
@@ -219,8 +265,8 @@ export function InspirationView({ tracks, activeUrl, playing, disabled, onPlay, 
   const [reduced, setReduced] = useState(() => matchMedia('(prefers-reduced-motion: reduce)').matches);
   const [size, setSize] = useState({ width: 800, height: 480 });
   const sequence = useMemo(() => tracks.map(entry => entry.track.url).join('\n'), [tracks]);
-  const geometry = inspirationGeometry(size.width, size.height, style);
-  const orbits = inspirationOrbits(size.width, size.height);
+  const geometry = inspirationGeometry(size.width, size.height, style, effect);
+  const orbits = inspirationOrbits(size.width, size.height, effect);
   const coverSize = style === 'vortex' ? orbits.coverSize : geometry.coverSize;
   const planeStyle = style === 'vortex' ? undefined : {
     width: geometry.planeWidth, height: geometry.planeHeight,
@@ -230,9 +276,7 @@ export function InspirationView({ tracks, activeUrl, playing, disabled, onPlay, 
       transform: `translateX(-50%) rotate(${geometry.angle}deg) perspective(${geometry.perspective}px) rotateX(${geometry.tilt}deg)`,
     } : {}),
   };
-  useEffect(() => {
-    try { localStorage.setItem('kilikili:inspiration-style', style); } catch { /* Optional visual preference. */ }
-  }, [style]);
+
   useEffect(() => {
     if (!stage.current) return;
     const observer = new ResizeObserver(([entry]) => setSize({ width: entry.contentRect.width, height: entry.contentRect.height }));
@@ -244,14 +288,23 @@ export function InspirationView({ tracks, activeUrl, playing, disabled, onPlay, 
   }, []);
 
   return <InspirationGlowCache.Provider value={glowCache}><div className={`inspiration-stage inspiration-${style}`} data-style={style}
-    style={{ '--cover-size': `${coverSize}px` } as React.CSSProperties}
+    data-titles={effect.showTitle} style={{ '--wall-gap': effect.gap + 'px', '--wall-radius': effect.radius + '%',
+      '--wall-filter': effect.brightness === 100 && effect.saturation === 100 ? 'none' : 'brightness(' + effect.brightness + '%) saturate(' + effect.saturation + '%)',
+      '--cover-size': `${coverSize}px` } as React.CSSProperties}
     ref={stage} role="region" aria-label="灵感封面墙">
-    {glow && <div className="inspiration-ambience" aria-hidden="true">
+    {glowStrength > 0 && effect.glow > 0 && <div className="inspiration-ambience" style={glowStyle(glowStrength * effect.glow / 100)} aria-hidden="true">
       <div className="inspiration-plane" style={planeStyle} ref={setGlowTarget} />
     </div>}
     <div className="inspiration-reveal" role="toolbar" aria-label="灵感模式控制">
       <OptionSelect<typeof style> className="inspiration-style" label="灵感样式" value={style}
-        options={styles} disabled={disabled} showIcon onChange={setStyle} />
+        options={styles} disabled={disabled} showIcon onChange={next => {
+          onChange({ ...preview, style: next });
+          setDraft(null);
+        }} />
+      <button className="icon-button" ref={trigger} title="画面调节" aria-label="画面调节" aria-expanded={panel}
+        aria-controls={panel ? 'inspiration-controls' : undefined} onClick={() => panel ? closePanel() : setPanel(true)}>
+        <SlidersHorizontal size={16} />
+      </button>
       <button className="icon-button" aria-label={stopped ? '继续流动' : '暂停流动'} title={stopped ? '继续流动' : '暂停流动'}
         aria-pressed={stopped} disabled={disabled || reduced} onClick={() => setStopped(value => !value)}>
         {stopped ? <Play size={16} /> : <Pause size={16} />}
@@ -260,16 +313,19 @@ export function InspirationView({ tracks, activeUrl, playing, disabled, onPlay, 
         onClick={() => setEpoch(value => value + 1)}><Shuffle size={16} /></button>
       <button className="icon-button" aria-label="退出灵感模式" title="退出灵感模式 (Esc)" onClick={onExit}><X size={18} /></button>
     </div>
+    {panel && <InspirationControls style={style} effect={effect} change={next => setDraft({ style, effect: next })} close={closePanel}
+      reduced={reduced} glowEnabled={glowStrength > 0} />}
     <div className="inspiration-plane inspiration-foreground" style={planeStyle}>
       {style === 'vortex' ? orbits.rings.map(({ radius, count }, row) =>
         <OrbitRing key={`${sequence}-${epoch}-${row}-${size.width}-${size.height}`}
           tracks={tracks} activeUrl={activeUrl} playing={playing} disabled={disabled} onPlay={playTrack}
+          hoverPause={effect.hoverPause} speed={effect.speed / 100 * (effect.reverse ? -1 : 1)} interval={effect.interval + row * 3}
           row={row} radius={radius} count={count} stopped={stopped || reduced} glowTarget={glowTarget}
           keyboard={radius + coverSize < Math.min(size.width, size.height) / 2 || row === 0} />)
         : <div className="inspiration-lanes">
           {geometry.rows.map((lane, row) => <ConveyorLane key={`${sequence}-${epoch}-${row}-${style}-${size.width}-${size.height}`}
             tracks={tracks} activeUrl={activeUrl} playing={playing} disabled={disabled} onPlay={playTrack}
-            row={row} coverSize={coverSize} offset={lane.offset} speed={lane.speed}
+            gap={effect.gap} hoverPause={effect.hoverPause} row={row} coverSize={coverSize} offset={lane.offset} speed={lane.speed}
             width={geometry.length} vertical={geometry.vertical} keyboard={lane.keyboard}
             stopped={stopped || reduced} glowTarget={glowTarget} />)}
         </div>}

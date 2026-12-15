@@ -38,6 +38,7 @@ function normalizeTaskbarState(input) {
     canNext: state.canNext === true,
     canCollect: state.canCollect === true,
     locked: state.locked === true,
+    ...(state.progressSpectrum === true ? { progressSpectrum: true } : {}),
     ...(state.loading === true ? { loading: true } : {}),
     artist: typeof state.artist === 'string' ? state.artist.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 300) : '',
     time: Math.max(0, Math.min(duration, finite(state.time))),
@@ -63,7 +64,7 @@ function createTaskbarController(window, { icons, dispatch, preview, platform = 
   let appearance = dark ? 'dark' : 'light';
   const currentIcons = () => icons[appearance] || icons;
   const enabled = action => action === 'toggle' ? !state.locked && state.available
-    : (!state.locked || state.loading && isPlayMode(state.playMode)) && (action === 'previous' ? state.canPrevious : state.canNext);
+    : (!state.locked || isPlayMode(state.playMode)) && (action === 'previous' ? state.canPrevious : state.canNext);
   const click = (action) => () => {
     if (!disposed && !window.isDestroyed() && enabled(action)) dispatch(action);
   };

@@ -1,3 +1,5 @@
+import { useWheelTarget } from './useRangeWheel';
+import { WheelInput } from './WheelInput';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { ArrowLeft, Download, Headphones, LoaderCircle, LocateFixed, Mic, Music2, Pause, Play, Redo2, Repeat, RotateCcw, ScanLine, Scissors, SlidersHorizontal, Undo2, Volume2, VolumeX, ZoomIn, ZoomOut } from 'lucide-react';
@@ -148,6 +150,11 @@ function Waveform({ buffer, view, shift, position, envelope, name, voice, muted,
   </div>;
 }
 
+function TrimHandle({ onStep, ...props }: React.ButtonHTMLAttributes<HTMLButtonElement> & { onStep(direction: number): void }) {
+  const ref = useWheelTarget<HTMLButtonElement>(onStep);
+  return <button {...props} ref={ref} />;
+}
+
 function TrimStrip({ duration, view, start, end, minimum, disabled, onChange, onDragChange }: {
   duration: number; view: TimelineView; start: number; end: number; minimum: number; disabled: boolean;
   onChange(key: 'trimStart' | 'trimEnd', value: number): void;
@@ -168,7 +175,7 @@ function TrimStrip({ duration, view, start, end, minimum, disabled, onChange, on
         const max = Math.max(value, Math.min(view.start + view.duration, isStart ? end - minimum : duration));
         const label = isStart ? '拖动裁剪起点' : '拖动裁剪终点';
         const adjust = (next: number) => onChange(key, Math.min(max, Math.max(min, next)));
-        return <button type="button" role="slider" key={key} className={`mix-trim-handle ${isStart ? 'start' : 'end'}`}
+        return <TrimHandle type="button" role="slider" key={key} onStep={direction => adjust(value + direction * 0.05)} className={`mix-trim-handle ${isStart ? 'start' : 'end'}`}
           style={{ left: `${visiblePercent(value, view)}%` }} disabled={disabled} title={label} aria-label={label}
           aria-valuemin={min} aria-valuemax={max} aria-valuenow={value} aria-valuetext={precisionTime(value)}
           onPointerDown={event => {
@@ -205,8 +212,8 @@ function MixRange({ label, value, min = 0, max, step, display, disabled, onChang
 }) {
   return <label className="mix-range">
     <span>{label}</span><output aria-hidden="true">{display}</output>
-    <input aria-label={label} aria-valuetext={display} type="range" min={min} max={max} step={step} value={value}
-      disabled={disabled} onChange={event => onChange(event.target.valueAsNumber)} />
+    <WheelInput aria-label={label} aria-valuetext={display} type="range" min={min} max={max} step={step} value={value}
+      disabled={disabled} wheelStep={step === 'any' ? 0.05 : step} onValueChange={onChange} />
   </label>;
 }
 
@@ -218,8 +225,9 @@ function TrimTime({ label, value, min, max, disabled, onChange }: {
   return <div className="mix-sync">
     <MixRange label={label} value={value} min={min} max={max} step="any" display={precisionTime(value)}
       disabled={disabled} onChange={onChange} />
-    <input className="mix-number" type="number" aria-label={`${label}（秒）`} title={`${label}（秒）`}
+    <WheelInput className="mix-number" type="number" aria-label={`${label}（秒）`} title={`${label}（秒）`}
       min={min.toFixed(3)} max={max.toFixed(3)} step="any" value={draft ?? Number(value.toFixed(3))} disabled={disabled}
+      wheelStep={0.05} onValueChange={next => { setDraft(undefined); onChange(Math.max(min, Math.min(max, next))); }}
       onBlur={() => setDraft(undefined)} onChange={event => {
         const input = event.currentTarget;
         setDraft(input.value);
@@ -448,6 +456,10 @@ export function RecordingEditor({ take, history, initialView, monitor, saving, o
     setViewOffset(Math.max(0, Math.min(capacity - duration, current - duration / 2)));
     setZoom(level);
   }
+  const zoomWheel = useWheelTarget<HTMLElement>(direction => {
+    const next = zoom + direction;
+    if (next >= 0 && next < zoomLevels.length) recenterView(next);
+  });
   function trimAtPlayhead(key: 'trimStart' | 'trimEnd') {
     const current = preview.current?.time ?? pendingPosition.current;
     const value = key === 'trimStart' ? Math.min(current, end - minimum) : Math.max(current, start + minimum);
@@ -505,8 +517,8 @@ export function RecordingEditor({ take, history, initialView, monitor, saving, o
           {playing ? <Pause size={19} fill="currentColor" /> : <Play size={19} fill="currentColor" />}
         </button>
         <span className="mix-time">{precisionTime(position)}</span>
-        <input aria-label="试听进度" aria-valuetext={precisionTime(position)} type="range" min={start} max={end} step="any"
-          value={position} onChange={event => seek(event.target.valueAsNumber)} />
+        <WheelInput aria-label="试听进度" aria-valuetext={precisionTime(position)} type="range" min={start} max={end} step="any"
+          value={position} wheelStep={1} onValueChange={seek} />
         <span className="mix-time">{precisionTime(end)}</span>
         <button className="mix-loop" aria-label="循环试听" aria-pressed={loop}
           title="循环试听保留区间" onClick={() => setLoop(previous => !previous)}><Repeat size={18} /></button>
@@ -515,9 +527,9 @@ export function RecordingEditor({ take, history, initialView, monitor, saving, o
             title={monitor.muted ? '恢复试听声音' : '静音试听'} onClick={() => changeMonitor({ ...monitor, muted: !monitor.muted })}>
             {monitor.muted || monitor.level === 0 ? <VolumeX size={17} /> : <Volume2 size={17} />}
           </button>
-          <input type="range" aria-label="试听音量" aria-valuetext={percent(monitor.muted ? 0 : monitor.level)}
+          <WheelInput type="range" aria-label="试听音量" aria-valuetext={percent(monitor.muted ? 0 : monitor.level)}
             min={0} max={1} step={0.01} value={monitor.muted ? 0 : monitor.level}
-            onChange={event => changeMonitor({ level: event.target.valueAsNumber, muted: false })} />
+            wheelStep={0.05} onValueChange={level => changeMonitor({ level, muted: false })} />
         </div>
       </div>}
     </div>
@@ -531,10 +543,10 @@ export function RecordingEditor({ take, history, initialView, monitor, saving, o
           <div className="mix-timeline-tools">
             <h2>时间线</h2>
             <div role="group" aria-label="时间线缩放">
-              <button type="button" aria-label="缩小时间线" title="缩小时间线" disabled={zoom === 0}
+              <button ref={zoomWheel} type="button" aria-label="缩小时间线" title="缩小时间线" disabled={zoom === 0}
                 onClick={() => recenterView(zoom - 1)}><ZoomOut size={16} /></button>
-              <output>{zoomLevels[zoom]}×</output>
-              <button type="button" aria-label="放大时间线" title="放大时间线" disabled={zoom === zoomLevels.length - 1}
+              <output ref={zoomWheel}>{zoomLevels[zoom]}×</output>
+              <button ref={zoomWheel} type="button" aria-label="放大时间线" title="放大时间线" disabled={zoom === zoomLevels.length - 1}
                 onClick={() => recenterView(zoom + 1)}><ZoomIn size={16} /></button>
               {zoom > 0 && <button type="button" aria-label="定位播放头" title="定位播放头"
                 onClick={() => recenterView(zoom)}><ScanLine size={16} /></button>}
@@ -560,11 +572,11 @@ export function RecordingEditor({ take, history, initialView, monitor, saving, o
             onMute={() => change({ backingMuted: !latest.current.backingMuted })} />}
           {zoom > 0 && <label className="mix-timeline-pan mix-time-ruler">
             <span>浏览时间线</span>
-            <input type="range" min={0} max={capacity - view.duration} step="any" value={view.start}
+            <WheelInput type="range" min={0} max={capacity - view.duration} step="any" value={view.start}
               aria-valuetext={`${precisionTime(view.start)} 至 ${precisionTime(view.start + view.duration)}`}
-              onChange={event => {
+              wheelStep={view.duration / 10} onValueChange={offset => {
                 setFollow(false);
-                setViewOffset(event.target.valueAsNumber);
+                setViewOffset(offset);
               }} />
           </label>}
         </section>

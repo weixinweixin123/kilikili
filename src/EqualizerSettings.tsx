@@ -1,5 +1,6 @@
+import { WheelInput } from './WheelInput';
 import { FieldSelect } from './FieldSelect';
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { RotateCcw } from 'lucide-react';
 import { equalizerBands, equalizerLimitDb, type EqualizerSettings as EqualizerValue } from '../shared/equalizer.mjs';
 import type { AudioOutputs, EqualizerDeviceProfile } from './types';
@@ -10,6 +11,36 @@ const presets = [
   { name: '人声清晰', gains: [-3, -2, -1, 0, 1, 2, 4, 2, 0, -1] },
   { name: '高音增强', gains: [0, 0, 0, 0, 0, 0, 1, 2, 4, 5] },
 ];
+
+function GainCurve({ gains }: { gains: number[] }) {
+  const fill = useId();
+  const height = 2 * equalizerLimitDb;
+  const width = 3 * (gains.length - 1);
+  const y = gains.map(gain => equalizerLimitDb - gain);
+  // Monotone cubic Hermite interpolation. A shared tangent makes joins smooth,
+  // and a flat tangent at each peak prevents overshoot beyond adjacent gains.
+  const slopes = y.map((point, i) => {
+    if (i === 0) return y[1] - point;
+    if (i === y.length - 1) return point - y[i - 1];
+    const a = point - y[i - 1], b = y[i + 1] - point;
+    return a * b > 0 ? 2 * a * b / (a + b) : 0;
+  });
+  let path = `M0 ${y[0]}`;
+  for (let i = 1; i < y.length; i++) {
+    const x = 3 * i;
+    path += ` C${x - 2} ${y[i - 1] + slopes[i - 1] / 3} ${x - 1} ${y[i] - slopes[i] / 3} ${x} ${y[i]}`;
+  }
+  return <svg className="equalizer-curve" aria-hidden="true" viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none">
+    <defs>
+      <linearGradient id={fill} gradientUnits="userSpaceOnUse" x1="0" x2="0" y1="0" y2={height}>
+        <stop stopColor="currentColor" stopOpacity=".22" />
+        <stop offset="1" stopColor="currentColor" stopOpacity="0" />
+      </linearGradient>
+    </defs>
+    <path d={`${path} V${height} H0 Z`} fill={`url(#${fill})`} />
+    <path d={path} fill="none" stroke="currentColor" strokeWidth="2" vectorEffect="non-scaling-stroke" />
+  </svg>;
+}
 
 export function EqualizerSettings({ value: fallback, disabled, onChange: onFallbackChange, outputs, profiles, profilesReady, onDeviceChange }: {
   value: EqualizerValue;
@@ -72,17 +103,17 @@ export function EqualizerSettings({ value: fallback, disabled, onChange: onFallb
           <RotateCcw size={15} />
         </button>
       </div>
-      <div className="equalizer-bands" role="group" aria-label="频段增益">
+      <div className="equalizer-bands" role="group" aria-label="频段增益" aria-disabled={controlsDisabled}>
+        <GainCurve gains={value.gains} />
         {equalizerBands.map((frequency, index) => {
           const label = frequency >= 1000 ? `${frequency / 1000} kHz` : `${frequency} Hz`;
           const gain = value.gains[index];
           const gainLabel = `${gain > 0 ? '+' : ''}${gain} dB`;
           return <label className="equalizer-band" key={frequency}>
-            <span className="equalizer-gain" aria-hidden="true">{gainLabel}</span>
-            <input type="range" aria-label={label} aria-orientation="vertical" aria-valuetext={gainLabel}
+            <span className="equalizer-gain" aria-hidden="true">{gain > 0 ? '+' : ''}{gain}<span> dB</span></span>
+            <WheelInput type="range" aria-label={label} aria-orientation="vertical" aria-valuetext={gainLabel}
               min={-equalizerLimitDb} max={equalizerLimitDb} value={gain} disabled={controlsDisabled}
-              onChange={event => {
-                const nextGain = Number(event.currentTarget.value);
+              onValueChange={nextGain => {
                 onChange({ ...value, gains: value.gains.map((current, i) => i === index ? nextGain : current) });
               }} />
             <span aria-hidden="true">{frequency >= 1000 ? `${frequency / 1000}k` : Math.round(frequency)}</span>

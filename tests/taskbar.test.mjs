@@ -50,6 +50,15 @@ test('native callbacks consult current locks, reset state and disposal rather th
   assert.deepEqual(actions, []);
 });
 
+test('Windows skip buttons keep working between loading and audio capture readiness', () => {
+  const { calls, actions, controller } = fixture();
+  controller.update({ playMode: 'order', locked: true, canPrevious: true, canNext: true });
+  for (const button of calls.at(-1)) button.click();
+  controller.reset(true);
+  for (const button of calls.at(-1)) button.click();
+  assert.deepEqual(actions, ['previous', 'next', 'previous', 'next']);
+});
+
 test('deduplicates timeline polling updates but refreshes after window show', () => {
   const { window, calls, controller } = fixture();
   controller.update({ title: 'One', available: true });

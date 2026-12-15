@@ -2,6 +2,23 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { defaultFontStack, fontChoices, fontStack, normalizeFontFamily } from '../shared/fonts.mjs';
+import { fontPages, normalizePageFonts, isPageFont, resolveFont, normalizeFontWeight } from '../shared/fonts.mjs';
+
+test('page fonts inherit family, weight and scale independently, including explicit system defaults', () => {
+  const pageFonts = normalizePageFonts({ study: { weight: 700 }, lyrics: { family: '', scale: 1.3 },
+    history: { family: 'KaiTi', weight: 300, scale: .8 }, player: { scale: 9, weight: -1 }, bad: { scale: 1 } });
+  assert.deepEqual(Object.keys(pageFonts), fontPages);
+  const settings = { fontFamily: 'Inter', fontScale: 1.1, fontWeight: 500, pageFonts };
+  assert.deepEqual(resolveFont(settings, 'study'), { family: 'Inter', weight: 700, scale: 1.1 });
+  assert.deepEqual(resolveFont(settings, 'lyrics'), { family: '', weight: 500, scale: 1.3 });
+  assert.deepEqual(resolveFont(settings, 'history'), { family: 'KaiTi', weight: 300, scale: .8 });
+  assert.deepEqual(resolveFont(settings, 'player'), resolveFont(settings, 'global'));
+  assert.deepEqual(resolveFont({}, 'popup'), { family: '', weight: 400, scale: 1 });
+  for (const invalid of [100, 250, 350, 900, '500', null]) assert.equal(normalizeFontWeight(invalid), 400);
+  for (const invalid of [{ family: 'bad\nname' }, { weight: 100 }, { scale: .9, style: 'x' }, { scale: 1.001 }, null, []]) {
+    assert.equal(isPageFont(invalid), false);
+  }
+});
 
 const { allowLocalFonts } = createRequire(import.meta.url)('../electron/font-access.cjs');
 

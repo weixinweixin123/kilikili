@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createInspirationDeck, inspirationGeometry, inspirationOrbits, normalizeInspirationStyle } from '../shared/inspiration.mjs';
+import { defaultEffect, isInspirationEffect, normalizeInspiration, createInspirationDeck, inspirationGeometry, inspirationOrbits, normalizeInspirationStyle } from '../shared/inspiration.mjs';
 
 function random(seed = 17) {
   return () => {
@@ -102,4 +102,41 @@ test('orbit tiles keep clear gaps, cover the corners, and keep rendering bounded
       assert.ok(2 * ring.radius * Math.sin(Math.PI / ring.count) > coverSize * Math.SQRT2);
     }
   }
+});
+
+test('custom controls reject invalid effects without dropping settings for other styles', () => {
+  const vertical = { ...defaultEffect, speed: 20, reverse: true };
+  for (const invalid of [{ speed: 301 }, { angle: -46 }, { interval: 5 }, { brightness: NaN },
+    { scale: 100.5 }, { reverse: 1 }, { private: true }]) {
+    const diagonal = { ...defaultEffect, ...invalid };
+    assert.equal(isInspirationEffect(diagonal), false);
+    const saved = normalizeInspiration({ vertical, diagonal, style: 'vertical' });
+    assert.deepEqual(saved.vertical, vertical);
+    assert.deepEqual(saved.diagonal, defaultEffect);
+    assert.notEqual(saved.horizontal, saved.diagonal);
+  }
+});
+
+test('custom layouts preserve gap, direction and coverage across extreme settings', () => {
+  for (const style of ['horizontal', 'vertical', 'diagonal']) {
+    for (const angle of [-45, 0, 45]) for (const depth of [0, 100]) {
+      for (const scale of [65, 160]) for (const gap of [0, 40]) {
+        const effect = { ...defaultEffect, angle, depth, scale, gap, reverse: true, speed: 200 };
+        const g = inspirationGeometry(1920, 1080, style, effect);
+        const pitch = g.coverSize + gap;
+        const cross = g.vertical ? g.planeWidth : g.planeHeight;
+        assert.ok(g.rows.at(-1).offset + g.coverSize >= cross - .001);
+        assert.ok(g.rows.length * 3 * (Math.ceil(g.length / pitch) + 2) < 900);
+        assert.equal(g.rows[0].speed, style === 'diagonal' ? 88 : -52);
+        g.rows.forEach(({ offset }, row) => assert.equal(offset, row * pitch));
+        if (style === 'diagonal') {
+          assert.equal(g.angle, angle);
+          assert.equal(g.tilt === 0, depth === 0);
+        }
+      }
+    }
+  }
+  const small = inspirationOrbits(1000, 700, { ...defaultEffect, scale: 65, gap: 0 });
+  const large = inspirationOrbits(1000, 700, { ...defaultEffect, scale: 160, gap: 40 });
+  assert.ok(large.coverSize > small.coverSize && large.rings.length < small.rings.length);
 });

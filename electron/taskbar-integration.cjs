@@ -1,4 +1,4 @@
-const { app, BrowserWindow, session, ipcMain, nativeTheme, nativeImage, screen, globalShortcut } = require('electron');
+const { app, BrowserWindow, session, ipcMain, nativeTheme, systemPreferences, nativeImage, screen, globalShortcut } = require('electron');
 const path = require('node:path');
 const { createGlobalShortcutController } = require('./global-shortcuts.cjs');
 const { createTaskbarController } = require('./taskbar.cjs');
@@ -13,11 +13,16 @@ async function setupTaskbar({
 }) {
   const taskbarPopup = createTaskbarPopup({
     host: mainWindow, BrowserWindow, screen, preview,
+    motionEnabled: () => {
+      const settings = systemPreferences.getAnimationSettings();
+      return settings.shouldRenderRichAnimation && !settings.prefersReducedMotion;
+    },
     createProbe: createTaskbarHoverProbe, createOrder: createPopupOrderApi,
     url: `${appUrl}#taskbar-popup`, preload: path.join(__dirname, 'taskbar-popup-preload.cjs'),
     theme: popupTheme(taskbarTheme), timing: startupUi?.popupTiming,
     fontFamily: startupUi?.fontFamily, wheelControls: startupUi?.wheelControls,
-    coverGlow: startupUi?.coverGlow?.popup,
+    fontWeight: startupUi?.fontWeight, fontScale: startupUi?.fontScale, popupFont: startupUi?.pageFonts?.popup,
+    accent: startupUi?.accent, coverGlow: startupUi?.coverGlow?.popup, coverGlowStrength: startupUi?.coverGlowStrength,
     hiddenPlaylists: startupUi?.taskbarHiddenPlaylists, layout: popupLayout,
     saveLayout: popupLayoutStore.save,
     dispatch: request => send('taskbar:request', request),
@@ -90,6 +95,9 @@ async function setupTaskbar({
   ipcMain.handle('taskbar-popup:widget', (event, value) =>
     taskbarPopup.isTrusted(event) && taskbarPopup.setWidget(value));
   ipcMain.handle('taskbar-popup:lyrics', (event, sourceKey, songId) => taskbarPopup.requestLyrics(event, sourceKey, songId));
+  ipcMain.on('taskbar-popup:levels', (event, sourceKey, levels) => {
+    if (taskbarPopup.acceptsProgress(event, sourceKey, levels)) send('progress:levels', { sourceKey, levels });
+  });
   ipcMain.handle('taskbar-popup:spectrum', (event, sourceKey, id) => taskbarPopup.startSpectrum(event, sourceKey, id));
   ipcMain.on('taskbar-popup:interacting', (event, value) => {
     if (taskbarPopup.isTrusted(event)) taskbarPopup.setInteracting(value);

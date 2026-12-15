@@ -19,6 +19,13 @@ function registerLibraryIpc({
   });
   handle('library:state:save', (library, base) => librarySync.saveLibrary(library, base));
   handle('library:append-tracks', (id, tracks) => librarySync.appendTracks(id, tracks));
+  handle('library:move-tracks', (source, target, urls) => librarySync.moveTracks(source, target, urls));
+  handle('library:open-song-page', async url => {
+    const { officialSongPage } = await import('../shared/library.mjs');
+    const page = officialSongPage(url);
+    if (!page) throw new Error('无法识别歌曲链接');
+    await shell.openExternal(page);
+  });
   handle('library-sync:status', () => librarySync.status());
   handle('baidu-drive:status', () => baiduDrive.status());
   handle('baidu-drive:configure', async input => {

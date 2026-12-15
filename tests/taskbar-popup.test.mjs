@@ -21,6 +21,16 @@ test('popup only accepts finite named actions with current source identity and i
   assert.deepEqual(normalizePopupAction({ action: 'volume', value: .5 }, { ...state, locked: true }), { action: 'volume', value: .5 });
 });
 
+test('queue skips survive stale popup keys and audio capture setup while source actions remain locked', () => {
+  const connecting = { ...state, playMode: 'shuffle', locked: true };
+  for (const action of ['previous', 'next']) {
+    assert.deepEqual(normalizePopupAction({ action, sourceKey: 'old' }, connecting), { action });
+    assert.equal(normalizePopupAction({ action }, { ...connecting, canNext: false, canPrevious: false }), null);
+  }
+  assert.equal(normalizePopupAction({ action: 'toggle', sourceKey: state.sourceKey }, connecting), null);
+  assert.equal(normalizePopupAction({ action: 'seek', value: 4, sourceKey: state.sourceKey }, connecting), null);
+});
+
 test('collect requires a ready library, available unlocked song and matching source identity', () => {
   const request = { action: 'collect', sourceKey: 'song:1' };
   assert.deepEqual(normalizePopupAction(request, state), request);
@@ -78,7 +88,8 @@ function fixture(t, options = {}) {
     getNativeWindowHandle() { return Buffer.alloc(8); }
     moveTop() { this.raises = (this.raises || 0) + 1; blockers = []; }
     getBounds() { return this.bounds; }
-    showInactive() { this.visible = true; this.emit('show'); }
+    setOpacity(value) { this.opacity = value; (this.samples ??= []).push(value); }
+    showInactive() { this.showOpacity = this.opacity; this.visible = true; this.emit('show'); }
     hide() { this.visible = false; }
     setBackgroundColor(color) { this.color = color; }
     destroy() { this.dead = true; this.emit('closed'); }
@@ -90,7 +101,8 @@ function fixture(t, options = {}) {
   };
   const controller = createTaskbarPopup({
     host, BrowserWindow: Window, url: 'file:///app#taskbar-popup', preload: '/preload',
-    timing: options.timing, layout: options.layout, hiddenPlaylists: options.hiddenPlaylists, coverGlow: options.coverGlow,
+    timing: options.timing, motionEnabled: options.motionEnabled, layout: options.layout, hiddenPlaylists: options.hiddenPlaylists, coverGlow: options.coverGlow,
+    coverGlowStrength: options.coverGlowStrength,
     getAudioFrame: options.getAudioFrame, loadLyrics: options.loadLyrics, platform: options.platform || 'win32',
     saveLayout: async value => { layouts.push(value); },
     ...(options.factoryFailures ? { createProbe: () => {
@@ -121,6 +133,59 @@ function fixture(t, options = {}) {
     ready() { controller.prepare(); windows.at(-1).webContents.emit('did-finish-load'); } };
 }
 
+test('popup fades in once at the taskbar edge, reverses departure and leaves the hit area fixed', t => {
+  const f = fixture(t, { timing: { showDelay: 0, hideDelay: 280 } });
+  f.desktop.button = { x: 680, y: 850, width: 44, height: 50 };
+  f.ready(); f.advance(40);
+  const window = f.windows[0];
+  const bounds = { ...window.bounds };
+  assert.equal(window.showOpacity, 0);
+  assert.equal(f.controller.snapshot().motionEdge, 'bottom');
+  f.advance(80);
+  assert.ok(window.opacity > 0 && window.opacity < 1);
+  f.controller.update({ ...state, sourceKey: 'song:2' });
+  f.advance(120);
+  assert.equal(window.opacity, 1);
+  assert.ok(window.samples.every((value, index) => !index || window.samples[index - 1] <= value));
+  f.desktop.cursor = { x: 10, y: 10 };
+  f.advance(240);
+  assert.equal(f.controller.snapshot().fadingOut, true);
+  const intermediate = window.opacity;
+  assert.ok(intermediate > 0 && intermediate < 1);
+  f.desktop.cursor = { x: 700, y: 700 };
+  f.advance(40);
+  assert.equal(f.controller.snapshot().fadingOut, false);
+  assert.equal(window.visible, true);
+  f.advance(160);
+  assert.equal(window.opacity, 1);
+  assert.deepEqual(window.bounds, bounds);
+  f.desktop.cursor = { x: 10, y: 10 };
+  f.advance(320);
+  assert.equal(window.visible, false);
+  assert.equal(window.opacity, 1);
+  assert.equal(f.controller.snapshot().motionEdge, undefined);
+});
+
+test('explicit hide cancels pending fades, system reduced motion bypasses them on the next show', t => {
+  let enabled = true;
+  const f = fixture(t, { motionEnabled: () => enabled });
+  f.desktop.button = { x: 680, y: 850, width: 44, height: 50 };
+  f.ready(); f.advance(160);
+  const window = f.windows[0];
+  assert.ok(window.opacity > 0 && window.opacity < 1);
+  f.controller.hide();
+  const count = window.samples.length;
+  f.desktop.cursor = { x: 50, y: 100 };
+  f.advance(240);
+  enabled = false;
+  f.desktop.cursor = { x: 700, y: 880 };
+  f.advance(360);
+  assert.equal(window.visible, true);
+  assert.equal(window.showOpacity, 1);
+  assert.equal(window.samples.length, count);
+  assert.equal(f.controller.snapshot().motionEdge, undefined);
+});
+
 test('hover needs both this app native request and taskbar proximity; timeline changes never reopen it', t => {
   const f = fixture(t);
   f.ready();
@@ -139,16 +204,31 @@ test('hover needs both this app native request and taskbar proximity; timeline c
   assert.deepEqual(f.errors, []);
 });
 
+test('popup accent is independent of light and dark mode and survives track updates', t => {
+  const f = fixture(t);
+  f.ready();
+  assert.equal(f.controller.snapshot().accent, 'bilibili');
+  f.controller.setAccent('qqmusic');
+  assert.equal(f.windows[0].messages.at(-1)[1].accent, 'qqmusic');
+  f.controller.update(state);
+  assert.equal(f.controller.snapshot().accent, 'qqmusic');
+});
+
 test('popup glow follows the preference across visibility and song changes without hiding the artwork', t => {
-  const f = fixture(t, { coverGlow: false });
+  const f = fixture(t, { coverGlow: false, coverGlowStrength: 71 });
   f.ready();
   const cover = 'https://p1.music.126.net/blue.jpg';
   f.controller.update({ ...state, cover });
   assert.equal(f.controller.snapshot().coverGlow, false);
+  assert.equal(f.controller.snapshot().coverGlowStrength, 71);
+  f.controller.setCoverGlowStrength(0);
+  assert.equal(f.windows[0].messages.at(-1)[1].coverGlowStrength, 0);
   f.controller.setCoverGlow(true);
   assert.equal(f.windows[0].messages.at(-1)[1].coverGlow, true);
   assert.equal(f.windows[0].visible, false);
   f.controller.thumbnailRequested(); f.advance(120);
+  f.controller.setCoverGlowStrength(200);
+  assert.equal(f.windows[0].messages.at(-1)[1].coverGlowStrength, 200);
   f.controller.setCoverGlow(false);
   const updated = f.windows[0].messages.at(-1)[1];
   assert.equal(updated.coverGlow, false);
@@ -156,6 +236,7 @@ test('popup glow follows the preference across visibility and song changes witho
   assert.equal(updated.time, state.time);
   f.controller.update({ ...state, sourceKey: 'song:2', cover: 'https://p1.music.126.net/green.jpg' });
   assert.equal(f.controller.snapshot().coverGlow, false);
+  assert.equal(f.controller.snapshot().coverGlowStrength, 200);
 });
 
 test('font changes reach visible popup and remain in hidden snapshots without changing playback', t => {
@@ -204,6 +285,7 @@ test('detached popup stays visible, remembers resized geometry, and returns to t
   f.ready(); f.controller.thumbnailRequested(); f.advance(120);
   const popup = f.windows[0];
   assert.equal(popup.options.resizable, true);
+  assert.equal(popup.options.roundedCorners, true);
   assert.equal(popup.bounds.width, 420);
   assert.equal(f.controller.snapshot().widget, 'playlists');
   assert.equal(f.controller.setDetached(true), true);
@@ -515,7 +597,7 @@ test('a crashed popup renderer is recreated with current state and theme', t => 
   assert.equal(f.windows.length, 2);
   f.ready(); f.advance(120);
   assert.equal(f.windows[1].visible, true);
-  assert.equal(f.windows[1].options.backgroundColor, '#202023');
+  assert.equal(f.windows[1].options.backgroundColor, '#19191f');
   assert.equal(f.windows[1].messages.at(-1)[1].fontFamily, 'SimSun');
   assert.equal(f.windows[1].messages.at(-1)[1].theme, 'dark');
   assert.equal(f.windows[1].messages.at(-1)[1].sourceKey, state.sourceKey);
@@ -549,6 +631,7 @@ test('prewarmed popup announces hiding once, then caches updates until reopened'
   assert.equal(f.controller.snapshot().time, 35);
   assert.equal(f.controller.snapshot().volume, .4);
   f.controller.setTheme('dark');
+  assert.equal(window.color, '#19191f');
   assert.equal(f.controller.snapshot().theme, 'dark');
   assert.equal(window.messages.at(-1)[1].theme, 'dark', 'prewarmed renderer updates before showing');
   f.controller.thumbnailRequested(); f.advance(120);
@@ -576,6 +659,28 @@ test('prewarmed popup announces hiding once, then caches updates until reopened'
   assert.equal(window.messages.at(-1)[1].sourceKey, 'song:2');
   assert.equal(window.messages.at(-1)[1].visible, true);
   assert.equal(window.messages.at(-1)[1].time, 50, 'reopening publishes current song rather than stale hidden state');
+});
+
+test('progress can share the analyser with any widget without showing or enabling the popup', async t => {
+  const f = fixture(t, { timing: { enabled: false }, layout: { widget: 'lyrics' }, getAudioFrame: () => ({}) });
+  const playing = { ...state, playing: true, progressSpectrum: true };
+  f.controller.update(playing);
+  const win = f.windows[0];
+  const sender = win.webContents;
+  sender.emit('did-finish-load');
+  const event = { sender, senderFrame: sender.mainFrame };
+  const accepts = (levels = [0, .3, 1]) => f.controller.acceptsProgress(event, state.sourceKey, levels);
+  assert.equal(win.visible, false);
+  assert.equal(f.controller.snapshot().spectrumSourceKey, state.sourceKey);
+  assert.ok(accepts());
+  assert.ok(!f.controller.acceptsProgress(event, 'stale', [0, 0, 0]));
+  assert.ok(!f.controller.acceptsProgress({ ...event, senderFrame: {} }, state.sourceKey, [0, 0, 0]));
+  for (const levels of [[0], [1, Infinity, 0], ['a', 0, 0], [0, 0, -1]]) assert.ok(!accepts(levels));
+  for (const change of [{ muted: true }, { volume: 0 }, { playing: false }, { progressSpectrum: false }]) {
+    f.controller.update({ ...playing, ...change });
+    assert.ok(!accepts());
+    assert.equal(f.controller.snapshot().spectrumSourceKey, '');
+  }
 });
 
 test('spectrum warms up while hidden and grants one local-echo capture for the current source only', async t => {

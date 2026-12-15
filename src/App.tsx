@@ -1,5 +1,6 @@
+import { WheelInput } from './WheelInput';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { ArrowLeft, ArrowUpRight, AudioLines, ChartNoAxesColumn, Clock3, Download, Check, HardDrive, Heart, House, Info, ListPlus, LoaderCircle, ListMusic, MoreHorizontal, Copy, Maximize, MessageCircle, Minus, Music2, PanelTop, Pause, Play, Plus, Settings, Square, RectangleHorizontal, RefreshCcw, Repeat1, RotateCcw, Scissors, Search, Video, SkipBack, SkipForward, Sparkles, Volume2, VolumeX, X } from 'lucide-react';
+import { ArrowLeft, ArrowUpRight, AudioLines, ChartNoAxesColumn, Clock3, Download, FolderOpen, Check, HardDrive, Heart, House, Info, ListPlus, LoaderCircle, ListMusic, MoreHorizontal, Copy, Maximize, MessageCircle, Minus, Music2, PanelTop, Pause, Play, Plus, Settings, Square, RectangleHorizontal, RefreshCcw, Repeat1, RotateCcw, Scissors, Search, Video, SkipBack, SkipForward, Sparkles, Volume2, VolumeX, X } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { KaraokeAudio } from './audio';
 import { SingingRecorder } from './recorder.mjs';
@@ -8,6 +9,7 @@ import { ListeningSurface, PlaylistDialog, PlaylistIconButtons, PlaylistSidebar,
 import { PlaylistBindingsDialog } from './PlaylistBindingsDialog';
 import { PlaylistCleanupDialog } from './PlaylistCleanupDialog';
 import { MultiPlaylistDialog, type PlaylistChoice } from './MultiPlaylistDialog';
+import { PlaylistCustomization } from './PlaylistCustomization';
 import { useMusicLibrary } from './useMusicLibrary';
 import { useEventCallback } from './useEventCallback';
 import { useListeningQueue } from './useListeningQueue';
@@ -21,9 +23,10 @@ import type { StartupSettings, SyncedSettings } from './types';
 import { PlaybackSeekBar } from './SeekBar';
 import { createPlaybackSource } from './playback-source';
 import { TaskbarPlaybackSync } from './TaskbarPlaybackSync';
-import { stepVolume, useRangeWheel } from './useRangeWheel';
+import { stepVolume, useRangeWheel, useWheelTarget, WheelControls } from './useRangeWheel';
 import { NeteasePage, type NeteaseMixDirectory, type NeteasePlayablePlaylist, type NeteasePlaylistAccess } from './NeteasePage';
 import { QQMusicSidebar } from './QQMusicSidebar';
+import { playlistSectionOrder } from '../shared/playlist-sections.mjs';
 import { isPlayMode, PlaybackModeSelect } from './PlaybackModeSelect';
 import { PlaybackRateControl } from './PlaybackRateControl';
 import { SongTrimDialog } from './SongTrimDialog';
@@ -40,7 +43,7 @@ import type { BrowserState, GlobalShortcutAction, NeteaseCollection, PlayMode, P
 
 import { usePreferences } from './usePreferences';
 import { usePlaybackHistory } from './usePlaybackHistory';
-import { useDownloads } from './useDownloads';
+import { useDownloads, RevealAudio } from './useDownloads';
 import { useAudioSettings } from './useAudioSettings';
 import { TabIndicator } from './TabIndicator';
 import { useQQMusic } from './useQQMusic';
@@ -80,9 +83,9 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
   const inform = useCallback((message: string) => setNotice(message), []);
   const fail = useCallback((error: unknown) => inform(error instanceof Error ? error.message.replace(/^Error invoking remote method '[^']+': Error: /, '') : '操作失败，请重试'), [inform]);
   const preferences = usePreferences(initialSettings, fail);
-  const { pageScale, playlistDisplay, trackIndicators, playlistIconButtons, neteaseFullPlaylist,
+  const { pageScale, playlistDisplay, playlistSections, trackIndicators, playlistIconButtons, neteaseFullPlaylist,
     shufflePlaylistTracks, selectOnTrackLocate, reorderAnimation, playlistScrollbar, trackHoverStyle, trackDividers,
-    recentPlaylistsFirst, skipUnavailable, shufflePrevious, wheelControls, coverGlow } = preferences.values;
+    recentPlaylistsFirst, skipUnavailable, shufflePrevious, wheelControls, coverGlow, coverGlowStrength } = preferences.values;
   const [localPlaylistVisit, setLocalPlaylistVisit] = useState(0);
   const [recentPlaylistIds, setRecentPlaylistIds] = useState<string[]>([]);
   const engine = useMemo(() => new KaraokeAudio(), []);
@@ -167,7 +170,10 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
   const {
     audioDownload, downloadedUrls, downloadedVideoUrls, downloadSong, downloadSongs, cancelAudioDownload,
     cacheStats, cacheBusy, refreshCacheStats, clearCache, setCacheLimit,
-  } = useDownloads(inform, fail);
+  } = useDownloads(preferences.values.downloadFormat, inform, fail);
+  const revealAudio = useCallback((track: VideoTrack) => {
+    void bridge?.revealAudio(track).catch(fail);
+  }, [fail]);
   const [footerMenu, setFooterMenu] = useState<{ x: number; y: number } | null>(null);
   const [songTrims, setSongTrims] = useState<Record<string, SongTrim>>();
   const [trimTarget, setTrimTarget] = useState<{ track: VideoTrack; alias?: string; originalDuration: number } | null>(null);
@@ -189,6 +195,7 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
   const layoutState = useRef({ appMode, listenPage, sourceOpen, recordingOverlay, libraryDialog, footerMenu, settingsOpen, inspiration, recognitionOpen });
   layoutState.current = { appMode, listenPage, sourceOpen, recordingOverlay, libraryDialog, footerMenu, settingsOpen, inspiration, recognitionOpen };
   const preferVideo = useRef(true);
+  const changingPresentation = useRef(false);
   const actionId = useRef(0);
   const duration = source.duration || 0;
   const title = source.title || '未选择视频';
@@ -199,11 +206,11 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
   const closeQueue = useCallback(() => setQueueOpen(false), []);
   const closeComments = useCallback(() => setCommentsTarget(null), []);
   const closeLyrics = useCallback(() => { setLyricsTarget(null); setLyricsPresentation('page'); }, []);
-  const openLyrics = useCallback((track: VideoTrack | 'current') => {
+  const openLyrics = useCallback((track: VideoTrack | 'current', mode: Presentation = 'page') => {
     if (track !== 'current' && !hasTrackLyrics(track)) return;
     setSettingsOpen(false); setInspiration(false); setQueueOpen(false); setFooterMenu(null); setCommentsTarget(null);
     setLyricsTarget(track);
-    setLyricsPresentation('page');
+    setLyricsPresentation(mode);
     setPresentation('page');
     void bridge?.presentation('page').catch(fail);
   }, []);
@@ -218,6 +225,8 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
     await refreshCacheStats();
   }, []);
   const library = useMusicLibrary(source, inform);
+  const customizations = useMemo(() => ({ edits: library.library.playlistEdits, save: library.savePlaylistEdit }),
+    [library.library.playlistEdits, library.savePlaylistEdit]);
   const [preferredPlaybackRate, setPreferredPlaybackRate] = useState<number>();
   const [startupWorkspace, setStartupWorkspace] = useState<{ state: WorkspaceState } | { error: unknown }>();
   useEffect(() => {
@@ -255,7 +264,7 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
     qqDirectory, setQQPickerAccount, qqVisiblePlaylistIds, qqVisibleItems, containsQQAccountPlaylist,
     qqAccountId, readQQAccountPlaylist, qqResults, qqSavedPlaylist, qqSearch, openQQMusic, refreshQQMusic,
     qqDirectoryError, qqSyncError, qqAccountSyncing, pinnedQQIds, qqPreferenceError, activeQQPreferences,
-    qqOrderSaving, visibleQQPreview, qqPickerAccount, qqLoading, qqOwnedPlaylist, retryQQDirectory,
+    qqSidebarItems, visibleQQPreview, qqPickerAccount, qqLoading, qqOwnedPlaylist, retryQQDirectory,
     syncQQAccountPlaylists, reorderQQPlaylist, followQQMusic, openQQAccountPlaylist, qqPaginated,
     qqDirectoryReading, showAccountPlaylist, retryQQPreferences,
   } = qq;
@@ -536,7 +545,6 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
   const sidebarPlaylists = useMemo(() => recentPlaylistsFirst
     ? sortRecentlyPlayedPlaylists(library.library.playlists, recentPlaylistIds) : library.library.playlists,
   [library.library.playlists, recentPlaylistsFirst, recentPlaylistIds]);
-  const qqPlaylists = useMemo(() => sidebarPlaylists.filter(list => qqMusicPlaylistId(list.id)), [sidebarPlaylists]);
   const localPlaylists = useMemo(() => sidebarPlaylists.filter(list => !qqMusicPlaylistId(list.id)), [sidebarPlaylists]);
   const sidebarWithHistory = useMemo(() => [historyPlaylist, ...localPlaylists], [historyPlaylist, localPlaylists]);
   const recentNeteaseIds = useMemo(() => recentPlaylistsFirst
@@ -583,6 +591,7 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
     return track && applyTrackEdits(track, trackEdits);
   }, [queueTrack, matchedTrack, currentUrl, liveTrack?.title, liveTrack?.artist, liveTrack?.duration, liveTrack?.cover, trackEdits]);
   const listeningTitle = listeningTrack?.title || '未选择歌曲';
+  const qualityLabel = source.available && source.url === listeningTrack?.url && !listening.loading ? source.streamQuality : undefined;
   async function locatePlayingTrack() {
     if (!library.ready || !listeningTrack) return;
     const originId = (listening.queue && queuePlaylistOrigin(listening.queue)?.id) || listening.queue?.playlistId;
@@ -663,12 +672,12 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
   const taskbarPlayMode = appMode === 'listen' ? listening.playMode : null;
   const taskbarPlaylists = useMemo(() => library.ready
     ? sortRecentlyPlayedPlaylists([
-      ...library.library.playlists.filter(list => !qqVisiblePlaylistIds.has(list.id))
+      ...localPlaylists
         .map(list => ({ id: list.id, name: list.name, count: list.tracks.length })),
       ...neteaseTaskbarCollections.map(list => ({ id: `netease:${list.id}`, name: list.name, count: list.count })),
-      ...qqVisibleItems.map(item => ({ id: `qqmusic-${item.id}`, name: item.name, count: item.count })),
+      ...qqSidebarItems.map(item => ({ id: `qqmusic-${item.id}`, name: item.name, count: item.count })),
     ], recentPlaylistsFirst ? recentPlaylistIds : []) : [],
-  [library.ready, library.library.playlists, neteaseTaskbarCollections, qqVisibleItems, qqVisiblePlaylistIds, recentPlaylistsFirst, recentPlaylistIds]);
+  [library.ready, localPlaylists, neteaseTaskbarCollections, qqSidebarItems, recentPlaylistsFirst, recentPlaylistIds]);
   const taskbarPlaylistId = listening.queue?.playlistId || '';
   const taskbarAction = useRef<(action: TaskbarAction) => void>(() => {});
   const taskbarRequest = useRef<(request: TaskbarRequest) => Promise<boolean>>(async () => false);
@@ -781,7 +790,10 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
     };
   });
   useEffect(() => bridge?.onTaskbarRequest(request => taskbarRequest.current(request)), []);
+  const [vinylSpectrum, setVinylSpectrum] = useState(false);
+  const progressSpectrum = preferences.values.progressMotion === 'wave' || preferences.values.progressMotion === 'aurora';
   const taskbarState = useMemo<TaskbarState>(() => ({
+    progressSpectrum: progressSpectrum || vinylSpectrum,
     title: taskbarTitle, cover: taskbarCover, playing, available: taskbarAvailable,
     canPrevious: taskbarCanSkip, canNext: taskbarCanSkip, canCollect: taskbarCanCollect, locked: taskbarLocked,
     artist: taskbarArtist, duration: transportDuration, volume, muted, loading: switchingTrack,
@@ -789,7 +801,7 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
     audioReady: audioSettingsReady, sourceKey: taskbarSourceKey, playMode: taskbarPlayMode,
     lyricSongId: taskbarLyricSongId,
     playlists: appMode === 'listen' ? taskbarPlaylists : [], playlistId: taskbarPlaylistId,
-  }), [taskbarTitle, taskbarCover, playing, taskbarAvailable, taskbarCanSkip, taskbarCanCollect, taskbarLocked,
+  }), [progressSpectrum, vinylSpectrum, taskbarTitle, taskbarCover, playing, taskbarAvailable, taskbarCanSkip, taskbarCanCollect, taskbarLocked,
     taskbarArtist, transportDuration, trimStart, volume, muted, audioSettingsReady, taskbarSourceKey, taskbarPlayMode, switchingTrack,
     appMode, taskbarPlaylists, taskbarPlaylistId, taskbarLyricSongId]);
 
@@ -899,7 +911,8 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
   }, [sourceOpen, recognitionOpen, searchMenuOpen, playModeMenuOpen, playbackRateMenuOpen, recordingOverlay, recordingPage, libraryDialog, footerMenu, trimTarget, settingsOpen, queueOpen, commentsOpen, source.loaded, opening, appMode, listenPage, browser.active, inspiration, lyricsOpen, pageScale]);
 
   useEffect(() => {
-    if (!bridge || lyricsOpen || browser.active || source.cached || source.downloaded || source.audioOnly || !isWebVideoTrack(source.url) || !preferVideo.current || !sourceOpen || !source.available ||
+    // An explicit cover or toolbar request owns the transition, including cached video handoff.
+    if (!bridge || changingPresentation.current || lyricsOpen || browser.active || source.cached || source.downloaded || source.audioOnly || !isWebVideoTrack(source.url) || !preferVideo.current || !sourceOpen || !source.available ||
         (appMode === 'listen' && listenPage !== 'video')) return;
     let active = true;
     void bridge.presentation('stage').then(mode => { if (active) setPresentation(mode); }).catch(fail);
@@ -907,7 +920,8 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
   }, [sourceOpen, source.available, source.url, source.cached, source.downloaded, source.audioOnly, appMode, listenPage, browser.active, lyricsOpen]);
 
   async function changePresentation(next: Presentation) {
-    if (displayBusy) return;
+    if (changingPresentation.current) return;
+    changingPresentation.current = true;
     setInspiration(false);
     setLyricsTarget(null);
     preferVideo.current = next !== 'page';
@@ -919,7 +933,7 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
       }
       if (bridge) setPresentation(await bridge.presentation(next, true));
     } catch (error) { fail(error); }
-    finally { setDisplayBusy(false); }
+    finally { changingPresentation.current = false; setDisplayBusy(false); }
   }
 
   async function openSource(text: string, accompaniment = true, resumeAt?: number, provider?: 'bilibili' | 'douyin') {
@@ -1074,10 +1088,10 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
       if (tracks.length) await library.addMany(playlistId, tracks);
     } catch (error) { fail(error); }
   }
-  async function revealPlayback() {
+  async function revealPlayback(mode: Presentation = preferVideo.current ? 'stage' : 'page') {
     if (!source.available || listening.loading) return;
     setQueueOpen(false);
-    await changePresentation(preferVideo.current ? 'stage' : 'page');
+    await changePresentation(mode);
   }
 
   const onPlaylistPlay = useEventCallback((index?: number) => playPlaylist(displayedPlaylist, index));
@@ -1183,6 +1197,10 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
   const onTrashRestore = useEventCallback((ids: string[]) => {
     try { library.restore(ids); } catch (error) { fail(error); }
   });
+  const pitchWheel = useWheelTarget<HTMLDivElement>(direction => {
+    const next = pitch + direction;
+    if (Math.abs(next) <= 12) changePitch(next);
+  }, wheelControls);
   const pitchLabel = pitch === 0 ? '原调' : `${pitch > 0 ? '+' : ''}${pitch}`;
   const windowButtons = <>
     <button type="button" aria-label="最小化" title="最小化" onClick={() => void bridge?.minimizeWindow().catch(fail)}><Minus size={15} strokeWidth={1.6} /></button>
@@ -1191,21 +1209,22 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
     </button>
     <button type="button" className="window-close" aria-label="关闭窗口" title="关闭窗口" onClick={() => void bridge?.closeWindow().catch(fail)}><X size={17} strokeWidth={1.6} /></button>
   </>;
-  return <div className={`app ${appMode === 'listen' ? 'listen-mode' : ''} ${queueOpen && appMode === 'listen' ? 'queue-open' : ''} ${commentsOpen ? 'comments-open' : ''} ${lyricsOpen ? 'lyrics-open' : ''} ${effectiveLyricsPresentation !== 'page' ? 'lyrics-expanded' : ''} ${inspiration ? 'inspiration-mode' : ''} ${settingsOpen ? 'settings-open' : ''} ${recordingPage ? 'recording-page' : ''}`}
+  return <PlaylistCustomization.Provider value={customizations}><WheelControls.Provider value={wheelControls}><RevealAudio.Provider value={bridge ? revealAudio : null}><div className={`app ${appMode === 'listen' ? 'listen-mode' : ''} ${queueOpen && appMode === 'listen' ? 'queue-open' : ''} ${commentsOpen ? 'comments-open' : ''} ${lyricsOpen ? 'lyrics-open' : ''} ${effectiveLyricsPresentation !== 'page' ? 'lyrics-expanded' : ''} ${inspiration ? 'inspiration-mode' : ''} ${settingsOpen ? 'settings-open' : ''} ${recordingPage ? 'recording-page' : ''}`}
     data-track-hover={trackHoverStyle} data-track-dividers={trackDividers} data-playlist-scrollbar={playlistScrollbar}>
-    <ListeningSurface active={appMode === 'listen' && !settingsOpen && !inspiration} lyrics={lyricsTrack} glow={surfaceGlow}>
+    <ListeningSurface active={appMode === 'listen' && !settingsOpen && !inspiration} lyrics={lyricsTrack}
+      glowStrength={surfaceGlow ? coverGlowStrength : 0}>
     {bridge && <TaskbarPlaybackSync state={taskbarState} clock={playback.clock} restoredTime={restoredPlayback?.time} />}
     <main className="recording-workspace" aria-label="录音编辑" hidden={!recordingPage} ref={setRecordingEditorTarget} />
     <aside className="sidebar" aria-label="操作区">
       <div className="sidebar-scroll">
         <section className="pitch-section" aria-label="升降调">
           <div className="section-heading"><h2>升降调</h2><IconButton icon={RotateCcw} label="恢复原调" disabled={pitch === 0} onClick={() => changePitch(0)} /></div>
-          <div className="pitch-stepper">
+          <div ref={pitchWheel} className="pitch-stepper">
             <IconButton icon={Minus} label="降低一个半音" disabled={pitch <= -12} onClick={() => changePitch(pitch - 1)} />
             <output className={`pitch-readout ${pitch === 0 ? 'original' : ''}`} aria-live="polite">{pitchLabel}</output>
             <IconButton icon={Plus} label="升高一个半音" disabled={pitch >= 12} onClick={() => changePitch(pitch + 1)} />
           </div>
-          <input className="pitch-range" aria-label="伴奏半音" type="range" min="-12" max="12" step="1" value={pitch} onChange={(e) => changePitch(Number(e.target.value))} />
+          <WheelInput className="pitch-range" aria-label="伴奏半音" type="range" min="-12" max="12" step="1" value={pitch} onValueChange={changePitch} />
           <div className="range-labels"><span>-12</span><span>半音</span><span>+12</span></div>
           <div className="preset-row" role="group" aria-label="常用调号">{[-2, -1, 0, 1, 2].map((value) =>
             <button key={value} aria-pressed={pitch === value} onClick={() => changePitch(value)}>{value === 0 ? '原调' : `${value > 0 ? '+' : ''}${value}`}</button>)}</div>
@@ -1258,20 +1277,18 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
           reorderAnimation={reorderAnimation}
           onReorder={onPlaylistReorder} onAddTracks={onPlaylistAdd} onTrashTracks={onPlaylistTrash}
           onSelect={onPlaylistSelect} onCreate={onPlaylistCreate} />
-        <div ref={setNeteaseSidebar} />
-        <QQMusicSidebar playlists={qqPlaylists} selectedId={listenPage === 'qqmusic' ? qqSavedPlaylist?.id ?? '' : ''}
+        {playlistSectionOrder(playlistSections).filter(provider => playlistSections[provider]).map(provider =>
+          provider === 'netease' ? <div key={provider} ref={setNeteaseSidebar} /> :
+          <QQMusicSidebar key={provider}
           displayMode={playlistDisplay.netease} reorderAnimation={reorderAnimation} playCounts={playlistPlayCounts} ready={library.ready}
-          directory={qqDirectory} directoryError={qqDirectoryError || qqSyncError} syncing={qqAccountSyncing} visibleItems={qqVisibleItems}
+          directory={qqDirectory} directoryError={qqDirectoryError || qqSyncError} syncing={qqAccountSyncing} visibleItems={qqSidebarItems}
           pinnedIds={pinnedQQIds}
-          preferencesError={qqPreferenceError} preferencesReady={Boolean(activeQQPreferences)} orderReady={Boolean(activeQQPreferences) && !qqOrderSaving}
-          onlineSelectedId={listenPage === 'qqmusic' ? qqSearch?.playlistId : undefined}
+          preferencesError={qqPreferenceError} preferencesReady={Boolean(activeQQPreferences)} orderReady={qqAccountId ? Boolean(activeQQPreferences) : library.ready}
+          managing={Boolean(qqPickerAccount && listenPage === 'qqmusic')}
+          onlineSelectedId={listenPage === 'qqmusic' ? qqSearch?.playlistId || qqMusicPlaylistId(qqSavedPlaylist?.id) : undefined}
           hasPublicPreview={Boolean(visibleQQPreview)}
-          moveSource={listenPage === 'qqmusic' && !qqPickerAccount && !qqLoading && qqOwnedPlaylist && qqResults &&
-            !qqResults.partial ? { id: qqOwnedPlaylist.id, playlistId: qqResults.id } : undefined}
-          onMoveTracks={(targetId, tracks) => { if (qqOwnedPlaylist) setLibraryDialog({
-            type: 'cloud-move', provider: 'qqmusic', account: qqAccountId, id: qqOwnedPlaylist.id,
-            name: qqOwnedPlaylist.name, targetId, tracks,
-          }); }}
+          moveSource={listenPage === 'qqmusic' && !qqPickerAccount && !qqLoading && qqOwnedPlaylist && qqResults
+            ? { id: qqOwnedPlaylist.id, name: qqOwnedPlaylist.name, playlistId: qqResults.id } : undefined}
           onDirectoryRetry={qqDirectoryError ? retryQQDirectory : syncQQAccountPlaylists}
           onPreferencesRetry={retryQQPreferences} onReorder={reorderQQPlaylist} onDialog={setLibraryDialog}
           onManage={() => { setSettingsOpen(false); if (listenPage !== 'qqmusic') openQQMusic(); setQQPickerAccount(qqAccountId); }}
@@ -1279,7 +1296,7 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
           onBrowse={() => openQQMusic()} onSelect={onPlaylistSelect} onFollow={followQQMusic} onOnlineSelect={openQQAccountPlaylist}
           onLogin={() => void bridge?.qqMusicLogin().catch(fail)} onLogout={async () => {
             try { await bridge?.qqMusicLogout(); } catch (error) { fail(error); }
-          }} onSync={syncQQAccountPlaylists} />
+          }} onSync={syncQQAccountPlaylists} />)}
       </div>
     </aside>
 
@@ -1378,7 +1395,8 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
     {inspiration && inspirationPlaylist && <main className="inspiration-workspace" aria-label="灵感模式" tabIndex={-1}>
       <Suspense fallback={null}>
         <InspirationView key={inspirationPlaylist.id} tracks={inspirationTracks} activeUrl={listeningTrack?.url || ''} playing={playing}
-          glow={coverGlow.inspiration}
+          settings={preferences.values.inspiration} onChange={value => void preferences.change('inspiration', value)}
+          glowStrength={coverGlow.inspiration ? coverGlowStrength : 0}
           disabled={!library.ready} onPlay={index => {
             if (listenPage === 'netease') onNeteasePlay(inspirationPlaylist, index);
             else if (listenPage === 'qqmusic' && qqPaginated) playQQPlaylist(inspirationPlaylist, true, index);
@@ -1388,7 +1406,7 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
     </main>}
 
     <PlaylistIconButtons.Provider value={playlistIconButtons}>
-    <main className="listen-workspace" aria-label="听歌区">
+    <main className="listen-workspace" aria-label="听歌区" data-font-page={listenPage === 'playlist' && historySelected ? 'history' : listenPage}>
       {(appMode === 'listen' || neteaseMounted || taskbarPlaylistSettingsOpen) && <NeteasePage search={neteaseSearch} active={appMode === 'listen' && listenPage === 'netease'} activeUrl={listeningTrack?.url || ''} ready={library.ready}
           enabled={appMode === 'listen' || taskbarPlaylistSettingsOpen} sidebarTarget={neteaseSidebar}
           onOpen={onNeteaseOpen}
@@ -1444,7 +1462,13 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
         </section>)}
       {lyricsTrack && <Suspense fallback={null}><LyricsPage key={lyricsTrack.url} track={lyricsTrack} clock={playback.clock}
         study={lyricStudy} onStudyChange={changeLyricStudy}
-        isCurrent={lyricsTrack.url === listeningTrack?.url}
+        onPlayLine={line => listening.playStudyLine(lyricsTrack, line)} onStopLine={listening.stopStudyLine}
+        playingLine={source.url === lyricsTrack.url ? source.studyLine : undefined}
+        isCurrent={lyricsTrack.url === listeningTrack?.url} playing={playing}
+        vinylEffect={preferences.values.vinylEffect} onVinylEffectChange={value => void preferences.change('vinylEffect', value)}
+        spectrumKey={taskbarSourceKey} onVinylSpectrum={setVinylSpectrum}
+        vinylRotation={preferences.values.vinylRotation}
+        onVinylRotationChange={value => void preferences.change('vinylRotation', value)}
         canSeek={source.available && source.url === lyricsTrack.url && !listening.loading}
         favorite={Boolean(library.library.playlists.find(item => item.id === 'favorites')?.tracks.some(track => track.url === lyricsTrack.url))}
         actionsDisabled={!library.ready} onFavorite={() => library.toggleFavorite(lyricsTrack)}
@@ -1461,7 +1485,7 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
       keepMixedQueue={keepMixedQueue} onKeepMixedQueueChange={changeMixedQueuePick}
       onPlay={onQueuePlay} onNext={onQueueNext}
       onRemove={onQueueRemove} onReorder={onQueueReorder} onClose={closeQueue} />}
-    {commentsTrack && <CommentsPanel key={commentsTrack.url} url={commentsTrack.url} title={commentsTrack.title} onClose={closeComments}
+    {commentsTrack && <CommentsPanel key={commentsTrack.url} url={commentsTrack.url} title={commentsTrack.title} artist={commentsTrack.artist} cover={commentsTrack.cover} onClose={closeComments}
       onTotal={showingCurrentComments ? updateCurrentCommentTotal : undefined} />}
 
     <footer className="transport">
@@ -1470,11 +1494,11 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
           aria-label={hasTrackLyrics(listeningTrack) ? lyricsOpen ? '返回歌曲列表' : '查看当前歌曲歌词' : listenPage === 'video' ? '返回歌单' : '返回正在播放的视频'}
           title={hasTrackLyrics(listeningTrack) ? lyricsOpen ? '返回歌曲列表' : '查看当前歌曲歌词' : listenPage === 'video' ? '返回歌单' : '返回正在播放的视频'}
           disabled={listening.loading || displayBusy || (!isWebVideoTrack(listeningTrack) && !hasTrackLyrics(listeningTrack)) || (!hasTrackLyrics(listeningTrack) && listenPage !== 'video' && !source.available)} onClick={() => {
-            if (hasTrackLyrics(listeningTrack)) { if (lyricsOpen) closeLyrics(); else openLyrics('current'); return; }
+            if (hasTrackLyrics(listeningTrack)) { if (lyricsOpen) closeLyrics(); else openLyrics('current', preferences.values.coverPresentation.lyrics); return; }
             setLyricsTarget(null);
             setInspiration(false);
             if (listenPage === 'video') { setQueueOpen(false); setListenPage('playlist'); }
-            else void revealPlayback();
+            else void revealPlayback(preferences.values.coverPresentation.video);
           }}>
           {listeningTrack?.cover ? <img src={listeningTrack.cover} alt="" referrerPolicy="no-referrer" /> : <Music2 size={20} />}
         </button> : <span className={`track-art ${playing ? 'is-playing' : ''}`}>
@@ -1484,7 +1508,8 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
           ? <button type="button" className="now-playing-title" aria-label="定位正在播放的歌曲" title={`定位正在播放的歌曲：${listeningTitle}`}
             disabled={!listeningTrack || !library.ready} onClick={() => void locatePlayingTrack()}>{listeningTitle}</button>
           : <strong title={restoredPlayback?.track.title || title}>{restoredPlayback?.track.title || displayTitle}</strong>}
-          {appMode === 'listen' && (listeningTrack?.artist || source.cached || source.downloaded || source.localFile) && <small title={listeningTrack?.artist}>
+          {appMode === 'listen' && (listeningTrack?.artist || qualityLabel || source.cached || source.downloaded || source.localFile) && <small title={listeningTrack?.artist}>
+            {qualityLabel && <span className="stream-quality" title={`当前音源 · ${qualityLabel}`}>{qualityLabel}</span>}
             {listeningTrack?.artist}{source.downloaded
               ? trackIndicators.download && <span className="cache-indicator" role="img" aria-label="已下载歌曲播放" title="已下载歌曲播放"><Check size={12} /></span>
               : source.localFile ? <span className="cache-indicator" role="img"
@@ -1518,7 +1543,9 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
         <PlaybackRateControl rate={preferredPlaybackRate ?? source.rate ?? 1} disabled={!bridge || recordingActive} wheelEnabled={wheelControls}
           onChange={changePlaybackRate} onOpenChange={setPlaybackRateMenuOpen} />
       </div>
-      <PlaybackSeekBar key={taskbarSourceKey} clock={playback.clock} restoredTime={restoredPlayback?.time}
+      <PlaybackSeekBar spectrumKey={progressSpectrum ? taskbarSourceKey : undefined}
+        motion={playing ? preferences.values.progressMotion : 'off'}
+        key={taskbarSourceKey} clock={playback.clock} restoredTime={restoredPlayback?.time}
         timeOffset={trimStart} duration={transportDuration}
         displayDuration={transportDuration || (appMode === 'listen' ? listeningTrack?.duration : 0) || 0}
         disabled={!transportDuration || switchingTrack || recordingActive} wheelEnabled={wheelControls} onSeek={seekTransport} />
@@ -1564,7 +1591,7 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
       <div className="audio-export-detail">
         <strong title={audioDownload.title}>{audioDownload.title}</strong>
         <span>{audioDownload.queue ? `${audioDownload.queue.index}/${audioDownload.queue.total} · ` : ''}{audioDownload.canceling ? '正在取消' : audioDownload.phase === 'resolving' ? '正在获取音轨' :
-          audioDownload.phase === 'saving' ? '正在保存' : `正在下载 · ${audioDownload.total > 0 ? `${Math.min(100, Math.floor(audioDownload.received / audioDownload.total * 100))}% · ` : ''}${(audioDownload.received / 1048576).toFixed(1)} MB`}</span>
+          audioDownload.phase === 'converting' ? '正在转换格式' : audioDownload.phase === 'saving' ? '正在保存' : `正在下载 · ${audioDownload.total > 0 ? `${Math.min(100, Math.floor(audioDownload.received / audioDownload.total * 100))}% · ` : ''}${(audioDownload.received / 1048576).toFixed(1)} MB`}</span>
         <progress aria-label="音频下载进度" max={audioDownload.total || 1} value={audioDownload.total ? audioDownload.received : undefined} />
       </div>
       <button className="icon-button" title="取消歌曲下载" aria-label="取消歌曲下载" disabled={audioDownload.canceling} onClick={cancelAudioDownload}><X size={16} /></button>
@@ -1600,13 +1627,17 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
         qqError={qqDirectoryError || qqPreferenceError}
         onRetry={retryMixDirectory} onRetryQQ={retryQQDirectory} onPlay={onMultiPlaylistPlay} onClose={closeLibraryDialog} />
       : <PlaylistDialog dialog={libraryDialog} playlists={localPlaylists} onClose={closeLibraryDialog}
-        onCreate={library.create} onRename={library.rename} onRenameTrack={library.renameTrack} onRenameArtist={library.renameArtist} onDelete={library.remove} onEmptyTrash={library.emptyTrash} onAdd={library.add} onAddMany={library.addMany} onNotice={setNotice} />)}
+        onQQTrackRemoval={qq.confirmQQTrackRemoval}
+        onCreate={library.create} onRename={library.rename} onRenameTrack={library.renameTrack} onRenameArtist={library.renameArtist} onDelete={library.remove} onEmptyTrash={library.emptyTrash} onAdd={library.add} onAddMany={library.addMany} onMoveTracks={library.moveTracks} onNotice={setNotice} />)}
     {footerMenu && listeningTrack && <ActionMenu position={{ ...footerMenu, above: true }} onClose={closeFooterMenu} actions={[
       { label: '加入其他歌单', icon: ListPlus, run: collectCurrent },
       { label: '裁剪歌曲', icon: Scissors, disabled: !songTrims || switchingTrack || !(playbackDuration >= 1),
         run: () => setTrimTarget({ track: listeningTrack, originalDuration: playbackDuration,
           alias: source.requestedUrl !== listeningTrack.url && source.resolvedUrl === listeningTrack.url
             ? source.requestedUrl : listeningTrack.aliases?.find(url => Boolean(songTrims?.[url])) }) },
+      ...(bridge && (!isWebVideoTrack(listeningTrack) || downloadedUrls.has(listeningTrack.url)) ? [
+        { label: '打开文件位置', icon: FolderOpen, run: () => revealAudio(listeningTrack) },
+      ] : []),
       ...(hasTrackLyrics(listeningTrack) ? [{ label: '查看歌词', icon: Music2, run: () => openLyrics('current') }] : []),
       ...(listeningTrack.kind === 'netease' || listeningTrack.kind === 'qqmusic' ? [
         { label: listeningTrack.kind === 'netease' ? '查看网易云评论' : '查看 QQ 音乐评论', icon: MessageCircle, run: () => openComments('current') },
@@ -1627,5 +1658,5 @@ export function App({ initialSettings, initialNotice = '' }: { initialSettings: 
         setSongTrims(trims);
         inform(trim ? '已保存歌曲裁剪' : '已恢复完整播放');
       }} />}
-  </div>;
+  </div></RevealAudio.Provider></WheelControls.Provider></PlaylistCustomization.Provider>;
 }

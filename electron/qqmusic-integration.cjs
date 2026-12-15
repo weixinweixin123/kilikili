@@ -39,7 +39,7 @@ async function setupQQMusic({
         return qqMusicAccount.collections(true);
       }).catch(() => {});
     } });
-  handle('qqmusic:account', qqMusicAccount.account);
+  handle('qqmusic:account', details => qqMusicAccount.account(details === true));
   handle('qqmusic:login', qqMusicAccount.login);
   handle('qqmusic:directory', force => qqMusicAccount.collections(force === true));
   handle('qqmusic:sync-account-playlists', () =>
@@ -62,7 +62,7 @@ async function setupQQMusic({
   }
   handle('qqmusic:account-playlist', async (account, id, force) => {
     if (force !== true) return qqMusicAccount.playlist(account, id);
-    return qqMusicRefresh.syncAccountPlaylist(id, shouldContinue => qqMusicAccount.playlist(account, id, true, shouldContinue));
+    return qqMusicRefresh.syncAccountPlaylist(id, shouldContinue => qqMusicAccount.refreshPlaylist(account, id, shouldContinue));
   });
   const syncQQMusicEdit = async (ids, edit) => {
     const remaining = new Set(ids.filter(Boolean));

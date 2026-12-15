@@ -176,11 +176,13 @@ function createNeteaseRefresh({ filePath, service, loadMinutes, onAccount = () =
     }
     return fetchKey(key);
   }
-  async function playlist(input, page = 1, all = false, force = false) {
+  async function playlist(input, page = 1, all = false, force = false, pinnedUrl = '') {
     await load();
     const { neteasePlaylistId } = await schema;
     const id = neteasePlaylistId(input);
     if (!id) throw new Error('请输入有效的网易云歌单链接或 ID');
+    // A customized page cannot replace the shared, original-order page cache.
+    if (!all && pinnedUrl && (await schema).neteaseSongId(pinnedUrl)) return service.playlist(id, pageNumber(page), false, pinnedUrl);
     if (all && !profile) return service.playlist(id, page, true);
     page = all ? 1 : pageNumber(page);
     const key = `${all ? 'f' : 'p'}:${id}:${page}`, cached = entries.get(key);

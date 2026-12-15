@@ -157,6 +157,24 @@ test('read-only NetEase database matches moved files only with matching basename
   const miss = await scanNeteaseLocal({ defaults: [f.directory], database });
   assert.equal(miss.records[0].id, '', 'stale database cannot assign an unrelated ID');
 });
+test('successive online tracks never queue behind an unfinished local library scan', async t => {
+  const f = await fixture();
+  const workers = [];
+  class SlowWorker extends EventEmitter {
+    constructor() { super(); workers.push(this); }
+    async terminate() {}
+  }
+  const service = createNeteaseLocalLibrary({ filePath: f.index, WorkerClass: SlowWorker });
+  t.after(async () => {
+    workers[0]?.emit('message', { result: { scannedAt: Date.now(), scanVersion: SCAN_VERSION } });
+    await service.dispose();
+  });
+  for (const item of [track, qqTrack, track]) {
+    assert.equal(await service.find(item, { backgroundScan: true }), null);
+    assert.equal((await service.status()).scanning, true);
+  }
+  assert.equal(workers.length, 1);
+});
 test('worker index survives recreation, validates files at playback and never deletes downloads', async () => {
   const f = await fixture();
   const workers = [];

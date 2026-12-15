@@ -1,5 +1,7 @@
+import { useWheelTarget } from './useRangeWheel';
+import { WheelInput } from './WheelInput';
 import { useEffect, useRef, useState } from 'react';
-import { ArrowUpRight, Check, Circle, Copy, Eraser, Hand, Highlighter, Lasso, Minus, PenLine, Pipette,
+import { ArrowUpRight, MousePointer2, Scissors, Circle, Copy, Eraser, Hand, Highlighter, Lasso, Minus, PenLine, Pipette,
   Redo2, Settings2, Shapes, Trash2, Type, Undo2, ZoomIn, ZoomOut } from 'lucide-react';
 
 export const inkTools = [
@@ -11,7 +13,7 @@ export const inkTools = [
   ['lasso', '套索', Lasso, '点选或圈选，方向键微调，按住 Shift 移动 10 像素'],
   ['text', '文字', Type, '点击编辑，拖动移位'],
 ] as const;
-export type Tool = typeof inkTools[number][0];
+export type StudyTool = 'read' | 'break' | typeof inkTools[number][0];
 export type Brush = 'pen' | 'marker' | 'text' | 'shape';
 const shapes = [['line', '直线', Minus], ['arrow', '箭头', ArrowUpRight], ['oval', '椭圆', Circle]] as const;
 export type Shape = typeof shapes[number][0];
@@ -53,14 +55,15 @@ export function useInkPreferences() {
   return { prefs, update: (value: Partial<Preferences>) => setPrefs(current => ({ ...current, ...value })) };
 }
 
-export function InkToolbar({ tool, select, prefs, update, canUndo, canRedo, travel, selection, onColor, onScale, onCopy, onDelete, onDone }: {
-  tool: Tool; select(tool: Tool): void; prefs: Preferences; update(value: Partial<Preferences>): void;
+export function InkToolbar({ tool, select, prefs, update, canUndo, canRedo, travel, selection, onColor, onScale, onCopy, onDelete, ready }: {
+  tool: StudyTool; select(tool: StudyTool): void; prefs: Preferences; update(value: Partial<Preferences>): void;
   canUndo: boolean; canRedo: boolean; travel(back: boolean): void; selection: number;
-  onColor(color: string): void; onScale(factor: number): void; onCopy(): void; onDelete(): void; onDone(): void;
+  onColor(color: string): void; onScale(factor: number): void; onCopy(): void; onDelete(): void; ready: boolean;
 }) {
   const [open, setOpen] = useState(false);
+  const scaleWheel = useWheelTarget<HTMLButtonElement>(direction => onScale(direction > 0 ? 1.15 : 1 / 1.15));
   const bar = useRef<HTMLDivElement>(null);
-  const brush = tool === 'eraser' || tool === 'lasso' || tool === 'hand' ? null : tool;
+  const brush = tool === 'read' || tool === 'break' || tool === 'eraser' || tool === 'lasso' || tool === 'hand' ? null : tool;
   const color = brush ? prefs[brush].color : '';
   const size = brush ? prefs[brush].size : 0;
   function changeColor(value: string) {
@@ -85,29 +88,36 @@ export function InkToolbar({ tool, select, prefs, update, canUndo, canRedo, trav
       document.removeEventListener('keydown', escape, true);
     };
   }, [open]);
-  const tuning = brush || tool === 'eraser';
+  const tuning = brush || tool === 'eraser' || selection > 0;
+  useEffect(() => { setOpen(false); }, [tool]);
+  useEffect(() => { if (selection > 0) setOpen(true); }, [selection]);
   function toggle(key: 'straight' | 'markerOnly' | 'autoReturn' | 'partial', title: string) {
     return <button className="ink-option" aria-pressed={prefs[key]} onClick={() => update({ [key]: !prefs[key] })}>
       {title}<span /></button>;
   }
-  return <div ref={bar} className="ink-bar" role="toolbar" aria-label="自由批注工具">
-    <div className="ink-history">
-      <button title="撤销 Ctrl+Z" aria-label="撤销" disabled={!canUndo} onClick={() => travel(true)}><Undo2 size={17} /></button>
-      <button title="重做 Ctrl+Y" aria-label="重做" disabled={!canRedo} onClick={() => travel(false)}><Redo2 size={17} /></button>
+  return <div ref={bar} className="ink-bar" role="toolbar" aria-label="学唱工具">
+    <div className="ink-study">
+      <button aria-label="点读" title="点读单词 · Esc 返回点读" aria-pressed={tool === 'read'}
+        onClick={() => select('read')}><MousePointer2 size={16} /><span>点读</span></button>
+      <button aria-label="断句" title="点击字间添加断句，再点一次移除" disabled={!ready} aria-pressed={tool === 'break'}
+        onClick={() => select(tool === 'break' ? 'read' : 'break')}><Scissors size={16} /><span>断句</span></button>
     </div>
     <div className="ink-pens">{inkTools.map(([key, title, Icon, hint]) =>
-      <button key={key} aria-label={title} aria-pressed={tool === key} title={title + ' · ' + hint}
-        onClick={() => {
-          setOpen(tool === key && !!tuning && !open);
-          select(key);
-        }}>
-        <Icon size={19} strokeWidth={1.85} />
+      <button key={key} aria-label={title} aria-pressed={tool === key} title={title + ' · ' + hint} disabled={!ready}
+        onClick={() => select(tool === key ? 'read' : key)}>
+        <Icon size={18} strokeWidth={1.85} />
         {key in presets && <span className="ink-tip" style={{ background: prefs[key as Brush].color }} />}
       </button>)}</div>
-    <div className="ink-context">
+    <div className="ink-history">
+      <button aria-label="工具设置" title={selection ? '调整所选批注' : '笔色、粗细与工具选项'} disabled={!tuning}
+        aria-expanded={open && !!tuning} onClick={() => setOpen(!open)}><Settings2 size={16} /></button>
+      <button title="撤销 Ctrl+Z" aria-label="撤销" disabled={!canUndo || !ready} onClick={() => travel(true)}><Undo2 size={17} /></button>
+      <button title="重做 Ctrl+Y" aria-label="重做" disabled={!canRedo || !ready} onClick={() => travel(false)}><Redo2 size={17} /></button>
+    </div>
+    {open && tuning && <section className="ink-popover" aria-label="工具选项">
       {selection > 0 && <div className="ink-selection-actions">
-        <button title="缩小所选批注" aria-label="缩小所选批注" onClick={() => onScale(1 / 1.15)}><ZoomOut size={16} /></button>
-        <button title="放大所选批注" aria-label="放大所选批注" onClick={() => onScale(1.15)}><ZoomIn size={16} /></button>
+        <button ref={scaleWheel} title="缩小所选批注" aria-label="缩小所选批注" onClick={() => onScale(1 / 1.15)}><ZoomOut size={16} /></button>
+        <button ref={scaleWheel} title="放大所选批注" aria-label="放大所选批注" onClick={() => onScale(1.15)}><ZoomIn size={16} /></button>
         <button title="复制所选批注" aria-label="复制所选批注" onClick={onCopy}><Copy size={16} /></button>
         <button title="删除所选批注" aria-label="删除所选批注" onClick={onDelete}><Trash2 size={16} /></button>
       </div>}
@@ -126,17 +136,10 @@ export function InkToolbar({ tool, select, prefs, update, canUndo, canRedo, trav
         <button aria-pressed={!prefs.partial} onClick={() => update({ partial: false })}>整笔</button>
         <button aria-pressed={prefs.partial} onClick={() => update({ partial: true })}>局部</button>
       </div>}
-      {tool === 'lasso' && !selection && <span>点选、框选或圈选批注</span>}
-      {tool === 'hand' && <span>拖动浏览歌词</span>}
-      {tuning && <button aria-label="工具设置" title="工具设置" aria-expanded={open} onClick={() => setOpen(!open)}>
-        <Settings2 size={16} /></button>}
-    </div>
-    <button className="ink-done" title="完成批注" aria-label="完成批注" onClick={onDone}><Check size={17} /></button>
-    {open && tuning && <section className="ink-popover" aria-label="工具选项">
       {brush && <>
         <label>{tool === 'text' ? '字号' : '粗细'}<output>{size} px</output></label>
-        <input type="range" aria-label={tool === 'text' ? '字号' : '粗细'} min={limits[brush][0]} max={limits[brush][1]}
-          step={tool === 'text' ? 1 : .5} value={size} onChange={event => changeSize(+event.target.value)} />
+        <WheelInput type="range" aria-label={tool === 'text' ? '字号' : '粗细'} min={limits[brush][0]} max={limits[brush][1]}
+          step={tool === 'text' ? 1 : .5} value={size} onValueChange={changeSize} />
       </>}
       {tool === 'marker' && toggle('straight', '自动拉直')}
       {tool === 'shape' && <div className="ink-segments">{shapes.map(([key, label, Icon]) =>

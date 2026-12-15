@@ -18,6 +18,7 @@ function checkMark(mark, key) {
   const { anchor, color, size, kind } = mark ?? {};
   if (mark?.id !== key || !text(anchor?.line) || !point(anchor) ||
       (anchor.word !== undefined && (!text(anchor.word) || !point(anchor.offset))) ||
+      (anchor.wordHeight !== undefined && (!Number.isFinite(anchor.wordHeight) || anchor.wordHeight <= 0)) ||
       (anchor.marginWidth !== undefined && !Number.isFinite(anchor.marginWidth)) ||
       !Number.isFinite(size) || size < .1 || size > 128 ||
       !text(color, 20) || !(color === 'var(--text)' || /^#[0-9a-f]{6}$/i.test(color))) throw invalid();

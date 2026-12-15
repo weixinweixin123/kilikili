@@ -6,6 +6,7 @@ import { importQQMusicCollection, type MusicLibrary, type Playlist, type TrackEd
 import type { SourceState } from './types';
 import type { LibrarySnapshot } from './types';
 import { mergeLibraryEdits } from '../shared/library-sync.mjs';
+import { editPlaylist, type PlaylistEdits, movePlaylistTracks } from '../shared/library.mjs';
 
 const bridge = window.shengban;
 function readBrowserLibrary() {
@@ -176,6 +177,22 @@ export function useMusicLibrary(source: SourceState, inform: (message: string) =
     setLibrary(previous => ({ ...previous, playlists: previous.playlists.map(playlist =>
       playlist.id === id && id !== 'favorites' ? { ...playlist, name: name.trim().slice(0, 80) } : playlist) }));
   }
+  const savePlaylistEdit = useCallback(async (id: string, patch: PlaylistEdits) => {
+    if (!ready) { inform('歌单尚未读取完成'); return false; }
+    try {
+      const next = editPlaylist(currentLibrary.current, id, patch);
+      if (bridge) await persist(next);
+      else {
+        localStorage.setItem('shengban:library', JSON.stringify(next));
+        currentLibrary.current = next;
+        setLibrary(next);
+      }
+      return true;
+    } catch {
+      inform('歌单修改保存失败，请检查存储空间后重试');
+      return false;
+    }
+  }, [ready, persist, inform]);
   async function saveTrackEdits(track: VideoTrack, edits: TrackEdits) {
     if (!ready) throw new Error('歌单尚未读取完成');
     const next = editLibraryTrack(currentLibrary.current, track.url, edits, track.aliases);
@@ -216,6 +233,19 @@ export function useMusicLibrary(source: SourceState, inform: (message: string) =
     currentLibrary.current = result.library;
     setLibrary(result.library);
     return result;
+  }
+  async function moveTracks(source: string, target: string, tracks: VideoTrack[]) {
+    if (!ready) throw new Error('歌单尚未读取完成');
+    const urls = tracks.map(track => track.url);
+    if (bridge) acceptSnapshot(await bridge.moveLibraryTracks(source, target, urls));
+    else {
+      const next = movePlaylistTracks(currentLibrary.current, source, target, urls);
+      try { localStorage.setItem('shengban:library', JSON.stringify(next)); }
+      catch { throw new Error('歌单保存失败，浏览器存储空间不足'); }
+      currentLibrary.current = next;
+      setLibrary(next);
+    }
+    inform(`已移动 ${urls.length} 首歌曲`);
   }
   async function addMany(id: string, values: VideoTrack[]) {
     if (!ready) throw new Error('歌单尚未读取完成');
@@ -338,5 +368,5 @@ export function useMusicLibrary(source: SourceState, inform: (message: string) =
     }
     inform('已导入到我的歌单');
   }
-  return { library, ready, loadError, selected, selectedId, select: setSelectedId, create, rename, renameTrack, renameArtist, remove, add, addMany, importCollection, importQQCollection, followQQCollection, removeTracks, restore, emptyTrash, moveTrack, reorder, reorderLists, toggleFavorite };
+  return { library, savePlaylistEdit, ready, loadError, selected, selectedId, select: setSelectedId, create, rename, renameTrack, renameArtist, remove, add, addMany, importCollection, importQQCollection, followQQCollection, removeTracks, moveTracks, restore, emptyTrash, moveTrack, reorder, reorderLists, toggleFavorite };
 }

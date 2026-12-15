@@ -1,7 +1,9 @@
+import { usePlaylistCustomization } from './PlaylistCustomization';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, Check, ListChecks, LoaderCircle, Music2, RefreshCcw, Search, Square, X } from 'lucide-react';
 import { loadNeteaseDirectory } from '../shared/netease-directory.mjs';
 import type { NeteaseCollection, NeteaseProfile } from './types';
+import { TrackThumbnail } from './PlaylistPresentation';
 
 const message = (error: unknown) => error instanceof Error
   ? error.message.replace(/^Error invoking remote method '[^']+': Error: /, '') : '读取失败，请重试';
@@ -15,6 +17,7 @@ interface PlaylistPickerItem {
 }
 
 interface Props<T extends PlaylistPickerItem> {
+  provider?: 'netease' | 'qqmusic';
   platform: string;
   profileName?: string;
   selected: string[] | null;
@@ -29,7 +32,8 @@ export function NeteasePlaylistPicker({ profile, ...props }: Omit<Props<NeteaseC
     loadDirectory={isCurrent => loadNeteaseDirectory(page => window.shengban!.neteasePlaylists(page), isCurrent)} />;
 }
 
-export function OnlinePlaylistPicker<T extends PlaylistPickerItem>({ platform, profileName, selected, directory, loadDirectory, onSave, onClose }: Props<T>) {
+export function OnlinePlaylistPicker<T extends PlaylistPickerItem>({ platform, provider = 'netease', profileName, selected, directory, loadDirectory, onSave, onClose }: Props<T>) {
+  const custom = usePlaylistCustomization();
   const [items, setItems] = useState<T[]>(directory || []);
   const [draft, setDraft] = useState(() => new Set(selected || directory?.map(item => item.id) || []));
   const [loaded, setLoaded] = useState(Boolean(directory));
@@ -86,7 +90,7 @@ export function OnlinePlaylistPicker<T extends PlaylistPickerItem>({ platform, p
   return <section ref={panel} className="playlist-page netease-page netease-picker" aria-label={`管理${platform}歌单`}>
     <header className="netease-picker-heading">
       <button className="icon-button" title="返回歌单" aria-label={`返回${platform}歌单`} disabled={saving} onClick={onClose}><ArrowLeft size={20} /></button>
-      <div><h1>显示的{platform}歌单</h1>{profileName && <p>{profileName}</p>}</div>
+      <div><h1>显示的{platform}歌单</h1>{profileName && <p title={profileName}>{profileName}</p>}</div>
     </header>
     <div className="netease-picker-tools">
       <label className="netease-picker-search"><Search size={16} />
@@ -105,16 +109,16 @@ export function OnlinePlaylistPicker<T extends PlaylistPickerItem>({ platform, p
     <div className="netease-picker-list">
       {loading ? <div className="playlist-empty" role="status"><LoaderCircle className="spin" size={24} /><p>正在读取全部歌单</p></div>
         : loaded && filtered.map(item => <label className={`netease-picker-row${draft.has(item.id) ? ' checked' : ''}`} key={item.id}>
+          <TrackThumbnail cover={custom?.edits?.[provider + ':' + item.id]?.cover || item.cover} />
+          <span className="netease-picker-name"><strong title={item.name}>{item.name}</strong>
+            <small>{item.count === undefined ? '曲目数待确认' : `${item.count} 首`}{item.owner && ` · ${item.owner}`}</small>
+          </span>
           <input type="checkbox" aria-label={item.name} data-picker-id={item.id} checked={draft.has(item.id)} disabled={saving}
             onChange={event => setDraft(previous => {
               const next = new Set(previous);
               if (event.target.checked) next.add(item.id); else next.delete(item.id);
               return next;
             })} />
-          <PickerCover cover={item.cover ?? ''} />
-          <span className="netease-picker-name"><strong title={item.name}>{item.name}</strong>
-            <small>{item.count === undefined ? '曲目数待确认' : `${item.count} 首`}{item.owner && ` · ${item.owner}`}</small>
-          </span>
         </label>)}
       {loaded && !filtered.length && <div className="playlist-empty"><Music2 size={28} /><p>{query ? '没有匹配的歌单' : '暂无歌单'}</p></div>}
     </div>
@@ -125,11 +129,4 @@ export function OnlinePlaylistPicker<T extends PlaylistPickerItem>({ platform, p
       </button>
     </footer>
   </section>;
-}
-
-function PickerCover({ cover }: { cover: string }) {
-  const [failed, setFailed] = useState(false);
-  return <span className="netease-picker-cover">{cover && !failed
-    ? <img src={cover} alt="" loading="lazy" referrerPolicy="no-referrer" onError={() => setFailed(true)} />
-    : <Music2 size={20} />}</span>;
 }

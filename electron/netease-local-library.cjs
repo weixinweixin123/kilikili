@@ -111,16 +111,23 @@ function createNeteaseLocalLibrary({ filePath, defaults = [], database, WorkerCl
     }
     return null;
   }
-  async function find(track) {
+  async function find(track, { forReveal = false, backgroundScan = false } = {}) {
     await load();
-    if (!value.enabled || disposed) return null;
+    if ((!value.enabled && !forReveal) || disposed) return null;
     const requiresUpgrade = value.scanVersion !== SCAN_VERSION;
     const isQQMusic = Boolean(qqMusicSongId(track.url));
     const cached = requiresUpgrade && isQQMusic ? null : await locate(track);
     if (cached) return cached;
     if ((requiresUpgrade || !value.scannedAt || Date.now() - value.scannedAt > 300000)
-      && (!error || Date.now() - lastAttempt > 30000)) await scan();
-    return value.enabled && !disposed && (value.scanVersion === SCAN_VERSION || !isQQMusic) ? locate(track) : null;
+      && (!error || Date.now() - lastAttempt > 30000)) {
+      // Never put successive online selections behind the same full directory scan.
+      if (backgroundScan && !forReveal) {
+        if (!scanTask) void scan();
+        return null;
+      }
+      await scan();
+    }
+    return (value.enabled || forReveal) && !disposed && (value.scanVersion === SCAN_VERSION || !isQQMusic) ? locate(track) : null;
   }
   function configure(change) {
     const result = configTail.then(async () => {

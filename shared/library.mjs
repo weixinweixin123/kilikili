@@ -11,7 +11,44 @@ export const TRASH_PLAYLIST_ID = 'recycle-bin';
 /** @typedef {{url: string, title: string, artist: string, duration: number, cover: string, kind?: 'local'|'netease'|'qqmusic', localPath?: string, aliases?: string[], customTitle?: boolean, customArtist?: boolean}} VideoTrack */
 /** @typedef {{id: string, name: string, tracks: VideoTrack[]}} Playlist */
 /** @typedef {{id: string, track: VideoTrack, playlistId: string, playlistName: string, index: number, deletedAt: number, previousUrl: string, nextUrl: string}} TrashEntry */
-/** @typedef {{version: 1, playlists: Playlist[], trash: TrashEntry[], trackEdits?: Record<string, TrackEdits>}} MusicLibrary */
+/** @typedef {{pinnedUrl?: string, cover?: string}} PlaylistEdits */
+/** @typedef {{version: 1, playlists: Playlist[], trash: TrashEntry[], trackEdits?: Record<string, TrackEdits>, playlistEdits?: Record<string, PlaylistEdits>}} MusicLibrary */
+
+export const MAX_COVER_LENGTH = 96 * 1024;
+export const playlistEditFields = /** @type {const} */ (['pinnedUrl', 'cover']);
+
+export function validPlaylistEdit(id, field, value) {
+  if (typeof id !== 'string' || !/^(?:local:[a-zA-Z0-9_-]{1,80}|(?:netease|qqmusic):[1-9]\d{0,17})$/.test(id) ||
+      !playlistEditFields.includes(field) || typeof value !== 'string') return false;
+  if (value === '') return true; // Reset a single field.
+  if (field === 'pinnedUrl') return canonicalTrackUrl(value) === value && (id.startsWith('local:') || !value.startsWith('kilikili-local:'));
+  const prefix = 'data:image/webp;base64,';
+  if (value.length > MAX_COVER_LENGTH || !value.startsWith(prefix)) return false;
+  const data = value.slice(prefix.length);
+  return data.length >= 32 && data.length % 4 === 0 && /^UklGR[A-Za-z0-9+/]+={0,2}$/.test(data) &&
+    atob(data.slice(0, 20)).slice(8) === 'WEBPVP8';
+}
+
+/** @param {MusicLibrary} library @param {string} id @param {PlaylistEdits} patch @returns {MusicLibrary} */
+export function editPlaylist(library, id, patch) {
+  const edits = { ...library.playlistEdits?.[id] };
+  for (const [field, value] of Object.entries(patch)) {
+    if (!validPlaylistEdit(id, field, value)) throw new Error('无效的歌单设置');
+    if (value) edits[field] = value;
+    else delete edits[field];
+  }
+  const playlistEdits = { ...library.playlistEdits };
+  if (edits.cover || edits.pinnedUrl) playlistEdits[id] = edits;
+  else delete playlistEdits[id];
+  const { playlistEdits: previous, ...rest } = library;
+  return Object.keys(playlistEdits).length ? { ...rest, playlistEdits } : rest;
+}
+
+/** @param {VideoTrack[]} tracks @param {string} [url] */
+export function pinnedTracksFirst(tracks, url) {
+  const index = url ? tracks.findIndex(track => track.url === url) : -1;
+  return index > 0 ? [tracks[index], ...tracks.slice(0, index), ...tracks.slice(index + 1)] : tracks;
+}
 
 export function canonicalVideoUrl(input) {
   if (typeof input !== 'string') return '';
@@ -50,6 +87,12 @@ export function trackIdentity(input) {
 export const isDouyinTrack = track => Boolean(canonicalDouyinUrl(typeof track === 'string' ? track : track?.url));
 export const isQQMusicTrack = track => Boolean(qqMusicSongId(typeof track === 'string' ? track : track?.url));
 export const hasTrackLyrics = track => track?.kind === 'netease' || track?.kind === 'qqmusic';
+/** @param {string} url */
+export function officialSongPage(url) {
+  const id = neteaseSongId(url);
+  if (id) return `https://music.163.com/song?id=${id}`;
+  return qqMusicSongUrl(qqMusicSongId(url));
+}
 export const isWebVideoTrack = track => Boolean(canonicalWebVideoUrl(typeof track === 'string' ? track : track?.url));
 export const isBilibiliTrack = track => Boolean(canonicalVideoUrl(typeof track === 'string' ? track : track?.url));
 export const isQqMusicTrack = track => Boolean(qqMusicSongId(typeof track === 'string' ? track : track?.url));
@@ -341,6 +384,28 @@ export function addPlaylistTracks(library, id, values) {
   };
 }
 
+/** @param {MusicLibrary} library @param {string} sourceId @param {string} targetId @param {string[]} urls */
+export function movePlaylistTracks(library, sourceId, targetId, urls) {
+  if (sourceId === targetId || qqMusicPlaylistId(sourceId) || qqMusicPlaylistId(targetId)) {
+    throw new Error('请选择另一个本地歌单');
+  }
+  const source = library.playlists.find(list => list.id === sourceId);
+  if (!source || !Array.isArray(urls) || !urls.length || urls.length > MAX_PLAYLIST_TRACKS) {
+    throw new Error('原歌单或所选歌曲已变化，请重新选择');
+  }
+  const byUrl = new Map(source.tracks.map(track => [track.url, track]));
+  const selected = new Set(urls);
+  const tracks = [...selected].map(url => {
+    const track = byUrl.get(url);
+    if (!track) throw new Error('原歌单中的歌曲已变化，请重新选择');
+    return track;
+  });
+  const result = addPlaylistTracks(library, targetId, tracks);
+  const playlists = result.library.playlists.map(list => list.id === sourceId
+    ? { ...list, tracks: list.tracks.filter(track => !selected.has(track.url)) } : list);
+  return { ...result.library, playlists };
+}
+
 /** @returns {MusicLibrary} */
 export function emptyLibrary() {
   return { version: 1, playlists: [{ id: 'favorites', name: '我喜欢的', tracks: [] }], trash: [] };
@@ -392,8 +457,21 @@ export function normalizeLibrary(value) {
     trash.push(entry);
     if (trash.length >= MAX_TRASH_TRACKS) break;
   }
+  const playlistEdits = {};
+  const byId = new Map(playlists.map(list => [list.id, list]));
+  for (const [id, edits] of Object.entries(value.playlistEdits ?? {})) {
+    const list = id.startsWith('local:') ? byId.get(id.slice(6)) : undefined;
+    if (id.startsWith('local:') && !list) continue;
+    for (const field of playlistEditFields) {
+      const text = edits?.[field];
+      if (!text || !validPlaylistEdit(id, field, text)) continue;
+      if (field === 'pinnedUrl' && list && !list.tracks.some(track => track.url === text)) continue;
+      (playlistEdits[id] ??= {})[field] = text;
+    }
+  }
   const trackEdits = normalizeTrackEdits(value.trackEdits);
   return { version: 1, playlists: playlists.slice(0, MAX_PLAYLISTS), trash,
+    ...(Object.keys(playlistEdits).length ? { playlistEdits } : {}),
     ...(Object.keys(trackEdits).length ? { trackEdits } : {}) };
 }
 

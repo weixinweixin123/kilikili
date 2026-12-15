@@ -20,6 +20,51 @@ const id = '004dPfPq4VgCmz';
 const url = links.qqMusicSongUrl(id);
 const song = normalizeTrack({ url, title: '钢琴曲', duration: 165 });
 
+test('QQ Music profile is optional, shared between views and scoped to the current login', async t => {
+  let user = '42';
+  const cookies = new EventEmitter();
+  cookies.get = async () => user ? [{ name: 'uin', value: user }, { name: 'qqmusic_key', value: 'test' }] : [];
+  const calls = [];
+  const session = { cookies, fetch: async href => {
+    const url = new URL(href);
+    calls.push(url.searchParams.get('userid'));
+    return Response.json({ code: 0, data: { creator: { uin: user, nick: ' 昵称 ' + user,
+      headpic: user === '42' ? 'http://thirdqq.qlogo.cn/avatar' : 'https://invalid.example/img' } } });
+  } };
+  const service = createQQMusicAccount({ session });
+  t.after(() => service.dispose());
+  assert.equal((await service.account()).profile.id, '42');
+  assert.deepEqual(calls, []);
+  const [first, second] = await Promise.all([service.account(true), service.account(true)]);
+  assert.deepEqual(first.profile, { id: '42', name: '昵称 42', avatar: 'https://thirdqq.qlogo.cn/avatar' });
+  assert.deepEqual(second, first);
+  assert.deepEqual(await service.account(true), first);
+  user = '43';
+  assert.deepEqual((await service.account(true)).profile, { id: '43', name: '昵称 43', avatar: '' });
+  user = '';
+  assert.equal((await service.account(true)).profile, null);
+  assert.deepEqual(calls, ['42', '43']);
+});
+
+test('QQ Music retries missing profiles and discards a late response after account change', async t => {
+  let user = '42';
+  const cookies = new EventEmitter();
+  cookies.get = async () => [{ name: 'uin', value: user }, { name: 'qqmusic_key', value: 'test' }];
+  const session = { cookies, fetch: async () => { throw Error('offline'); } };
+  const service = createQQMusicAccount({ session });
+  t.after(() => service.dispose());
+  const fallback = { id: '42', name: 'QQ 音乐用户', avatar: '' };
+  assert.deepEqual((await service.account(true)).profile, fallback);
+  session.fetch = async () => Response.json({ code: 0, data: { creator: { uin: '43', nick: '其他人' } } });
+  assert.deepEqual((await service.account(true)).profile, fallback);
+  session.fetch = async () => {
+    user = '43';
+    return Response.json({ code: 0, data: { creator: { uin: '42', nick: '旧昵称' } } });
+  };
+  await assert.rejects(service.account(true), /账号已变化/);
+  assert.equal((await service.account()).profile.id, '43');
+});
+
 test('following a QQ Music playlist rechecks the login at save time and preserves an existing followed copy', async t => {
   const sourceId = '2180241470';
   const source = { id: 'qqmusic-' + sourceId, name: '公开歌单', tracks: [song] };
@@ -494,6 +539,118 @@ test('an empty account playlist response cannot overwrite a playlist that still 
   const emptied = await service.playlist('42', id);
   assert.equal(emptied.partial, false);
   assert.deepEqual(emptied.tracks, []);
+});
+
+test('new QQ account playlists use the best matching read-only snapshot until all tracks are available', async t => {
+  const playlistId = '982734567890123456';
+  const songs = Array.from({ length: 99 }, (_, n) => ({ mid: '00' + String(n).padStart(12, '0'), id: n + 1 }));
+  const cookies = new EventEmitter();
+  cookies.get = async () => [{ name: 'uin', value: '42' }, { name: 'qm_keyst', value: 'test' }];
+  const routes = [];
+  let count = 0, directorySongs = 0, byId = 97, legacy = 98, directoryFailure = 0;
+  const session = { cookies, async fetch(address, options) {
+    assert.equal(options.cache, 'no-store');
+    const request = new URL(address);
+    if (directoryFailure && request.pathname.endsWith('fcg_user_created_diss')) {
+      return new Response(null, { status: directoryFailure });
+    }
+    if (request.pathname.endsWith('fcg_user_created_diss')) return Response.json({ code: 0, data: {
+      total: 1, disslist: [{ tid: playlistId, dirid: 8, song_cnt: count, diss_name: '新建歌单' }],
+    } });
+    if (request.pathname.endsWith('fcg_get_profile_order_asset.fcg')) return Response.json({ code: 0, data: { totaldiss: 0, cdlist: [] } });
+    if (request.pathname.endsWith('fcg_ucc_getcdinfo_byids_cp.fcg')) {
+      routes.push('legacy');
+      assert.equal(request.searchParams.get('disstid'), playlistId);
+      return Response.json({ code: 0, cdlist: [{ disstid: playlistId, dirid: 8, songnum: legacy, songlist: songs.slice(0, legacy) }] });
+    }
+    const data = request.searchParams.get('data');
+    const dir = JSON.parse(data).list.param.dirid;
+    routes.push(dir ? 'directory' : 'id');
+    if (!dir) assert.ok(data.includes('"disstid":' + playlistId));
+    const length = dir ? directorySongs : byId;
+    return Response.json({ code: 0, list: { code: 0, data: {
+      code: 0, dirinfo: { id: playlistId, dirid: 8 }, total_song_num: length, songlist: songs.slice(0, length), hasmore: 0,
+    } } });
+  } };
+  const qq = createQQMusic({ links, normalizeTrack, fetchAccount: session.fetch });
+  const service = createQQMusicAccount({ session, lookupPlaylist: qq.lookupPlaylist });
+  t.after(() => service.dispose());
+  const read = (force = false) => service.playlist('42', playlistId, force);
+  assert.equal((await read()).tracks.length, 0);
+  assert.deepEqual(routes.splice(0), ['directory']);
+  count = 99;
+  const partial = await service.refreshPlaylist('42', playlistId);
+  assert.equal(partial.name, '新建歌单');
+  assert.equal(partial.partial, true);
+  assert.deepEqual(partial.tracks.map(track => track.url), songs.slice(0, 98).map(item => links.qqMusicSongUrl(item.mid)));
+  assert.deepEqual(routes.splice(0), ['directory', 'id', 'legacy']);
+  assert.throws(() => importQQMusicCollection(emptyLibrary(), partial), /未完整读取/);
+  byId = 99;
+  const full = await read();
+  assert.equal(full.partial, false);
+  assert.equal(full.tracks.length, 99);
+  assert.deepEqual(await read(), full);
+  assert.deepEqual(routes.splice(0), ['directory', 'id']);
+  directorySongs = 96; byId = 97; legacy = 94;
+  assert.deepEqual(await read(true), { ...full, partial: true });
+  directorySongs = 99;
+  assert.deepEqual(await read(), full);
+  directoryFailure = 503;
+  assert.deepEqual(await service.refreshPlaylist('42', playlistId), full, 'a temporary directory outage still permits a known playlist read');
+  directoryFailure = 429;
+  routes.length = 0;
+  await assert.rejects(service.refreshPlaylist('42', playlistId), error => error.httpStatus === 429);
+  assert.deepEqual(routes, []);
+  await assert.rejects(service.refreshPlaylist('43', playlistId), /账号已变化/);
+});
+
+test('QQ account fallback rejects a mismatched playlist or directory and never supplies write references', async () => {
+  const owner = { accountId: '42', dirId: 8 };
+  const playlistId = '1234';
+  const attempts = [];
+  let alternate = { disstid: '1235', dirid: 8 };
+  const qq = createQQMusic({ links, normalizeTrack, fetchAccount: async address => {
+    const request = new URL(address);
+    if (!request.searchParams.has('data')) {
+      attempts.push('legacy');
+      return Response.json({ code: 0, cdlist: [{ ...alternate, songnum: 1, songlist: [{ mid: id }] }] });
+    }
+    const dir = JSON.parse(request.searchParams.get('data')).list.param.dirid;
+    attempts.push(dir ? 'directory' : 'id');
+    return Response.json({ code: 0, list: { code: 0, data: { code: 0,
+      dirinfo: { id: playlistId, dirid: 9 }, total_song_num: 1, songlist: [{ mid: id, id: 12 }], hasmore: 0,
+    } } });
+  } });
+  const read = (write = false) => qq.lookupPlaylist(playlistId, owner, write, count => count !== 1);
+  await assert.rejects(read(), /无法读取/);
+  alternate = { disstid: playlistId, dirid: 7 };
+  await assert.rejects(read(), /无法读取/);
+  assert.deepEqual(attempts.splice(0), ['directory', 'id', 'legacy', 'directory', 'id', 'legacy']);
+  alternate.dirid = 8;
+  await assert.rejects(read(true), /无法读取/);
+  assert.deepEqual(attempts, ['directory']);
+});
+
+test('a QQ account playlist stops at a login or request limit response', async () => {
+  for (const status of [401, 403, 429, 1000]) {
+    let attempts = 0;
+    const qq = createQQMusic({ links, normalizeTrack, fetchAccount: async () => {
+      attempts++;
+      return status === 1000 ? Response.json({ code: 1000 }) : new Response(null, { status });
+    } });
+    await assert.rejects(qq.lookupPlaylist('1234', { accountId: '42', dirId: 8 }, false, () => true),
+      error => error.httpStatus === status || error.code === status);
+    assert.equal(attempts, 1);
+  }
+});
+
+test('an incomplete QQ Music final page can be displayed but cannot be used for song edits', async () => {
+  const page = async () => ({ code: 0, list: { code: 0, data: { code: 0, dirinfo: { id: '1234' },
+    total_song_num: 2, songlist: [{ mid: id, id: 12 }], hasmore: 0 } } });
+  const readOnly = await links.readQQMusicPlaylistPages('1234', 100, page);
+  assert.equal(readOnly.partial, true);
+  assert.equal(readOnly.tracks[0].url, url);
+  assert.equal(await links.readQQMusicPlaylistPages('1234', 100, page, true), null);
 });
 
 test('QQ Music applies an account directory only after both sources finish consistent pagination', async t => {

@@ -1,6 +1,6 @@
 {
   "name": "kilikili",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
   "description": "A Windows karaoke and video music player for Bilibili.",
   "type": "module",
@@ -85,6 +85,10 @@
       "owner": "weixinweixin123",
       "repo": "kilikili"
     },
+    "asarUnpack": ["node_modules/@seankit/ffmpeg-win32-x64/**"],
     "asar": true
+  },
+  "optionalDependencies": {
+    "@seankit/ffmpeg-win32-x64": "9.0.2"
   }
 }

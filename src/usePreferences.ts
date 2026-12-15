@@ -1,7 +1,9 @@
-import { useEffect, useRef, useState } from 'react';
+import { normalizeInspirationStyle } from '../shared/inspiration.mjs';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { StartupSettings, SyncedSettings } from './types';
+import { defaultPreferences } from './startup-settings';
 import { applyTheme } from './theme';
-import { fontStack } from '../shared/fonts.mjs';
+import { applyFonts } from './page-fonts';
 import { normalizeShufflePrevious } from '../shared/listening.mjs';
 
 type Desktop = NonNullable<typeof window.shengban>;
@@ -11,21 +13,34 @@ type Writers = {
 };
 
 const writers: Writers = {
+  coverPresentation: (desktop, value, previous) => desktop.saveCoverPresentation(value, previous),
+  inspiration: (desktop, value, previous) => desktop.saveInspiration(value, previous),
+  neteaseQuality: (desktop, value) => desktop.saveNeteaseQuality(value),
+  qqMusicQuality: (desktop, value) => desktop.saveQQMusicQuality(value),
+  downloadFormat: (desktop, value) => desktop.saveDownloadFormat(value),
+  accent: (desktop, value) => desktop.saveAccent(value),
   theme: (desktop, value) => desktop.saveTheme(value),
   fontScale: (desktop, value) => desktop.saveFontScale(value),
   fontFamily: (desktop, value) => desktop.saveFontFamily(value),
+  fontWeight: (desktop, value) => desktop.saveFontWeight(value),
+  pageFonts: (desktop, value, previous) => desktop.savePageFonts(value, previous),
   pageScale: (desktop, value) => desktop.savePageScale(value),
   webTheme: (desktop, value) => desktop.saveWebTheme(value),
   playlistDisplay: (desktop, value, previous) => desktop.savePlaylistDisplay(value, previous),
+  playlistSections: (desktop, value, previous) => desktop.savePlaylistSections(value, previous),
   trackIndicators: (desktop, value, previous) => desktop.saveTrackIndicators(value, previous),
   playlistIconButtons: (desktop, value) => desktop.savePlaylistIconButtons(value),
   neteaseFullPlaylist: (desktop, value) => desktop.saveNeteaseFullPlaylist(value),
   shufflePlaylistTracks: (desktop, value) => desktop.saveShufflePlaylistTracks(value),
   selectOnTrackLocate: (desktop, value) => desktop.saveTrackLocateSelection(value),
   reorderAnimation: (desktop, value) => desktop.saveReorderAnimation(value),
+  vinylEffect: (desktop, value) => desktop.saveVinylEffect(value),
+  vinylRotation: (desktop, value) => desktop.saveVinylRotation(value),
+  progressMotion: (desktop, value) => desktop.saveProgressMotion(value),
   playlistScrollbar: (desktop, value) => desktop.savePlaylistScrollbar(value),
   trackDividers: (desktop, value) => desktop.saveTrackDividers(value),
   coverGlow: (desktop, value, previous) => desktop.saveCoverGlow(value, previous),
+  coverGlowStrength: (desktop, value) => desktop.saveCoverGlowStrength(value),
   trackHoverStyle: (desktop, value) => desktop.saveTrackHoverStyle(value),
   recentPlaylistsFirst: (desktop, value) => desktop.saveRecentPlaylistsFirst(value),
   skipUnavailable: (desktop, value) => desktop.saveSkipUnavailable(value),
@@ -35,26 +50,43 @@ const writers: Writers = {
 
 function applyAppearance(key: Key, settings: StartupSettings) {
   const style = document.documentElement.style;
-  if (key === 'theme') applyTheme(settings.theme);
-  if (key === 'fontFamily') style.setProperty('--app-font-family', fontStack(settings.fontFamily));
-  if (key === 'fontScale') style.setProperty('--font-scale', String(settings.fontScale));
+  if (key === 'theme') applyTheme(settings.theme, settings.accent);
   if (key === 'pageScale' && !window.shengban) {
     style.zoom = String(settings.pageScale);
     style.setProperty('--page-scale', String(settings.pageScale));
   }
 }
 
+const keys = Object.keys(writers) as Key[];
+const storageKey = (key: Key) => 'kilikili:' + key.replace(/[A-Z]/g, letter => '-' + letter.toLowerCase());
+const equal = (a: unknown, b: unknown) => a === b ||
+  (typeof a === 'object' && typeof b === 'object' && JSON.stringify(a) === JSON.stringify(b));
+
 export function usePreferences(initial: StartupSettings, fail: (error: unknown) => void) {
   const [values, setValues] = useState(initial);
   const [saving, setSaving] = useState<Partial<Record<Key, boolean>>>({});
-  const pending = useRef(new Set<Key>());
+  const latest = useRef(initial);
+  const pending = useRef(new Map<Key, Promise<void>>());
   const playlistScrollbar = values.playlistScrollbar;
+  useEffect(() => {
+    try {
+      const legacy = localStorage.getItem('kilikili:inspiration-style');
+      if (!legacy) return;
+      if (initial.inspiration.style === 'horizontal') {
+        void change('inspiration', { ...initial.inspiration, style: normalizeInspirationStyle(legacy) });
+      }
+      localStorage.removeItem('kilikili:inspiration-style');
+    } catch { /* Storage may be disabled in browser preview. */ }
+  }, []);
+  const { fontFamily, fontScale, fontWeight, pageFonts } = values;
+  useLayoutEffect(() => applyFonts({ fontFamily, fontScale, fontWeight, pageFonts }),
+    [fontFamily, fontScale, fontWeight, pageFonts]);
   useEffect(() => {
     if (playlistScrollbar !== 'auto') return;
     const timers = new Map<HTMLElement, number>();
     function showScrollbar(event: Event) {
       const panel = event.target;
-      if (!(panel instanceof HTMLElement) || !panel.matches('.listen-sidebar-scroll, .playlist-page, .comments-list, .queue-list')) return;
+      if (!(panel instanceof HTMLElement) || !panel.matches('.listen-sidebar-scroll, .playlist-page, .comments-list, .queue-list, .listening-stats')) return;
       if (!timers.has(panel)) panel.classList.add('is-scrolling');
       window.clearTimeout(timers.get(panel));
       timers.set(panel, window.setTimeout(() => {
@@ -72,52 +104,73 @@ export function usePreferences(initial: StartupSettings, fail: (error: unknown) 
     };
   }, [playlistScrollbar]);
 
-  function acceptSynced(settings: SyncedSettings) {
-    const next = { ...settings, shufflePrevious: normalizeShufflePrevious(settings.shufflePrevious) };
-    applyAppearance('theme', next);
-    applyAppearance('fontScale', next);
-    applyAppearance('fontFamily', next);
+  function update(patch: Partial<StartupSettings>) {
+    const next = { ...latest.current, ...patch };
+    if (next.theme !== latest.current.theme || next.accent !== latest.current.accent) applyAppearance('theme', next);
+    if (next.pageScale !== latest.current.pageScale) applyAppearance('pageScale', next);
+    latest.current = next;
     setValues(next);
   }
 
-  async function change<K extends Key>(key: K, value: StartupSettings[K]) {
-    const previous = values[key];
-    const continuous = key === 'fontScale' || key === 'pageScale';
-    if (value === previous || pending.current.has(key)) return;
-    if (!continuous) {
-      pending.current.add(key);
-      setSaving(current => ({ ...current, [key]: true }));
+  function acceptSynced(settings: SyncedSettings) {
+    const patch: Partial<StartupSettings> = {};
+    for (const key of keys) {
+      const value = key === 'shufflePrevious' ? normalizeShufflePrevious(settings.shufflePrevious) : settings[key];
+      if (!pending.current.has(key) && value !== undefined && !equal(latest.current[key], value)) {
+        Object.assign(patch, { [key]: value });
+      }
     }
-    const optimistic = continuous || key === 'theme' || key === 'webTheme' || key === 'fontFamily' || key === 'coverGlow' ||
-      key === 'playlistDisplay' || key === 'trackDividers' || key === 'trackIndicators' || key === 'selectOnTrackLocate' || key === 'reorderAnimation';
-    if (optimistic) {
-      setValues(current => ({ ...current, [key]: value }));
-      applyAppearance(key, { ...values, [key]: value });
-    }
+    if (Object.keys(patch).length) update(patch);
+  }
+
+  // One writer per preference. New input replaces the queued value, while an
+  // older save or its settings:changed echo cannot undo the user's latest edit.
+  async function save<K extends Key>(key: K, previous: StartupSettings[K]) {
     try {
-      if (window.shengban) {
-        await writers[key](window.shengban, value, previous);
-      } else {
-        const name = key.replace(/[A-Z]/g, letter => '-' + letter.toLowerCase());
-        localStorage.setItem('kilikili:' + name, typeof value === 'object' ? JSON.stringify(value) : String(value));
+      while (!equal(latest.current[key], previous)) {
+        const value = latest.current[key];
+        try {
+          if (window.shengban) {
+            const saved = await writers[key](window.shengban, value, previous);
+            if (latest.current[key] === value && !equal(saved, value)) update({ [key]: saved });
+            previous = saved;
+          } else {
+            localStorage.setItem(storageKey(key), typeof value === 'object' ? JSON.stringify(value) : String(value));
+            previous = value;
+          }
+        } catch (error) {
+          if (latest.current[key] !== value) continue;
+          update({ [key]: previous });
+          fail(error);
+          if (key === 'fontFamily') throw error;
+          break;
+        }
       }
-      if (!optimistic) setValues(current => ({ ...current, [key]: value }));
-    } catch (error) {
-      if (optimistic && !continuous) {
-        setValues(current => current[key] === value ? { ...current, [key]: previous } : current);
-        applyAppearance(key, values);
-      }
-      fail(error);
-      if (key === 'fontFamily') throw error;
     } finally {
-      if (!continuous) {
-        pending.current.delete(key);
-        setSaving(current => ({ ...current, [key]: false }));
-      }
+      pending.current.delete(key);
+      if (key === 'fontFamily') setSaving({});
     }
   }
 
-  return { values, saving, change, acceptSynced };
-}
+  function change<K extends Key>(key: K, value: StartupSettings[K]): Promise<void> {
+    const previous = latest.current[key];
+    const running = pending.current.get(key);
+    if (equal(value, previous)) return running ?? Promise.resolve();
+    update({ [key]: value });
+    if (running) return running;
+    if (key === 'fontFamily') setSaving({ fontFamily: true });
+    const task = Promise.resolve().then(() => save(key, previous));
+    pending.current.set(key, task);
+    return task;
+  }
 
+  async function reset() {
+    await Promise.all(pending.current.values());
+    if (window.shengban) return window.shengban.resetSettings();
+    for (const key of keys) localStorage.removeItem(storageKey(key));
+    update({ ...defaultPreferences(), theme: matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light' });
+  }
+
+  return { values, saving, change, acceptSynced, reset };
+}
 export type Preferences = ReturnType<typeof usePreferences>;

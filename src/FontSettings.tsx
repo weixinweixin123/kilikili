@@ -1,12 +1,88 @@
+import { WheelInput } from './WheelInput';
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, ChevronDown, LoaderCircle, RefreshCw, RotateCcw, Search, Type, X } from 'lucide-react';
-import { fontChoices, fontStack, normalizeFontFamily } from '../shared/fonts.mjs';
+import { fontChoices, fontStack, normalizeFontFamily, fontPages, resolveFont, type FontPage, type PageFont } from '../shared/fonts.mjs';
+import { FieldSelect } from './FieldSelect';
+import { previewFontStyle } from './page-fonts';
+import { SettingsRow } from './SettingsSearch';
+import type { Preferences } from './usePreferences';
 
 let cachedFonts: string[] | null = null;
 type FontWindow = Window & { queryLocalFonts?: () => Promise<{ family: string }[]> };
 
-export function FontSettings({ value, saving, onChange }: {
+const pageNames: Record<FontPage, string> = {
+  playlist: '我的歌单', history: '历史播放', netease: '网易云歌单', qqmusic: 'QQ 音乐歌单', stats: '听歌统计',
+  video: '视频页', lyrics: '歌词页', study: '学唱模式', inspiration: '灵感模式', karaoke: 'K 歌模式',
+  recording: '录音编辑', sidebar: '歌单侧栏', player: '底部播放栏', queue: '播放队列', comments: '评论',
+  popup: '任务栏悬浮窗', settings: '设置页',
+};
+const weightNames = ['细体', '常规', '中等', '半粗', '粗体', '特粗'];
+
+export function PageFontSettings({ values, change, saving }: Preferences) {
+  const [scope, setScope] = useState<FontPage | 'global'>('global');
+  const font = resolveFont(values, scope);
+  const local = scope === 'global' ? undefined : values.pageFonts[scope];
+  const weight = weightNames[font.weight / 100 - 3];
+  const configured = local && Object.keys(local).length > 0;
+  function savePage(next: PageFont) {
+    return change('pageFonts', { ...values.pageFonts, [scope]: next });
+  }
+  function reset(key: keyof PageFont, title: string) {
+    if (!local || local[key] === undefined) return null;
+    const next = { ...local };
+    delete next[key];
+    return <button type="button" className="icon-button" title={title + '跟随全局'} aria-label={title + '跟随全局'}
+      onClick={() => savePage(next)}><RotateCcw size={13} /></button>;
+  }
+  return <SettingsRow className="page-font-settings"
+    searchText={`应用字体 字体选择 字体样式 字形 font family 微软雅黑 宋体 楷体 黑体 系统字体 字体大小 字号 缩放
+      字体粗细 字重 加粗 页面 全局 ${Object.values(pageNames).join(' ')} ${font.family}`}>
+    <div className="settings-label"><strong>应用字体</strong>
+      <span>{scope === 'global' ? '各页面默认使用全局字体' : configured ? '未调整的选项跟随全局' : '当前跟随全局'}</span>
+    </div>
+    <div className="page-font-panel">
+      <div className="page-font-field">
+        <label htmlFor="font-scope">应用范围</label>
+        <FieldSelect id="font-scope" aria-label="字体应用范围" value={scope}
+          onChange={event => setScope(event.target.value as typeof scope)}>
+          <option value="global">全局</option>
+          {fontPages.map(page => <option key={page} value={page}>
+            {pageNames[page]}{Object.keys(values.pageFonts[page]).length ? ' · 已调整' : ''}
+          </option>)}
+        </FieldSelect>
+      </div>
+      <div className="page-font-field">
+        <span>字体{reset('family', '字体')}</span>
+        <FontSettings value={font.family} saving={Boolean(saving.fontFamily)}
+          onChange={family => local ? savePage({ ...local, family }) : change('fontFamily', family)} />
+      </div>
+      <div className="page-font-field">
+        <span><label htmlFor="font-size">字号</label>{reset('scale', '字号')}</span>
+        <div className="settings-font-size">
+          <WheelInput id="font-size" aria-label="字体大小" type="range" min="0.8" max="1.3" step="0.05" value={font.scale}
+            onValueChange={value => local ? savePage({ ...local, scale: value }) : change('fontScale', value)} />
+          <output htmlFor="font-size">{Math.round(font.scale * 100)}%</output>
+        </div>
+      </div>
+      <div className="page-font-field">
+        <span><label htmlFor="font-weight">粗细</label>{reset('weight', '粗细')}</span>
+        <div className="settings-font-size">
+          <WheelInput id="font-weight" aria-label="字体粗细" type="range" min="300" max="800" step="100" value={font.weight}
+            aria-valuetext={weight + ' ' + font.weight}
+            onValueChange={value => local ? savePage({ ...local, weight: value }) : change('fontWeight', value)} />
+          <output htmlFor="font-weight" title={String(font.weight)}>{weight}</output>
+        </div>
+      </div>
+      <div className="page-font-sample">
+        <span aria-label="当前字体预览" style={previewFontStyle(font)}>听见音乐 · kilikili 123</span>
+        {configured && <button type="button" onClick={() => savePage({})}><RotateCcw size={13} />恢复跟随全局</button>}
+      </div>
+    </div>
+  </SettingsRow>;
+}
+
+function FontSettings({ value, saving, onChange }: {
   value: string; saving: boolean; onChange(family: string): Promise<void>;
 }) {
   const [open, setOpen] = useState(false);
@@ -67,7 +143,6 @@ export function FontSettings({ value, saving, onChange }: {
   }
 
   return <>
-    <div className="settings-label"><strong>应用字体</strong></div>
     <button className="settings-font-trigger command" title="更改字体" aria-label="更改字体" disabled={saving}
       onClick={() => {
         setDraft(value); setQuery(''); setLimit(100); setError(''); setOpen(true);

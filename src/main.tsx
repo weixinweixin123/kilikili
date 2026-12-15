@@ -1,7 +1,7 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
 import { applyTheme } from './theme';
-import { fontStack } from '../shared/fonts.mjs';
+import { applyFonts } from './page-fonts';
 import { loadStartupSettings } from './startup-settings';
 import './styles.css';
 import './album.css';
@@ -16,9 +16,8 @@ async function mount() {
 
   const [{ settings, notice }, { App }] = await Promise.all([loadStartupSettings(), import('./App')]);
   const documentRoot = document.documentElement;
-  applyTheme(settings.theme);
-  documentRoot.style.setProperty('--font-scale', String(settings.fontScale));
-  documentRoot.style.setProperty('--app-font-family', fontStack(settings.fontFamily));
+  applyTheme(settings.theme, settings.accent);
+  applyFonts(settings);
   if (!window.shengban) {
     documentRoot.style.zoom = String(settings.pageScale);
     documentRoot.style.setProperty('--page-scale', String(settings.pageScale));

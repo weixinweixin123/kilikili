@@ -1,9 +1,11 @@
-import { Fragment, memo, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
-import { Pencil, Play, X } from 'lucide-react';
+import { Fragment, memo, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { AudioLines, Pencil, Play } from 'lucide-react';
 import { formatTime } from '../shared/bilibili.mjs';
 import { StudyWordButton, StudyWordText, studyWordSegments, type JapaneseWord, type StudyWordSelection } from './StudyWordLookup';
 import { savedNotes, StudyNoteFields, StudyNotes, StudyWordForm, type StudyNote, type WordEdit, type WordTarget } from './StudyAnnotations';
 import './lyric-study.css';
+import { PhraseText } from './PhraseText';
+import { togglePhraseMark, phraseMark as mark } from '../shared/study-phrasing.mjs';
 
 export type StudyLine = {
   id: string;
@@ -22,12 +24,13 @@ type StudyEntry = Partial<Record<StudyField, string>> & {
 export type StudyEntries = Record<string, StudyEntry>;
 
 const fields = [
-  { key: 'original', label: '原文', lang: 'ja', canMark: true },
-  { key: 'hiragana', label: '平假名', lang: 'ja', canMark: true },
-  { key: 'romanized', label: '罗马音', lang: 'ja-Latn', canMark: true },
-  { key: 'translation', label: '中文', lang: 'zh', canMark: false },
+  { key: 'original', label: '原文', lang: 'ja' },
+  { key: 'hiragana', label: '平假名', lang: 'ja' },
+  { key: 'romanized', label: '罗马音', lang: 'ja-Latn' },
+  { key: 'translation', label: '中文', lang: 'zh' },
 ] as const;
-const mark = '｜';
+type SetBreak = (line: StudyLine, entry: StudyEntry) => void;
+type PhraseHandler = (key: StudyField, position: number, word?: { key: string; value: string; fallback: string }) => void;
 const creditPrefix = /^\s*(?:作[词詞曲]|[编編]曲|[词詞]曲|[词詞]|曲|演唱|制作人|製作人|混音|录音|监制|吉他|贝斯|和声|母带|lyrics by|composed by|arranged by|produced by)\s*[:：]/i;
 
 function defaults(line: StudyLine, reading?: JapaneseReading) {
@@ -99,13 +102,15 @@ function alignedReading(content: ReturnType<typeof defaults>, reading: JapaneseR
   return { words, original, targets, hiragana, romanized, hasCorrection };
 }
 
-function AlignedStudyText({ aligned, edits, onWord, onEdit }: {
+function AlignedStudyText({ aligned, edits, onWord, onEdit, onBreak }: {
+  onBreak?: PhraseHandler;
   aligned: NonNullable<ReturnType<typeof alignedReading>>;
   edits?: StudyEntry['words']; onEdit(target: WordTarget): void;
   onWord(selection: StudyWordSelection): void;
 }) {
   const showKana = aligned.hasCorrection || !!aligned.hiragana;
   const showRomaji = aligned.hasCorrection || !!aligned.romanized;
+  let offset = 0;
   return <div className="study-text study-aligned">
     <dt className="visually-hidden">
       <span>原文</span>
@@ -114,6 +119,8 @@ function AlignedStudyText({ aligned, edits, onWord, onEdit }: {
     </dt>
     <dd className="study-aligned-words">{aligned.words.map((word, index) => {
       const original = aligned.original[index];
+      const start = offset;
+      offset += original.length;
       const target = aligned.targets[index];
       const edit = edits?.[target.key];
       const open = () => onEdit(target);
@@ -124,7 +131,9 @@ function AlignedStudyText({ aligned, edits, onWord, onEdit }: {
       if (!word.text.trim() && !original.includes(mark)) {
         return word.text.includes('\n') ? <span className="study-aligned-newline" key={index} aria-hidden="true" /> : null;
       }
-      function readingText(value: string, label: string) {
+      function readingText(value: string, label: string, key: 'hiragana' | 'romanized', fallback: string) {
+        if (onBreak && value) return <PhraseText value={value}
+          onToggle={position => onBreak(key, position, { key: target.key, value, fallback })} />;
         const content = <MarkedText value={value} />;
         return target.kana === undefined ? content :
           <button className="study-reading-edit" onClick={open} aria-label={`修改「${word.text}」的${label}`}
@@ -132,11 +141,12 @@ function AlignedStudyText({ aligned, edits, onWord, onEdit }: {
       }
       return <span key={index} className="study-aligned-word" data-study-word={target.key} data-corrected={!!(edit?.hiragana || edit?.romanized)}>
         <span className="study-aligned-original" lang="ja">
+          {onBreak ? <PhraseText value={original} onToggle={pos => onBreak('original', start + pos)} /> :
           <StudyWordButton term={word.text} reading={word.reading} pronunciation={pronunciation} isJapanese
-            onSelect={onWord} onEdit={open}><MarkedText value={original} /></StudyWordButton>
+            onSelect={onWord} onEdit={open}><MarkedText value={original} /></StudyWordButton>}
         </span>
-        {showKana && !repeated && <span lang="ja">{readingText(hiragana, '平假名')}</span>}
-        {showRomaji && !repeated && <span lang="ja-Latn">{readingText(romanized, '罗马音')}</span>}
+        {showKana && !repeated && <span lang="ja">{readingText(hiragana, '平假名', 'hiragana', aligned.hiragana?.[index] ?? word.reading)}</span>}
+        {showRomaji && !repeated && <span lang="ja-Latn">{readingText(romanized, '罗马音', 'romanized', aligned.romanized?.[index] ?? word.romanized)}</span>}
         <StudyNotes notes={edit?.notes} onEdit={open} />
       </span>;
     })}</dd>
@@ -144,40 +154,62 @@ function AlignedStudyText({ aligned, edits, onWord, onEdit }: {
 }
 
 export const LyricStudyLines = memo(function LyricStudyLines({
-  lines, current, canSeek, readings, entries, showJapanese, matches, selectedMatch, onSeek, onEdit, onWord,
+  lines, current, playingLine, readings, entries, showJapanese, matches, selectedMatch, onPlay, onEdit, onWord, onBreak, drawing, ready, editorIndex, editor,
 }: {
-  lines: StudyLine[]; current: number; canSeek: boolean; readings: JapaneseReading[]; entries: StudyEntries;
-  showJapanese: boolean; matches: Set<number>; selectedMatch: number; onSeek(time: number): void;
+  editorIndex?: number; editor?: ReactNode;
+  lines: StudyLine[]; current: number; playingLine?: number; onBreak?: SetBreak; drawing: boolean; ready: boolean; readings: JapaneseReading[]; entries: StudyEntries;
+  showJapanese: boolean; matches: Set<number>; selectedMatch: number; onPlay(index: number): void;
   onEdit(index: number, target?: WordTarget): void; onWord(selection: StudyWordSelection): void;
 }) {
   return <div className="lyric-study-lines" data-timed={lines[0]?.time !== null}>{lines.map((line, index) =>
-    <StudyRow key={line.id} line={line} index={index} active={index === current} canSeek={canSeek}
+    <Fragment key={line.id}><StudyRow line={line} editing={editorIndex === index} index={index} active={index === current} playing={line.time === playingLine}
       reading={readings[index]} entry={entries[line.id]} showJapanese={showJapanese}
       matched={matches.has(index)} selected={selectedMatch === index}
-      onSeek={onSeek} onEdit={onEdit} onWord={onWord} />)}</div>;
+      onPlay={onPlay} onEdit={onEdit} onWord={onWord} onBreak={onBreak} drawing={drawing} ready={ready} />
+      {editorIndex === index && editor}</Fragment>)}</div>;
 });
 
 const StudyRow = memo(function StudyRow({
-  line, index, active, canSeek, reading, entry, showJapanese, matched, selected, onSeek, onEdit, onWord,
+  line, index, active, playing, reading, entry, showJapanese, matched, selected, onPlay, onEdit, onWord, onBreak, drawing, ready, editing,
 }: {
-  line: StudyLine; index: number; active: boolean; canSeek: boolean; reading?: JapaneseReading; entry?: StudyEntry;
+  line: StudyLine; index: number; editing: boolean; active: boolean; playing: boolean; drawing: boolean; ready: boolean; onBreak?: SetBreak; reading?: JapaneseReading; entry?: StudyEntry;
   showJapanese: boolean; matched: boolean; selected: boolean;
-  onSeek(time: number): void; onEdit(index: number, target?: WordTarget): void; onWord(selection: StudyWordSelection): void;
+  onPlay(index: number): void; onEdit(index: number, target?: WordTarget): void; onWord(selection: StudyWordSelection): void;
 }) {
   const credit = !entry && !line.translation && !line.romanized && creditPrefix.test(line.text);
-  const content = { ...defaults(line, credit ? undefined : reading), ...entry };
+  const base = defaults(line, credit ? undefined : reading);
+  const content = { ...base, ...entry };
+  const toggle: PhraseHandler | undefined = onBreak && ((key, position, word) => {
+    const next = { ...entry };
+    if (word && (key === 'hiragana' || key === 'romanized')) {
+      const words = { ...entry?.words };
+      const edit = { ...words[word.key] };
+      const text = togglePhraseMark(word.value, position);
+      if (text === word.fallback) delete edit[key];
+      else edit[key] = text;
+      if (Object.keys(edit).length) words[word.key] = edit;
+      else delete words[word.key];
+      if (Object.keys(words).length) next.words = words;
+      else delete next.words;
+    } else {
+      const text = togglePhraseMark(content[key], position);
+      if (text === base[key]) delete next[key];
+      else next[key] = text;
+    }
+    onBreak(line, next);
+  });
   const aligned = showJapanese && !credit ? alignedReading(content, reading, entry) : null;
   const editWord = (target: WordTarget) => onEdit(index, target);
   const notes = lineNotes(entry);
   const time = line.time;
   return <article data-lyric-index={index} data-credit={credit || undefined} aria-current={active ? 'true' : undefined}
     className={`study-line ${active ? 'current' : ''} ${matched ? 'search-match' : ''} ${selected ? 'selected-match' : ''}`}>
-    {time !== null && <button className="study-timestamp" disabled={!canSeek}
-      aria-label={`跳转到 ${formatTime(time)} ${line.text || '间奏'}`} title="跳转到这一句" onClick={() => onSeek(time)}>
-      <Play size={11} fill="currentColor" /><time>{formatTime(time)}</time>
+    {time !== null && <button className="study-timestamp" data-playing={playing || undefined}
+      aria-label={`播放这一句 ${formatTime(time)} ${line.text || '间奏'}`} title="播放这一句，结束后暂停" onClick={() => onPlay(index)}>
+      {playing ? <AudioLines size={13} /> : <Play size={11} fill="currentColor" />}<time>{formatTime(time)}</time>
     </button>}
-    {line.text ? <dl>
-      {aligned && <AlignedStudyText aligned={aligned} edits={entry?.words} onWord={onWord} onEdit={editWord} />}
+    {line.text ? <dl inert={drawing}>
+      {aligned && <AlignedStudyText aligned={aligned} edits={entry?.words} onBreak={toggle} onWord={onWord} onEdit={editWord} />}
       {fields.map(({ key, label, lang: language }) => {
         if (aligned && (key === 'original' || key === 'hiragana' && aligned.hiragana || key === 'romanized' && aligned.romanized)) return null;
         if (key !== 'original' && !content[key]?.trim()) return null;
@@ -186,7 +218,9 @@ const StudyRow = memo(function StudyRow({
           <dt className="visually-hidden">{aligned?.hasCorrection && (key === 'hiragana' || key === 'romanized') ? '整句' + label : label}</dt>
           <dd lang={lang}>{key === 'original'
             ? <StudyWordText value={content.original} isJapanese={showJapanese} words={reading?.words}
-              edits={entry?.words} onEdit={editWord} onSelect={onWord} renderMarks={value => <MarkedText value={value} />} />
+              edits={entry?.words} onEdit={editWord} onSelect={onWord}
+              onBreak={toggle && (position => toggle('original', position))} renderMarks={value => <MarkedText value={value} />} />
+            : toggle && key !== 'translation' ? <PhraseText value={content[key]} onToggle={pos => toggle(key, pos)} />
             : <MarkedText value={content[key]} />}</dd>
         </div>;
       })}
@@ -194,7 +228,7 @@ const StudyRow = memo(function StudyRow({
         <dd><StudyNotes notes={notes} onEdit={() => onEdit(index)} /></dd>
       </div>}
     </dl> : <span className="study-interlude">· · ·</span>}
-    {line.text && <button className="icon-button study-edit" aria-label={`编辑歌词 ${line.text}`} title="编辑断句和注释"
+    {line.text && <button className="icon-button study-edit" aria-label={`编辑歌词 ${line.text}`} aria-expanded={editing} disabled={!ready || drawing} title="编辑歌词和注释"
       onClick={() => onEdit(index)}><Pencil size={15} /></button>}
   </article>;
 });
@@ -203,7 +237,7 @@ export function LyricStudyEditor({ line, reading, entry, target, onClose, onSave
   line: StudyLine; reading?: JapaneseReading; entry?: StudyEntry; target?: WordTarget;
   onClose(): void; onSave(entry: StudyEntry): void;
 }) {
-  const dialog = useRef<HTMLDialogElement>(null);
+  const panel = useRef<HTMLElement>(null);
   const latestDefaults = defaults(line, reading);
   const [changes, setChanges] = useState<StudyEntry>({});
   const [notes, setNotes] = useState(() => lineNotes(entry));
@@ -211,22 +245,19 @@ export function LyricStudyEditor({ line, reading, entry, target, onClose, onSave
   const draft = { ...latestDefaults, ...entry, ...changes };
 
   useLayoutEffect(() => {
-    const element = dialog.current!;
-    element.showModal();
-    return () => element.close();
+    const editor = panel.current;
+    const scroller = editor?.closest<HTMLElement>('.lyrics-scroll');
+    if (!editor || !scroller) return;
+    const reveal = () => {
+      const area = scroller.getBoundingClientRect(), rect = editor.getBoundingClientRect();
+      const overflow = Math.min(rect.bottom - area.bottom + 8, rect.top - area.top - 8);
+      if (overflow > 0) scroller.scrollTop += overflow;
+    };
+    reveal();
+    const observer = new ResizeObserver(reveal);
+    observer.observe(editor);
+    return () => observer.disconnect();
   }, []);
-
-  function insertBreak(key: StudyField) {
-    const input = dialog.current!.querySelector<HTMLTextAreaElement>(`[name="${key}"]`)!;
-    const position = input.selectionStart;
-    if (draft[key].length >= input.maxLength) return;
-    const value = draft[key].slice(0, position) + mark + draft[key].slice(position);
-    setChanges(previous => ({ ...previous, [key]: value }));
-    requestAnimationFrame(() => {
-      input.focus();
-      input.setSelectionRange(position + mark.length, position + mark.length);
-    });
-  }
 
   function save(event: FormEvent) {
     event.preventDefault();
@@ -256,33 +287,29 @@ export function LyricStudyEditor({ line, reading, entry, target, onClose, onSave
     onSave(next);
   }
 
-  return <dialog ref={dialog} className="modal lyric-study-editor" aria-labelledby="study-editor-title"
-    onCancel={event => { event.preventDefault(); onClose(); }}>
-    <div className="modal-heading">
-      <h2 id="study-editor-title"><Pencil size={18} aria-hidden="true" />{target ? target.text : '编辑学唱标注'}</h2>
-      <button type="button" className="icon-button" aria-label="关闭学唱编辑" onClick={onClose}><X size={17} /></button>
-    </div>
+  return <section ref={panel} className="lyric-study-editor" aria-label={target ? '编辑唱法和注释' : '编辑歌词和注释'}>
+    {target && <strong>{target.text}</strong>}
     {target ? <StudyWordForm target={target} initial={entry?.words?.[target.key]}
       onSave={value => saveWord(target.key, value)} onClose={onClose} /> : <form className="library-form" onSubmit={save}>
-      <p className="study-editor-tip">把光标放到停顿处，再点「插入断句」。用退格键删除断句符。</p>
-      <div className="study-editor-fields">
-        {fields.map(({ key, label, canMark }) => <div key={key} className="study-editor-field">
+      <StudyNoteFields notes={notes} onChange={setNotes} />
+      <details className="study-corrections">
+        <summary>修改原文、读音和翻译</summary>
+        <div className="study-editor-fields">
+        {fields.map(({ key, label }) => <div key={key} className="study-editor-field">
           <div className="study-field-heading">
             <label htmlFor={`study-field-${key}`}>{label}</label>
-            {canMark && <button type="button" className="study-insert-break" aria-label={`在${label}中插入断句`}
-              onMouseDown={event => event.preventDefault()} onClick={() => insertBreak(key)}>插入断句</button>}
           </div>
           <textarea id={`study-field-${key}`} name={key} rows={2}
-            maxLength={6000} required={key === 'original'} value={draft[key]} autoFocus={key === 'original'}
+            maxLength={6000} required={key === 'original'} value={draft[key]}
             onChange={event => setChanges(previous => ({ ...previous, [key]: event.target.value }))} />
         </div>)}
-      </div>
-      <StudyNoteFields notes={notes} onChange={setNotes} />
+        </div>
+      </details>
       {error && <p className="form-error" role="alert">{error}</p>}
       <div className="form-actions">
         <button type="button" className="command" onClick={onClose}>取消</button>
         <button type="submit" className="command primary">保存</button>
       </div>
     </form>}
-  </dialog>;
+  </section>;
 }

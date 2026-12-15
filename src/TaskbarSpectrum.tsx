@@ -1,33 +1,53 @@
 import { useEffect, useLayoutEffect, useRef } from 'react';
 import type { TaskbarPopupBridge } from './types';
+import { createBandMeter, createSpectrumMotion } from '../shared/taskbar-spectrum.mjs';
 
-const barCount = 18;
-const lowFrequency = 45;
-const highFrequency = 10000;
 let nextRequest = 0;
 
-export function TaskbarSpectrum({ sourceKey, start, visible }: {
+export function TaskbarSpectrum({ sourceKey, start, visible, publish, widget }: {
+  publish?: TaskbarPopupBridge['publishLevels'];
+  widget: boolean;
   sourceKey?: string;
   start: TaskbarPopupBridge['startSpectrum'];
   visible: boolean;
 }) {
+  const sampleProgress = useRef<(() => number[]) | undefined>(undefined);
+  // A hidden window can suspend animation frames. Sample only while the main
+  // transport needs it and keep the popup's SVG work tied to its visibility.
+  useEffect(() => {
+    if (!sourceKey || !publish) return;
+    const timer = window.setInterval(() => {
+      const levels = sampleProgress.current?.();
+      if (levels) publish(sourceKey, levels);
+    }, 1000 / 30);
+    return () => window.clearInterval(timer);
+  }, [sourceKey, publish]);
+
   const display = useRef<HTMLDivElement>(null);
-  const draw = useRef<(() => void) | undefined>(undefined);
+  const draw = useRef<((reduced: boolean) => void) | undefined>(undefined);
 
   useLayoutEffect(() => {
-    if (!visible) {
-      display.current?.querySelectorAll('i').forEach(bar => bar.style.removeProperty('--spectrum-level'));
-      return;
+    const element = display.current!;
+    element.dataset.live = 'false';
+    if (!visible || !sourceKey) return;
+    const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+    let frame = 0, previous = -Infinity;
+    function tick(now: number) {
+      if (now - previous >= (reduced.matches ? 200 : 1000 / 30) - 1) {
+        draw.current?.(reduced.matches);
+        previous = now;
+      }
+      frame = requestAnimationFrame(tick);
     }
-    draw.current?.();
-    const timer = window.setInterval(() => draw.current?.(), 1000 / 30);
-    return () => window.clearInterval(timer);
-  }, [visible]);
+    tick(performance.now());
+    return () => cancelAnimationFrame(frame);
+  }, [visible, sourceKey]);
 
   useEffect(() => {
     const key = sourceKey;
     if (!key || !display.current || !start) return;
-    const bars = Array.from(display.current.querySelectorAll('i'));
+    const element = display.current;
+    const paths = Array.from(element.querySelectorAll('path'));
     let stopped = false;
     let stream: MediaStream | undefined;
     let context: AudioContext | undefined;
@@ -38,12 +58,13 @@ export function TaskbarSpectrum({ sourceKey, start, visible }: {
 
     function release() {
       draw.current = undefined;
+      sampleProgress.current = undefined;
       window.clearInterval(warmup);
       stream?.getTracks().forEach(track => track.stop());
       if (context) void context.close().catch(() => {});
       stream = undefined;
       context = undefined;
-      bars.forEach(bar => bar.style.removeProperty('--spectrum-level'));
+      element.dataset.live = 'false';
     }
 
     function reconnect() {
@@ -81,7 +102,7 @@ export function TaskbarSpectrum({ sourceKey, start, visible }: {
         const audio = context = new AudioContext();
         const analyser = audio.createAnalyser();
         analyser.fftSize = 4096;
-        analyser.smoothingTimeConstant = 0.55;
+        analyser.smoothingTimeConstant = 0.32;
         analyser.minDecibels = -78;
         analyser.maxDecibels = -20;
         const silence = audio.createGain();
@@ -93,23 +114,24 @@ export function TaskbarSpectrum({ sourceKey, start, visible }: {
 
         const spectrum = new Uint8Array(analyser.frequencyBinCount);
         const binSize = audio.sampleRate / analyser.fftSize;
-        const boundaries = Array.from({ length: bars.length + 1 }, (_, index) =>
-          Math.min(spectrum.length, Math.ceil(lowFrequency * (highFrequency / lowFrequency) ** (index / bars.length) / binSize)));
-        // Prime the analyser while the popup is hidden, without updating the bars.
+        const sample = createSpectrumMotion(binSize);
+        const measure = createBandMeter(binSize);
+        sampleProgress.current = () => {
+          analyser.getByteFrequencyData(spectrum);
+          return measure(spectrum, performance.now());
+        };
+        // Prime the analyser while the popup is hidden, without drawing.
         let warmupReads = 0;
         warmup = window.setInterval(() => {
           analyser.getByteFrequencyData(spectrum);
           if (++warmupReads >= 20 || spectrum.some(level => level > 0)) window.clearInterval(warmup);
         }, 50);
-        draw.current = () => {
+        draw.current = reduced => {
           analyser.getByteFrequencyData(spectrum);
-          bars.forEach((bar, index) => {
-            let peak = 0;
-            for (let bin = boundaries[index]; bin < Math.max(boundaries[index] + 1, boundaries[index + 1]); bin++) {
-              peak = Math.max(peak, spectrum[bin] ?? 0);
-            }
-            bar.style.setProperty('--spectrum-level', (0.035 + 0.965 * peak / 255).toFixed(3));
-          });
+          const curves = sample(spectrum, performance.now(), reduced);
+          const live = String(Boolean(curves));
+          if (element.dataset.live !== live) element.dataset.live = live;
+          if (curves) paths.forEach((path, i) => path.setAttribute('d', curves[i]));
         };
       } catch {
         if (!stopped) reconnect();
@@ -132,7 +154,20 @@ export function TaskbarSpectrum({ sourceKey, start, visible }: {
     };
   }, [sourceKey, start]);
 
-  return <div ref={display} className="taskbar-popup-widget taskbar-popup-visualizer" role="img" aria-label="音乐频谱">
-    {Array.from({ length: barCount }, (_, index) => <i key={index} aria-hidden="true" />)}
+  return <div ref={display} style={widget ? undefined : { display: 'none' }} className="taskbar-popup-widget taskbar-popup-visualizer" role="img" aria-label="音乐频谱">
+    <svg viewBox="0 0 480 100" preserveAspectRatio="none" aria-hidden="true">
+      <defs>
+        <linearGradient id="spectrum-gradient" gradientUnits="userSpaceOnUse" x1="0" x2="480">
+          <stop stopColor="var(--wave-start)" />
+          <stop offset=".5" stopColor="var(--pink)" />
+          <stop offset="1" stopColor="var(--wave-end)" />
+        </linearGradient>
+      </defs>
+      {[0, 1, 2].map(index => <g key={index}>
+        <path id={'spectrum-' + index} vectorEffect="non-scaling-stroke" />
+        <use href={'#spectrum-' + index} transform="translate(0 12) scale(1 .76)" />
+        <use href={'#spectrum-' + index} transform="translate(0 23) scale(1 .54)" />
+      </g>)}
+    </svg>
   </div>;
 }

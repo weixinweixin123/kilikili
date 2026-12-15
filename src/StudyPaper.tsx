@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import type { StudyLine } from './LyricStudy';
 import { anchorLookup, locateInk, strokeCenter, type Mark, type Point } from './studyInk';
 import { createPreview, cutStroke, drawPath, insideLasso, sampleStroke, selectionOutline, strokePieces } from './inkGeometry';
-import { InkToolbar, useInkPreferences, type Tool, type Shape } from './InkToolbar';
+import { InkToolbar, useInkPreferences, type StudyTool, type Shape } from './InkToolbar';
 import { useEventCallback } from './useEventCallback';
 import './study-ink.css';
 
@@ -82,24 +82,22 @@ const SavedStroke = memo(function SavedStroke({ item, point, selected, interacti
   </g>;
 });
 
-export function StudyPaper({ lines, active, toolbar, marks, onChange, remoteVersion, onDone, children }: {
-  lines: StudyLine[]; active: boolean; toolbar: RefObject<HTMLDivElement | null>;
+export function StudyPaper({ lines, tool, onTool, ready, toolbar, marks, onChange, remoteVersion, history, children }: {
+  lines: StudyLine[]; tool: StudyTool; onTool(tool: StudyTool): void; ready: boolean; toolbar: RefObject<HTMLDivElement | null>;
   marks: Mark[]; onChange(marks: Mark[]): void; remoteVersion: number;
-  onDone(): void; children: ReactNode;
+  history: { canUndo: boolean; canRedo: boolean; travel(back: boolean): void }; children: ReactNode;
 }) {
+  const active = ready && tool !== 'read' && tool !== 'break';
   const page = useRef<HTMLDivElement>(null);
   const preview = useRef<SVGPathElement>(null);
   const gesture = useRef<Gesture | null>(null);
-  const [tool, setTool] = useState<Tool>('pen');
-  const lastPen = useRef<Tool>('pen');
+  const lastPen = useRef<StudyTool>('pen');
   const { prefs, update } = useInkPreferences();
   const { color, size } = tool === 'marker' || tool === 'text' || tool === 'shape' ? prefs[tool] : prefs.pen;
   const [positions, setPositions] = useState(new Map<string, Point>());
   const [draft, setDraft] = useState<{ label: Label; point: Point } | null>(null);
   const [selected, setSelected] = useState<string[]>([]);
   const selection = useMemo(() => new Set(selected), [selected]);
-  const undo = useRef<Mark[][]>([]);
-  const redo = useRef<Mark[][]>([]);
   const cursor = useRef<HTMLDivElement>(null);
   const frame = useRef(0);
   function schedulePaint() {
@@ -132,20 +130,12 @@ export function StudyPaper({ lines, active, toolbar, marks, onChange, remoteVers
   }, [lines, hasMarks, measure]);
   useLayoutEffect(measure, [marks, lines, measure]);
 
-  function commit(next: Mark[]) {
-    undo.current.push(marks);
-    if (undo.current.length > 80) undo.current.shift();
-    redo.current = [];
-    onChange(next);
-  }
+  const commit = onChange;
 
   const travel = useEventCallback((back: boolean) => {
     if (gesture.current) return;
-    const next = (back ? undo : redo).current.pop();
-    if (!next) return;
-    (back ? redo : undo).current.push(marks);
     setSelected([]);
-    onChange(next);
+    history.travel(back);
   });
 
   function saveText(value: string) {
@@ -159,9 +149,10 @@ export function StudyPaper({ lines, active, toolbar, marks, onChange, remoteVers
     commit(next);
   }
 
-  function select(tool: Tool) {
+  function select(tool: StudyTool) {
+    cancel();
     setSelected([]);
-    setTool(tool);
+    onTool(tool);
     if (tool === 'pen' || tool === 'marker' || tool === 'shape' || tool === 'text') lastPen.current = tool;
   }
 
@@ -216,8 +207,6 @@ export function StudyPaper({ lines, active, toolbar, marks, onChange, remoteVers
   });
 
   useEffect(() => {
-    undo.current = [];
-    redo.current = [];
     setSelected([]);
     cancel();
   }, [remoteVersion, cancel]);
@@ -249,10 +238,11 @@ export function StudyPaper({ lines, active, toolbar, marks, onChange, remoteVers
     if (key === 'z' || key === 'y') { event.preventDefault(); travel(key === 'z' && !event.shiftKey); }
   });
   useEffect(() => {
-    if (!active) { cancel(); setDraft(null); setSelected([]); return; }
+    if (!active) { cancel(); setDraft(null); setSelected([]); }
+    if (!ready) return;
     document.addEventListener('keydown', handleKey);
     return () => document.removeEventListener('keydown', handleKey);
-  }, [active, handleKey, cancel]);
+  }, [active, ready, handleKey, cancel]);
 
   function begin(event: PointerEvent<HTMLDivElement>) {
     if (!active || gesture.current || event.button !== 0 || event.target instanceof HTMLTextAreaElement) return;
@@ -390,12 +380,12 @@ export function StudyPaper({ lines, active, toolbar, marks, onChange, remoteVers
   }, [marks, positions, selection, interactive, draft?.label.id]);
 
   return <div className="study-paper" ref={page}>
-    {toolbar.current && active && createPortal(<InkToolbar tool={tool} select={select} prefs={prefs} update={update}
-      canUndo={!!undo.current.length} canRedo={!!redo.current.length} travel={travel} selection={selected.length}
+    {toolbar.current && createPortal(<InkToolbar tool={tool} select={select} prefs={prefs} update={update} ready={ready}
+      canUndo={history.canUndo} canRedo={history.canRedo} travel={travel} selection={selected.length}
       onColor={value => commit(marks.map(mark => selection.has(mark.id) ? { ...mark, color: value } : mark))}
       onScale={factor => transformSelection(selected, 0, 0, false, factor)}
-      onCopy={() => transformSelection(selected, 16, 16, true)} onDelete={removeSelection} onDone={onDone} />, toolbar.current)}
-    <div inert={active}>{children}</div>
+      onCopy={() => transformSelection(selected, 16, 16, true)} onDelete={removeSelection} />, toolbar.current)}
+    <div>{children}</div>
     <div className="ink-layer" data-tool={active ? tool : undefined} data-marker-only={tool === 'eraser' && prefs.markerOnly}
       onPointerDown={begin} onPointerMove={move} onPointerUp={finish}
       onLostPointerCapture={event => { if (gesture.current?.pointer === event.pointerId) cancel(); }}

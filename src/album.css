@@ -67,6 +67,14 @@
   background: var(--pink-soft);
   box-shadow: none;
 }
+/* Keep the original opacity at 100%. Above it, reserve room for the entire
+   slider even on immersive backgrounds that already start near opaque. */
+:is(.album-ambient, .lyrics-ambient, .taskbar-popup-ambient, .inspiration-ambience, .settings-glow-strength) {
+  --glow-opacity: calc(
+    var(--wash-opacity) * min(1, var(--glow-strength, 1)) +
+    min(.2, var(--wash-opacity), 1 - var(--wash-opacity)) * max(0, var(--glow-strength, 1) - 1)
+  );
+}
 :is(.album-ambient, .lyrics-ambient) {
   position: absolute;
   inset: 0;
@@ -87,8 +95,9 @@
   opacity: 0;
   transition: opacity 300ms var(--ease-out);
 }
-:is(.album-ambient, .lyrics-ambient) img[data-visible="true"] { opacity: var(--wash-opacity, .32); }
-:root[data-theme="dark"] .album-ambient { --wash-opacity: .36; }
+:is(.album-ambient, .lyrics-ambient) img[data-visible="true"] { opacity: var(--glow-opacity); }
+:is(.album-ambient, .settings-glow-strength) { --wash-opacity: .32; }
+:root[data-theme="dark"] :is(.album-ambient, .settings-glow-strength) { --wash-opacity: .36; }
 
 /* Keep the glow in the app grid, independent of scrolling lyrics and the sidebar. */
 .lyrics-open > .listen-backdrop { grid-row: 1 / -1; }
@@ -244,6 +253,17 @@
 .playlist-toolbar .netease-song-pagination .icon-button { border-radius: 50%; }
 .playlist-toolbar .netease-page-select { border-radius: 14px; }
 .playlist-page .track-title { font-size: .84rem; font-weight: 500; }
+.track-thumbnail {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: var(--thumbnail-size, 38px);
+  height: var(--thumbnail-size, 38px);
+  overflow: hidden;
+  border-radius: 7px;
+  background: var(--listen-fill, var(--surface-inset));
+}
+.track-thumbnail > img { display: block; width: 100%; height: 100%; object-fit: cover; }
 .track-disc {
   width: 72%;
   aspect-ratio: 1;
@@ -253,7 +273,6 @@
     conic-gradient(from 30deg, #272432, #656171 15%, #272432 27% 50%, #656171 65%, #272432 82%);
 }
 .playlist-page .track-artist, .playlist-page .track-duration { font-size: .765rem; }
-.playlist-page .track-artist-edit { font-size: inherit; }
 .track-table .current .track-title-text { font-weight: 600; }
 @container playlist (max-width: 1030px) {
   .playlist-toolbar .playlist-commands > .command { padding-inline: 10px; }
@@ -308,7 +327,6 @@
     font-size: .7rem;
     z-index: 1;
   }
-  .track-table:not(.trash-table) .track-artist-edit { padding-inline: 0; }
   .track-table:not(.trash-table) td.track-duration { display: block; grid-area: 1 / 3 / 3; text-align: center; font-size: .69rem; }
   .track-table:not(.trash-table) .track-menu-cell { grid-area: 1 / 4 / 3; }
   .track-table:not(.trash-table) .track-actions .track-quick { display: none; }
@@ -325,12 +343,20 @@
   .playlist-page .playlist-toolbar { padding-block: 4px 7px; }
   .playlist-page .track-title { font-size: .77rem; }
 }
+@container playlist (max-width: 330px) {
+  .playlist-toolbar .playlist-commands:has(> button:nth-child(8)) { gap: 2px; }
+  .playlist-toolbar .playlist-commands:has(> button:nth-child(8)) > :is(.icon-button, .command:has(.playlist-action-label)) {
+    width: clamp(22px, calc((100cqi - 18px) / 9), 30px);
+    height: 26px;
+    min-height: 26px;
+  }
+}
 @container playlist (max-width: 315px) {
   .playlist-page .album-header { --sleeve-size: 44px; gap: 10px; }
   .album-sleeve::before { display: none; }
   .album-header .playlist-heading h1 { font-size: .93rem; }
   .album-header .playlist-heading > p span + span { display: none; }
-  .playlist-toolbar .playlist-commands > .command:has(.playlist-action-label) { min-height: 26px; width: 26px; }
+  .playlist-toolbar .playlist-commands:not(:has(> button:nth-child(8))) > .command:has(.playlist-action-label) { min-height: 26px; width: 26px; }
 }
 @media (max-height: 540px) {
   .playlist-page .album-header { --sleeve-size: 50px; padding-block: 10px; }

@@ -209,6 +209,21 @@ test('public playlist pagination preserves declared order and complete imports b
   assert.equal(all.tracks.at(-1).url, 'kilikili-netease:501');
   assert.deepEqual(calls.filter(call => call.name === 'song_detail').slice(1).map(call => call.input.ids.split(',').length), [200, 200, 101]);
 });
+test('pinned playlists page by ID without downloading all metadata or changing imports', async () => {
+  const { service, calls } = fixture({
+    playlist_detail: () => ok({ playlist: { id: 99, trackIds: Array.from({ length: 102 }, (_, i) => ({ id: i + 1 })) } }),
+    song_detail: input => ok({ songs: input.ids.split(',').map(id => song(Number(id))) }),
+  });
+  const pin = 'kilikili-netease:101';
+  const pages = await Promise.all([1, 2, 3].map(page => service.playlist('99', page, false, pin)));
+  const urls = pages.flatMap(page => page.tracks.map(track => track.url));
+  assert.equal(urls[0], pin);
+  assert.equal(new Set(urls).size, 102);
+  assert.equal(pages[1].beforePage, urls[49]);
+  assert.equal(pages[1].afterPage, urls[100]);
+  assert.ok(calls.filter(call => call.name === 'song_detail').every(call => call.input.ids.split(',').length <= 50));
+  assert.equal((await service.playlist('99', 1, true)).tracks[0].url, 'kilikili-netease:1');
+});
 test('playlist incomplete reads, unsafe inputs and mismatched identities fail without silent loss', async () => {
   const { service, calls } = fixture({
     playlist_detail: () => ok({ playlist: { id: 99, trackIds: [{ id: 1 }, { id: 2 }] } }),

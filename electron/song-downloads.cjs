@@ -1,3 +1,5 @@
+const { convertAudio } = require('./audio-convert.cjs');
+const downloadFormatSchema = import('../shared/download-format.mjs');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { createHash, randomUUID } = require('node:crypto');
@@ -5,7 +7,7 @@ const { audioFilename, MAX_AUDIO_BYTES } = require('./audio-download.cjs');
 const { readJson, writeJson } = require('./library-sync.cjs');
 
 function createSongDownloads({ directory, canonicalVideoUrl, transfer, acceptsLegacyVideo = () => false, onProgress = () => {}, onChange = () => {},
-  saveDirectory = async () => {} }) {
+  convert = convertAudio, saveDirectory = async () => {} }) {
   let indexPath = path.join(directory, '.downloads.json');
   const hash = url => createHash('sha256').update(url).digest('hex').slice(0, 16);
   const isVideo = filename => path.extname(filename) === '.mp4';
@@ -17,13 +19,14 @@ function createSongDownloads({ directory, canonicalVideoUrl, transfer, acceptsLe
       throw new Error('下载记录读取失败，原文件已保留，请检查下载文件夹');
     });
     if (saved && (saved.version !== 1 || !Array.isArray(saved.entries))) throw new Error('下载记录格式无效，原文件已保留');
+    const { isDownloadFormat } = await downloadFormatSchema;
     const result = new Map();
     for (const item of saved?.entries || []) {
       const url = canonicalVideoUrl(item?.url);
       const extension = typeof item?.filename === 'string' ? path.extname(item.filename) : '';
       if (!url || url !== item.url || typeof item.filename !== 'string' ||
           path.basename(item.filename) !== item.filename || /[<>:"/\\|?*\x00-\x1f]/.test(item.filename) ||
-          !(extension === '.m4a' || extension === '.mp4' && acceptsLegacyVideo(url)) ||
+          !(isDownloadFormat(extension.slice(1)) || extension === '.mp4' && acceptsLegacyVideo(url)) ||
           !item.filename.endsWith(`--${hash(url)}-${item.token}${extension}`) ||
           !/^[a-f0-9-]{36}$/.test(item.token) || !Number.isSafeInteger(item.bytes) ||
           item.bytes < 12 || item.bytes > MAX_AUDIO_BYTES) continue;
@@ -52,7 +55,13 @@ function createSongDownloads({ directory, canonicalVideoUrl, transfer, acceptsLe
       handle = await fs.open(file, 'r');
       const header = Buffer.alloc(12);
       const { bytesRead } = await handle.read(header, 0, 12, 0);
-      return bytesRead === 12 && header.toString('ascii', 4, 8) === 'ftyp';
+      if (bytesRead !== 12) return false;
+      switch (path.extname(file)) {
+        case '.mp3': return header.toString('ascii', 0, 3) === 'ID3' || (header.readUInt16BE(0) & 0xffe0) === 0xffe0;
+        case '.flac': return header.toString('ascii', 0, 4) === 'fLaC';
+        case '.wav': return header.toString('ascii', 0, 4) === 'RIFF' && header.toString('ascii', 8, 12) === 'WAVE';
+        default: return header.toString('ascii', 4, 8) === 'ftyp';
+      }
     } catch { return false; }
     finally { await handle?.close(); }
   }
@@ -128,12 +137,15 @@ function createSongDownloads({ directory, canonicalVideoUrl, transfer, acceptsLe
       if (active) throw new Error('已有歌曲正在下载，请等待完成或取消');
       const url = canonicalVideoUrl(input?.url);
       if (!url || typeof input?.id !== 'string' || !/^[a-zA-Z0-9_-]{1,80}$/.test(input.id)) throw new Error('请选择有效的视频');
+      const format = input.format ?? 'm4a';
       const task = { id: input.id, controller: new AbortController() };
       task.onProgress = (phase, received = 0, total = 0) => onProgress({ id: task.id, phase, received, total });
       task.finished = new Promise(resolve => { task.finish = resolve; });
       active = task;
-      let destination, committed = false;
+      let destination, original, committed = false;
       try {
+        const { isDownloadFormat } = await downloadFormatSchema;
+        if (!isDownloadFormat(format)) throw new Error('不支持的下载格式');
         const existing = await serial(() => findEntry(url));
         task.controller.signal.throwIfAborted();
         if (existing && !isVideo(existing.filename)) return { canceled: false, filePath: path.join(directory, existing.filename) };
@@ -143,9 +155,17 @@ function createSongDownloads({ directory, canonicalVideoUrl, transfer, acceptsLe
         task.controller.signal.throwIfAborted();
         const identity = existing?.url ?? url;
         const token = randomUUID();
-        const filename = `${audioFilename(input.title || audio.title).slice(0, -4)}--${hash(identity)}-${token}.m4a`;
+        const filename = `${audioFilename(input.title || audio.title).slice(0, -4)}--${hash(identity)}-${token}.${format}`;
         destination = path.join(directory, filename);
-        await transfer.save(audio, destination, task);
+        if (format === 'm4a') await transfer.save(audio, destination, task);
+        else {
+          original = path.join(directory, '.' + token + '.m4a');
+          await transfer.save(audio, original, task);
+          task.controller.signal.throwIfAborted();
+          task.onProgress('converting');
+          await convert(original, destination, format, task.controller.signal);
+          if ((await fs.stat(destination)).size >= MAX_AUDIO_BYTES) throw new Error('转换后的音频超过 2 GB，请改用其他格式');
+        }
         task.controller.signal.throwIfAborted();
         const item = { url: identity, filename, token, bytes: (await fs.stat(destination)).size,
           aliases: [...new Set((audio.aliases || []).map(canonicalVideoUrl).filter(Boolean))].slice(0, 2) };
@@ -165,6 +185,7 @@ function createSongDownloads({ directory, canonicalVideoUrl, transfer, acceptsLe
         if (error.name === 'TimeoutError') throw new Error('视频平台响应超时，请稍后重试');
         throw error;
       } finally {
+        if (original) await fs.unlink(original).catch(() => {});
         if (destination && !committed) await fs.unlink(destination).catch(() => {});
         if (active === task) active = undefined;
         task.finish();

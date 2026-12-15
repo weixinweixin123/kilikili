@@ -18,7 +18,7 @@
   gap: 12px;
   min-height: 54px;
   padding: 8px clamp(10px, 2cqw, 30px);
-  border-bottom: 1px solid var(--line);
+  border-bottom: none;
 }
 .lyrics-page[data-study="true"] .lyrics-title { display: flex; align-items: baseline; gap: 12px; }
 .lyrics-page[data-study="true"] .lyrics-title h1 { margin: 0; font-size: 1.1rem; }
@@ -40,11 +40,24 @@
 .lyrics-page[data-study="true"] .lyrics-scroll { mask-image: none; }
 .lyrics-page[data-style="immersive"][data-study="true"] { --text-secondary: #ffffffda; }
 .study-reading-status { padding: 6px 14px; font-size: .75rem; color: var(--muted); }
-.study-insert-break { color: var(--pink-text); }
-.study-insert-break:hover { text-decoration: underline; }
+.study-phrase { cursor: text; user-select: none; border-radius: 3px; }
+.study-phrase > span { position: relative; }
+.study-phrase:is(:hover, :focus-visible) [data-side]::before {
+  content: '';
+  position: absolute;
+  inset: .05em auto 0 -1px;
+  width: 2px;
+  background: var(--pink-text);
+  border-radius: 2px;
+  pointer-events: none;
+}
+.study-phrase:is(:hover, :focus-visible) [data-side="right"]::before { left: calc(100% - 1px); }
+.study-phrase .study-break { cursor: pointer; }
+.study-phrase .study-break:hover { background: var(--pink-soft); border-radius: 3px; }
+.study-phrase .study-break::before { display: none; }
 
 .lyric-study-lines {
-  --time-width: max(60px, 4.3rem);
+  --time-width: max(60px, 68px * var(--font-scale, 1));
   display: grid;
   padding: 6px 6px 14px 0;
 }
@@ -81,6 +94,8 @@
 .study-line.search-match { background: var(--surface-hover-soft); }
 .study-line.selected-match { box-shadow: inset 0 0 0 1px var(--blue); }
 .study-timestamp {
+  position: relative;
+  z-index: 1;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -91,12 +106,14 @@
   border-radius: 7px;
 }
 .study-timestamp time { font-size: .75rem; font-variant-numeric: tabular-nums; }
-.study-timestamp svg { opacity: 0; }
+.study-timestamp svg { flex: none; opacity: .56; }
+.study-timestamp[data-playing] { color: var(--pink-text); background: var(--pink-soft); }
+.study-line .study-edit:disabled { visibility: hidden; }
 .study-line:is(.current, :hover, :focus-within) .study-timestamp svg { opacity: 1; }
 .study-timestamp:hover:enabled, .study-line .study-edit:hover { color: var(--pink-text); background: var(--pink-soft); }
 .study-line .study-edit { width: 30px; height: 30px; color: var(--muted); }
 @media (hover: hover) {
-  .study-line:not(.current, :hover, :focus-within) .study-edit { opacity: 0; }
+  .study-line:not(.current, :hover, :focus-within) .study-edit:not([aria-expanded="true"]) { opacity: 0; }
 }
 .study-line dl, .study-interlude { grid-column: 2; }
 .study-line dl { display: grid; grid-template-columns: minmax(0, 1fr); gap: 3px; margin: 0; }
@@ -241,14 +258,29 @@
 .study-word-popup li + li { margin-top: 4px; }
 .study-word-popup .study-word-status { color: var(--muted); font-size: .75rem; }
 
-.modal.lyric-study-editor {
-  width: min(570px, calc(100% - 24px));
-  padding: 0;
+.study-line .study-edit[aria-expanded="true"] { opacity: 1; background: var(--pink-soft); color: var(--pink-text); }
+.lyric-study-editor {
+  position: relative;
+  z-index: 1;
+  min-width: 0;
+  margin: 0 clamp(6px, 1cqw, 16px) 12px calc(var(--time-width) + clamp(12px, 2cqw, 30px));
+  padding: 10px 14px;
   color: var(--text);
+  font-size: .83rem;
+  border-radius: 10px;
+  background: var(--surface-hover-soft);
+  scroll-margin-block: 8px;
 }
-.lyric-study-editor::backdrop { background: var(--backdrop); }
-.study-editor-tip { margin: 0; color: var(--muted); font-size: .76rem; line-height: 1.5; }
-.study-editor-fields { display: grid; gap: 10px; }
+.lyric-study-editor > strong { display: block; margin-bottom: 8px; }
+.lyric-study-editor .library-form { padding: 0; gap: 9px; }
+.study-corrections summary { cursor: pointer; color: var(--text-secondary); font-size: .78rem; padding-block: 4px; }
+.study-corrections summary:hover { color: var(--pink-text); }
+.study-editor-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 14px; margin-top: 8px; }
+@container (max-width: 550px) {
+  .lyric-study-editor { margin-inline: 6px; padding-inline: 8px; }
+  .study-editor-fields, .study-reading-fields { grid-template-columns: minmax(0, 1fr); }
+  .study-note-row { gap: 4px; }
+}
 .study-editor-field { display: grid; gap: 4px; min-width: 0; }
 .study-field-heading { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; font-size: .76rem; }
 .study-editor-field textarea, .study-note-row textarea {
@@ -276,8 +308,8 @@
   .lyrics-heading .lyrics-song-actions { padding-right: 4px; }
   .lyrics-heading .lyrics-song-actions .icon-button { width: 26px; }
   .study-line { padding: 10px 6px; }
-  .study-timestamp svg { display: none; }
-  .lyric-study-lines { --time-width: 3rem; }
+  .study-timestamp { gap: 3px; }
+  .lyric-study-lines { --time-width: max(54px, 60px * var(--font-scale, 1)); }
 }
 @container (max-width: 430px) {
   .lyrics-page[data-study="true"] .lyrics-heading { flex-wrap: wrap; gap: 2px; }
@@ -285,7 +317,7 @@
   .lyrics-page[data-study="true"] .lyrics-actions { gap: 1px; }
   .lyrics-page[data-study="true"] .lyrics-display-options { top: 64px; max-height: calc(100% - 72px); }
   .lyrics-heading .lyrics-song-actions { border: 0; padding: 0; }
-  .lyric-study-lines { --time-width: 2.6rem; }
+  .lyric-study-lines { --time-width: max(48px, 52px * var(--font-scale, 1)); }
   .study-line { grid-template-columns: var(--time-width) minmax(0, 1fr) 24px; gap: 4px; }
   .study-line .study-edit { width: 24px; }
   .study-timestamp time { font-size: .66rem; }

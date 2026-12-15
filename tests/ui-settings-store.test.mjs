@@ -7,6 +7,40 @@ import { createRequire } from 'node:module';
 
 const { createUiSettingsStore, normalizeFontScale, normalizePageScale, normalizePopupTiming, normalizePlaylistDisplay, normalizeTrackIndicators } = createRequire(import.meta.url)('../electron/ui-settings-store.cjs');
 
+test('platform accent survives reopening and rejects invalid preferences', () => fixture(async file => {
+  const ui = createUiSettingsStore(file);
+  assert.equal((await ui.snapshot()).accent, 'bilibili');
+  for (const accent of ['qqmusic', 'douyin', 'netease', 'bilibili']) {
+    await ui.saveAccent(accent);
+    assert.equal((await createUiSettingsStore(file).snapshot()).accent, accent);
+  }
+  await assert.rejects(ui.saveAccent('other'));
+  await ui.saveSynced({ accent: 'douyin' });
+  assert.equal((await ui.snapshot()).accent, 'douyin');
+  await fs.writeFile(file, JSON.stringify({ accent: '#fff' }));
+  assert.equal((await ui.snapshot()).accent, 'bilibili');
+}));
+
+test('page font changes merge across simultaneous fields and a reset survives reopening', () => fixture(async file => {
+  const ui = createUiSettingsStore(file);
+  const { pageFonts, fontWeight } = await ui.snapshot();
+  assert.equal(fontWeight, 400);
+  assert.deepEqual(pageFonts.study, {});
+  await Promise.all([ui.saveFontWeight(600), ui.savePageFonts({ study: { weight: 700 } }, pageFonts),
+    ui.savePageFonts({ study: { scale: 1.15 }, popup: { family: 'SimSun' } }, pageFonts)]);
+  const saved = await createUiSettingsStore(file).snapshot();
+  assert.deepEqual(saved.pageFonts.study, { weight: 700, scale: 1.15 });
+  assert.deepEqual(saved.pageFonts.popup, { family: 'SimSun' });
+  assert.equal(saved.fontWeight, 600);
+  await assert.rejects(ui.saveFontWeight(425));
+  await assert.rejects(ui.savePageFonts({ bad: {} }));
+  await assert.rejects(ui.savePageFonts({ lyrics: { weight: '600' } }));
+  await ui.savePageFonts({ study: {} }, saved.pageFonts);
+  const reset = await createUiSettingsStore(file).snapshot();
+  assert.deepEqual(reset.pageFonts.study, {});
+  assert.deepEqual(reset.pageFonts.popup, saved.pageFonts.popup);
+}));
+
 test('track dividers default on, persist across restarts and accept only a boolean', () => fixture(async file => {
   const store = createUiSettingsStore(file);
   assert.equal((await store.snapshot()).trackDividers, true);
@@ -34,6 +68,27 @@ test('cover glow defaults on for every page, recovers invalid fields and persist
   assert.deepEqual((await reopened.snapshot()).coverGlow, edited);
   await reopened.saveSynced({ coverGlow: { ...edited, study: false } });
   assert.deepEqual((await store.snapshot()).coverGlow, { ...edited, study: false });
+}));
+
+test('glow strength persists independently from the page switches and rejects invalid percentages', () => fixture(async file => {
+  const store = createUiSettingsStore(file);
+  assert.equal((await store.snapshot()).coverGlowStrength, 100);
+  await fs.writeFile(file, JSON.stringify({ coverGlowStrength: -1, coverGlow: { lyrics: false } }));
+  const { coverGlow, coverGlowStrength } = await store.snapshot();
+  assert.equal(coverGlowStrength, 100);
+  for (const strength of [0, 63, 200]) {
+    assert.equal(await store.saveCoverGlowStrength(strength), strength);
+    const reopened = await createUiSettingsStore(file).snapshot();
+    assert.equal(reopened.coverGlowStrength, strength);
+    assert.deepEqual(reopened.coverGlow, coverGlow);
+  }
+  for (const invalid of [-1, 201, 99.5, '0', null, NaN, Infinity, true]) {
+    await assert.rejects(store.saveCoverGlowStrength(invalid), /光晕强度/);
+  }
+  assert.equal((await store.snapshot()).coverGlowStrength, 200);
+  await store.saveSynced({ coverGlowStrength: 0 });
+  await store.saveCoverGlow({ ...coverGlow, study: false });
+  assert.equal((await store.snapshot()).coverGlowStrength, 0);
 }));
 
 test('popup theme defaults to the system and accepts synced changes', () => fixture(async file => {
@@ -277,6 +332,17 @@ test('popup enabled defaults on for old settings and persists off without losing
   const enabled = { ...disabled, enabled: true };
   assert.deepEqual(await reopened.savePopupTiming(enabled), enabled);
   assert.deepEqual(await createUiSettingsStore(file).loadPopupTiming(), enabled);
+}));
+
+test('online sidebar sections default to both, remember hidden order and reject invalid providers', () => fixture(async file => {
+  const store = createUiSettingsStore(file);
+  assert.deepEqual((await store.snapshot()).playlistSections, { netease: true, qqmusic: true, first: 'netease' });
+  const hidden = { netease: false, qqmusic: false, first: 'qqmusic' };
+  await store.savePlaylistSections(hidden);
+  await assert.rejects(store.savePlaylistSections({ ...hidden, first: 'other' }));
+  assert.deepEqual((await createUiSettingsStore(file).snapshot()).playlistSections, hidden);
+  await fs.writeFile(file, JSON.stringify({ playlistSections: { netease: false, first: 'other' } }));
+  assert.deepEqual((await store.snapshot()).playlistSections, { netease: false, qqmusic: true, first: 'netease' });
 }));
 
 test('playlist display preserves existing defaults and normalizes old or malformed settings independently', () => fixture(async file => {

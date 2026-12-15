@@ -26,6 +26,7 @@ window.addEventListener('ended', event => {
       || !media.ended || media.loop || media !== selectedMedia()) return;
   event.stopImmediatePropagation();
   media.pause();
+  if (media.hasAttribute?.('data-kilikili-study-line')) return;
   if (completed === media) return;
   completed = media;
   ipcRenderer.send('source:media-ended', { requestId: policy.requestId, url: location.href });

@@ -71,6 +71,34 @@ export function qqMusicPlaylistCountIsStale(directoryCount, trackCount, previous
     (previousTrackCount === undefined || previousTrackCount === trackCount);
 }
 
+/** A directory can advertise new songs before either detail API has them.
+ * Also keep checking a previous, longer version after a confirmed removal.
+ * @param {number | undefined} expected @param {number} count
+ * @param {number | undefined} previous @param {boolean} changed
+ */
+export function qqMusicPlaylistNeedsUpdate(expected, count, previous, changed) {
+  return expected !== undefined && (count < expected ||
+    changed && qqMusicPlaylistCountIsStale(expected, count, previous));
+}
+
+/** Prefer a confirmed snapshot. For a new playlist all endpoints may still be
+ * behind the directory. Keep the best single response without mixing versions.
+ * @template {{ tracks: unknown[], partial?: boolean }} T
+ * @param {T | null | undefined} current
+ * @param {T | null | undefined} candidate
+ * @param {(count: number) => boolean} [isStale]
+ */
+export function preferQQMusicPlaylist(current, candidate, isStale) {
+  if (!current || !candidate) return current ?? candidate ?? null;
+  const confirmed = value => !value.partial && !isStale?.(value.tracks.length);
+  if (confirmed(current)) return current;
+  if (confirmed(candidate)) return candidate;
+  if (candidate.tracks.length !== current.tracks.length) {
+    return candidate.tracks.length > current.tracks.length ? candidate : current;
+  }
+  return current.partial && !candidate.partial ? candidate : current;
+}
+
 /** @param {readonly {id: string, count?: number}[] | undefined} before
  * @param {readonly {id: string, count?: number}[]} after */
 export function changedQQMusicPlaylistCounts(before, after) {
@@ -206,7 +234,8 @@ export function qqMusicCollection(data, id) {
     partial };
 }
 
-/** @param {string} id @param {number} maxTracks @param {(offset: number) => Promise<any>} fetchPage @param {boolean} [includeReferences] */
+/** @param {string} id @param {number} maxTracks @param {(offset: number) => Promise<any>} fetchPage
+ * @param {boolean | 'members'} [includeReferences] Only individual edits may use references from a short response. */
 export async function readQQMusicPlaylistPages(id, maxTracks, fetchPage, includeReferences = false) {
   const tracks = [];
   const seen = new Set();
@@ -232,9 +261,9 @@ export async function readQQMusicPlaylistPages(id, maxTracks, fetchPage, include
     }
     tracks.push(...songs);
     if (!data.hasmore) {
-      if (tracks.length !== total) return null;
+      if (tracks.length !== total && (includeReferences === true || !tracks.length || tracks.length > total)) return null;
       const title = first.list.data.dirinfo.title;
-      return { name: (typeof title === 'string' && title.trim()) || 'QQ 音乐歌单', tracks, partial: false,
+      return { name: (typeof title === 'string' && title.trim()) || 'QQ 音乐歌单', tracks, partial: tracks.length !== total,
         ...(includeReferences ? { songReferences } : {}) };
     }
     if (!songs.length || tracks.length >= total || pageNumber === 100) return null;

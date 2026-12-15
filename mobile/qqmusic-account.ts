@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { changedQQMusicPlaylistCounts, qqMusicPlaylistId, qqMusicPlaylistCountIsStale, QQ_MUSIC_DIRECTORY_RECHECK_MS,
+import { changedQQMusicPlaylistCounts, qqMusicPlaylistId, qqMusicPlaylistNeedsUpdate, QQ_MUSIC_DIRECTORY_RECHECK_MS,
   queuePendingQQMusicPlaylists, queueUnopenedQQMusicPlaylists } from '../shared/qqmusic.mjs';
 import { readQQMusicPlaylistAfterDirectoryMiss } from '../shared/qqmusic-refresh.mjs';
 import { readData, updateData } from './library-store';
@@ -165,17 +165,16 @@ export function useQQMusicAccount(available: boolean) {
     if (!account || !entry) return null;
     const previousTrackCount = opened.current.get(id)?.tracks.length;
     const job = readQQAccountPlaylist(account, entry, count =>
-      stale.current.has(id) && qqMusicPlaylistCountIsStale(entry.count, count, previousTrackCount)).then(async result => {
+      qqMusicPlaylistNeedsUpdate(entry.count, count, previousTrackCount, stale.current.has(id))).then(async result => {
       await directoryRequest.current?.result;
       const latest = directory.current.find(item => item.id === id);
       if (current !== revision.current || pending.current.get(id) !== job || !latest || latest.dir !== entry.dir) {
         throw new Error('QQ 音乐账号或歌单已变化，请重新选择');
       }
-      if ((stale.current.has(id) || latest.count !== entry.count) &&
-          qqMusicPlaylistCountIsStale(latest.count, result.tracks.length, previousTrackCount)) {
-        throw new Error('QQ 音乐歌单曲目暂未完整更新，请稍后重试');
-      }
+      const partial = result.partial || qqMusicPlaylistNeedsUpdate(latest.count, result.tracks.length, previousTrackCount,
+        stale.current.has(id) || latest.count !== entry.count);
       return { ...result, name: latest.name,
+        ...(partial ? { partial: true } : {}),
         isCurrent: () => current === revision.current && matchesPlaylistSource(id, latest) };
     }).catch(error => {
       if (error instanceof QQMusicLoginExpired && current === revision.current && pending.current.get(id) === job) {
@@ -260,6 +259,19 @@ export function useQQMusicAccount(available: boolean) {
       const result = await lookup(id);
       if (!result || current !== revision.current || !shouldContinue() || result.isCurrent?.() === false) return null;
       const { isCurrent: _isCurrent, ...playlist } = result;
+      if (playlist.partial) {
+        if (!opportunistic || opened.current.has(id)) stale.current.add(id);
+        if (selection.current === id) {
+          const cached = opened.current.get(id);
+          const displayed = cached?.tracks.length ? { ...cached, partial: true } : playlist;
+          const count = directory.current.find(item => item.id === id)?.count;
+          setPlaylist(displayed);
+          setPlaylistError(count && displayed.tracks.length < count
+            ? `已读取 ${displayed.tracks.length} / ${count} 首` : '部分歌曲暂未更新，已保留原有歌曲');
+        }
+        saveCache();
+        return result;
+      }
       stale.current.delete(id);
       if (!opportunistic || opened.current.has(id) || opened.current.size < cachedPlaylistsLimit) {
         opened.current.delete(id);
@@ -321,7 +333,7 @@ export function useQQMusicAccount(available: boolean) {
         revisionAtStart === revision.current && matchesPlaylistSource(id, sourceEntry);
       const result = await refreshPlaylist(id, shouldContinue, backgroundScan);
       if (!shouldContinue() || revisionAtStart !== revision.current) return false;
-      if (!result || result.isCurrent?.() === false || !isSourceCurrent()) {
+      if (!result || result.partial || result.isCurrent?.() === false || !isSourceCurrent()) {
         if (backgroundScan) unopenedRetries.current.add(id);
         complete = false;
       } else {

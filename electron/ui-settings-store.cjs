@@ -1,8 +1,17 @@
+const vinylSchema = import('../shared/vinyl-effects.mjs');
+const progressMotionSchema = import('../shared/progress-motion.mjs');
+const musicQualitySchema = import('../shared/music-quality.mjs');
+const downloadFormatSchema = import('../shared/download-format.mjs');
+const coverPresentationSchema = import('../shared/cover-presentation.mjs');
+const inspirationSchema = import('../shared/inspiration.mjs');
+const accentSchema = import('../shared/accent.mjs');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { normalizeGlobalShortcuts } = require('./global-shortcuts.cjs');
 const { isTaskbarPlaylistId } = require('./taskbar.cjs');
+const playlistSectionSchema = import('../shared/playlist-sections.mjs');
+const fontSchema = import('../shared/fonts.mjs');
 const coverGlowSchema = import('../shared/cover-glow.mjs');
 
 const taskbarPopupThemes = ['system', 'app', 'light', 'dark'];
@@ -52,11 +61,16 @@ function normalizeNeteaseRefreshMinutes(value) {
 
 function createUiSettingsStore(filePath) {
   let pending = Promise.resolve();
-  const defaults = async () => ({ fontScale: 1, fontFamily: '', pageScale: 1, webTheme: 'app', popupTiming: normalizePopupTiming(null),
+  const defaults = async () => ({ neteaseQuality: (await musicQualitySchema).neteaseQuality(), qqMusicQuality: (await musicQualitySchema).qqMusicQuality(), downloadFormat: 'm4a', coverPresentation: (await coverPresentationSchema).normalizeCoverPresentation(null),
+    inspiration: (await inspirationSchema).normalizeInspiration(null), accent: 'bilibili', fontScale: 1, fontFamily: '', pageScale: 1, webTheme: 'app', popupTiming: normalizePopupTiming(null),
+    fontWeight: 400, pageFonts: (await fontSchema).normalizePageFonts(null),
+    playlistSections: { ...(await playlistSectionSchema).defaultPlaylistSections },
     downloadsDirectory: null, taskbarPopupTheme: 'system', taskbarHiddenPlaylists: [], playlistDisplay: normalizePlaylistDisplay(null), trackIndicators: normalizeTrackIndicators(null),
     playlistIconButtons: false, neteaseFullPlaylist: false, shufflePlaylistTracks: false, selectOnTrackLocate: false, reorderAnimation: true,
+    vinylRotation: true, vinylEffect: 'off', progressMotion: (await progressMotionSchema).defaultProgressMotion,
     trackHoverStyle: 'highlight', trackDividers: true, playlistScrollbar: 'always', recentPlaylistsFirst: false, skipUnavailable: false, shufflePrevious: 'history',
     coverGlow: (await coverGlowSchema).normalizeCoverGlow(null),
+    coverGlowStrength: (await coverGlowSchema).defaultGlowStrength,
     wheelControls: true, neteaseRefreshMinutes: 30, qqMusicRefreshMinutes: 30, qqMusicRefreshExplicit: false,
     globalShortcuts: normalizeGlobalShortcuts(null) });
   async function read() {
@@ -68,14 +82,20 @@ function createUiSettingsStore(filePath) {
     }
     try {
       const value = JSON.parse(contents);
-      return { fontScale: normalizeFontScale(value?.fontScale),
+      return { neteaseQuality: (await musicQualitySchema).neteaseQuality(value?.neteaseQuality), qqMusicQuality: (await musicQualitySchema).qqMusicQuality(value?.qqMusicQuality),
+        downloadFormat: (await downloadFormatSchema).normalizeDownloadFormat(value?.downloadFormat), coverPresentation: (await coverPresentationSchema).normalizeCoverPresentation(value?.coverPresentation),
+        inspiration: (await inspirationSchema).normalizeInspiration(value?.inspiration),
+        accent: (await accentSchema).normalizeAccent(value?.accent), fontScale: normalizeFontScale(value?.fontScale),
         fontFamily: normalizeFontFamily(value?.fontFamily),
+        fontWeight: (await fontSchema).normalizeFontWeight(value?.fontWeight),
+        pageFonts: (await fontSchema).normalizePageFonts(value?.pageFonts),
         pageScale: normalizePageScale(value?.pageScale),
         webTheme: ['app', 'light', 'dark'].includes(value?.webTheme) ? value.webTheme : 'app',
         popupTiming: normalizePopupTiming(value?.popupTiming),
         taskbarPopupTheme: taskbarPopupThemes.includes(value?.taskbarPopupTheme) ? value.taskbarPopupTheme : 'system',
         taskbarHiddenPlaylists: normalizeTaskbarHiddenPlaylists(value?.taskbarHiddenPlaylists),
         playlistDisplay: normalizePlaylistDisplay(value?.playlistDisplay),
+        playlistSections: (await playlistSectionSchema).normalizePlaylistSections(value?.playlistSections),
         playlistIconButtons: value?.playlistIconButtons === true,
         neteaseFullPlaylist: value?.neteaseFullPlaylist === true,
         shufflePlaylistTracks: value?.shufflePlaylistTracks === true,
@@ -84,7 +104,11 @@ function createUiSettingsStore(filePath) {
         reorderAnimation: value?.reorderAnimation !== false,
         trackDividers: value?.trackDividers !== false,
         coverGlow: (await coverGlowSchema).normalizeCoverGlow(value?.coverGlow),
+        coverGlowStrength: (await coverGlowSchema).normalizeGlowStrength(value?.coverGlowStrength),
         trackHoverStyle: trackHoverStyles.includes(value?.trackHoverStyle) ? value.trackHoverStyle : 'highlight',
+        vinylEffect: (await vinylSchema).normalizeVinylEffect(value?.vinylEffect),
+        vinylRotation: value?.vinylRotation !== false,
+        progressMotion: (await progressMotionSchema).normalizeProgressMotion(value?.progressMotion),
         playlistScrollbar: playlistScrollbars.includes(value?.playlistScrollbar) ? value.playlistScrollbar : 'always',
         recentPlaylistsFirst: value?.recentPlaylistsFirst === true,
         skipUnavailable: value?.skipUnavailable === true,
@@ -100,7 +124,8 @@ function createUiSettingsStore(filePath) {
   }
   function save(patch) {
     const write = pending.then(async () => {
-      const settings = { ...await read(), ...patch };
+      const current = await read();
+      const settings = { ...current, ...(typeof patch === 'function' ? patch(current) : patch) };
       await fs.mkdir(path.dirname(filePath), { recursive: true });
       const temporaryPath = `${filePath}.${randomUUID()}.tmp`;
       try {
@@ -116,13 +141,14 @@ function createUiSettingsStore(filePath) {
     return write;
   }
   return {
+    defaults,
     async snapshot() { await pending; return read(); },
     // Called only with the explicitly validated cross-device preference allowlist.
     saveSynced(patch) {
-      const allowed = ['fontScale', 'fontFamily', 'pageScale', 'webTheme', 'popupTiming', 'playlistDisplay', 'trackIndicators',
+      const allowed = ['neteaseQuality', 'qqMusicQuality', 'downloadFormat', 'coverPresentation', 'inspiration', 'accent', 'fontScale', 'fontFamily', 'fontWeight', 'pageFonts', 'pageScale', 'webTheme', 'popupTiming', 'playlistDisplay', 'trackIndicators',
         'selectOnTrackLocate', 'reorderAnimation', 'neteaseRefreshMinutes', 'qqMusicRefreshMinutes', 'globalShortcuts', 'playlistIconButtons',
         'neteaseFullPlaylist', 'shufflePlaylistTracks', 'trackHoverStyle', 'recentPlaylistsFirst', 'skipUnavailable', 'wheelControls',
-        'taskbarPopupTheme', 'taskbarHiddenPlaylists', 'shufflePrevious', 'playlistScrollbar', 'trackDividers', 'coverGlow'];
+        'taskbarPopupTheme', 'taskbarHiddenPlaylists', 'shufflePrevious', 'vinylRotation', 'vinylEffect', 'progressMotion', 'playlistScrollbar', 'trackDividers', 'coverGlow', 'coverGlowStrength', 'playlistSections'];
       return save(Object.fromEntries(allowed.filter(key => Object.hasOwn(patch, key)).map(key => [key, patch[key]])));
     },
     async loadGlobalShortcuts() {
@@ -133,6 +159,29 @@ function createUiSettingsStore(filePath) {
       try {
         return save({ globalShortcuts: normalizeGlobalShortcuts(value, true) }).then(settings => settings.globalShortcuts);
       } catch (error) { return Promise.reject(error); }
+    },
+    async saveFontWeight(value) {
+      if (!(await fontSchema).isFontWeight(value)) throw new Error('无效的字体粗细');
+      return save({ fontWeight: value }).then(settings => settings.fontWeight);
+    },
+    async savePageFonts(value, base) {
+      const { fontPages, isPageFont, normalizePageFonts } = await fontSchema;
+      if (!value || Array.isArray(value) || typeof value !== 'object' ||
+          Object.keys(value).some(key => !fontPages.includes(key) || !isPageFont(value[key]))) {
+        throw new Error('无效的页面字体设置');
+      }
+      const next = normalizePageFonts(value), previous = normalizePageFonts(base);
+      return save(({ pageFonts }) => {
+        for (const page of fontPages) {
+          if (!Object.hasOwn(value, page)) continue;
+          for (const key of ['family', 'scale', 'weight']) {
+            if (base && previous[page][key] === next[page][key]) continue;
+            if (next[page][key] === undefined) delete pageFonts[page][key];
+            else pageFonts[page][key] = next[page][key];
+          }
+        }
+        return { pageFonts };
+      }).then(settings => settings.pageFonts);
     },
     async loadFontFamily() {
       await pending;
@@ -198,6 +247,12 @@ function createUiSettingsStore(filePath) {
     saveDownloadsDirectory(value) {
       if (typeof value !== 'string' || !path.isAbsolute(value)) return Promise.reject(new Error('无效的下载文件夹'));
       return save({ downloadsDirectory: value }).then(settings => settings.downloadsDirectory);
+    },
+    savePlaylistSections(value) {
+      if (typeof value?.netease !== 'boolean' || typeof value?.qqmusic !== 'boolean' ||
+          !['netease', 'qqmusic'].includes(value?.first)) return Promise.reject(new Error('无效的在线歌单区域设置'));
+      const { netease, qqmusic, first } = value;
+      return save({ playlistSections: { netease, qqmusic, first } }).then(settings => settings.playlistSections);
     },
     async loadPlaylistDisplay() {
       await pending;
@@ -266,9 +321,63 @@ function createUiSettingsStore(filePath) {
       }
       return (await save({ coverGlow: normalizeCoverGlow(value) })).coverGlow;
     },
+    async saveNeteaseQuality(value) {
+      return (await save({ neteaseQuality: (await musicQualitySchema).neteaseQuality(value) })).neteaseQuality;
+    },
+    async saveQQMusicQuality(value) {
+      return (await save({ qqMusicQuality: (await musicQualitySchema).qqMusicQuality(value) })).qqMusicQuality;
+    },
+    async saveDownloadFormat(value) {
+      return (await save({ downloadFormat: (await downloadFormatSchema).normalizeDownloadFormat(value) })).downloadFormat;
+    },
+    async saveCoverPresentation(value, base) {
+      const { normalizeCoverPresentation } = await coverPresentationSchema;
+      const next = normalizeCoverPresentation(value);
+      return save(({ coverPresentation }) => {
+        for (const key of ['lyrics', 'video']) {
+          if (base?.[key] !== next[key]) coverPresentation[key] = next[key];
+        }
+        return { coverPresentation };
+      }).then(settings => settings.coverPresentation);
+    },
+    async saveInspiration(value, base) {
+      const { normalizeInspiration, inspirationStyles } = await inspirationSchema;
+      const next = normalizeInspiration(value);
+      return save(({ inspiration }) => {
+        if (!base) return { inspiration: next };
+        const previous = normalizeInspiration(base);
+        if (previous.style !== next.style) inspiration.style = next.style;
+        for (const style of inspirationStyles) {
+          for (const key of Object.keys(next[style])) {
+            if (previous[style][key] !== next[style][key]) inspiration[style][key] = next[style][key];
+          }
+        }
+        return { inspiration };
+      }).then(settings => settings.inspiration);
+    },
+    async saveAccent(value) {
+      if (!(await accentSchema).isAccent(value)) throw new Error('无效的主题色');
+      return (await save({ accent: value })).accent;
+    },
+    async saveCoverGlowStrength(value) {
+      if (!(await coverGlowSchema).isGlowStrength(value)) throw new Error('无效的光晕强度');
+      return (await save({ coverGlowStrength: value })).coverGlowStrength;
+    },
     saveTrackDividers(value) {
       if (typeof value !== 'boolean') return Promise.reject(new Error('无效的歌曲分隔线设置'));
       return save({ trackDividers: value }).then(settings => settings.trackDividers);
+    },
+    async saveVinylEffect(value) {
+      if (!(await vinylSchema).isVinylEffect(value)) throw new Error('无效的黑胶音波效果');
+      return (await save({ vinylEffect: value })).vinylEffect;
+    },
+    async saveVinylRotation(value) {
+      if (typeof value !== 'boolean') throw new Error('无效的黑胶旋转设置');
+      return (await save({ vinylRotation: value })).vinylRotation;
+    },
+    async saveProgressMotion(value) {
+      if (!(await progressMotionSchema).isProgressMotion(value)) throw new Error('无效的进度条动效');
+      return (await save({ progressMotion: value })).progressMotion;
     },
     savePlaylistScrollbar(value) {
       if (!playlistScrollbars.includes(value)) return Promise.reject(new Error('无效的歌单滚动条设置'));

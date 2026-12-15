@@ -1,7 +1,7 @@
 import type { StudyLine } from './LyricStudy';
 
 export type Point = { x: number; y: number };
-type Anchor = Point & { line: string; word?: string; offset?: Point; marginWidth?: number };
+type Anchor = Point & { line: string; word?: string; offset?: Point; wordHeight?: number; marginWidth?: number };
 export type Mark = {
   id: string;
   anchor: Anchor;
@@ -54,9 +54,11 @@ export async function saveInk(song: string, marks: Mark[]) {
 }
 
 function wordBoxes(row: Element) {
-  return Array.from(row.querySelectorAll<HTMLElement>('[data-study-word]'), element => ({
-    key: element.dataset.studyWord!, rect: element.getBoundingClientRect(),
-  }));
+  return Array.from(row.querySelectorAll<HTMLElement>('[data-study-word]'), element => {
+    const rect = element.getBoundingClientRect();
+    const height = element.querySelector('.study-aligned-original')?.getBoundingClientRect().height || rect.height;
+    return { key: element.dataset.studyWord!, rect, height };
+  });
 }
 
 // Share one layout snapshot for a group move or resize.
@@ -82,11 +84,12 @@ export function anchorLookup(page: HTMLElement, lines: StudyLine[]) {
 function lineAnchor(line: string, x: number, y: number, box: DOMRect, words: ReturnType<typeof wordBoxes>) {
   const anchor: Anchor = { line, x: (x - box.left) / box.width, y: (y - box.top) / box.height };
   let nearest = 14;
-  for (const { key, rect } of words) {
+  for (const { key, rect, height } of words) {
     const distance = Math.hypot(Math.max(rect.left - x, 0, x - rect.right), Math.max(rect.top - y, 0, y - rect.bottom));
     if (distance >= nearest) continue;
     nearest = distance;
     anchor.word = key;
+    if (height > 0) anchor.wordHeight = height;
     anchor.offset = { x: x - rect.left - rect.width / 2, y: y - rect.top };
   }
   if (words.length && words.every(({ rect }) => x > rect.right + 14)) anchor.marginWidth = box.width;
@@ -114,21 +117,42 @@ export function locateInk(page: HTMLElement, lines: StudyLine[], marks: Mark[], 
     rowRects.set(index, rect);
     let x = rect.left + rect.width * anchor.x;
     let y = rect.top + rect.height * anchor.y;
-    const narrowMargin = kind === 'text' && anchor.marginWidth && rect.width < anchor.marginWidth;
-    if (anchor.word || narrowMargin) {
+    const textWidth = kind === 'text' ? Math.min(16, Math.max(1, Array.from(mark.text).length)) * size : 0;
+    const marginNote = kind === 'text' && anchor.marginWidth;
+    if (anchor.word || marginNote) {
       if (!boxes.has(anchor.line)) boxes.set(anchor.line, wordBoxes(row));
       const words = boxes.get(anchor.line)!;
-      const word = words.find(box => box.key === anchor.word)?.rect;
+      const word = words.find(box => box.key === anchor.word);
       if (word && anchor.offset) {
-        x = word.left + word.width / 2 + anchor.offset.x;
-        y = word.top + anchor.offset.y;
-      } else if (narrowMargin && words.some(box => box.rect.right + 8 > x)) {
-        // If the margin has disappeared, use the open space beside the timestamp.
-        x = Math.min(x, rect.right - size * 7);
-        y = rect.top + 26 - size * .7;
+        const scale = anchor.wordHeight && word.height ? word.height / anchor.wordHeight : 1;
+        x = word.rect.left + word.rect.width / 2 + anchor.offset.x * scale;
+        y = word.rect.top + anchor.offset.y * scale;
+      } else if (kind === 'text' && marginNote) {
+        // A wider font can consume the margin without resizing the window.
+        // Prefer free space beside the same line, then beside its last wrap.
+        const right = rect.right - textWidth - 10;
+        const openX = (top: number) => Math.max(rect.left + 10, ...words
+          .filter(({ rect: r }) => r.bottom > top && r.top < top + size * 1.4)
+          .map(({ rect: r }) => r.right + 10));
+        const left = openX(y);
+        if (left > right && words.length) {
+          const last = words[words.length - 1].rect;
+          y = last.top;
+          if (openX(y) > right) {
+            // Short margin reminders fit beneath the time on compact pages.
+            const stamp = row.querySelector('.study-timestamp')?.getBoundingClientRect();
+            if (stamp && stamp.width >= textWidth && stamp.bottom + size * 1.4 < rect.bottom) {
+              x = stamp.left + (stamp.width - textWidth) / 2;
+              y = stamp.bottom;
+            } else {
+              x = Math.max(rect.left + 8, right);
+              y = last.bottom + 1;
+            }
+          } else x = Math.min(right, Math.max(openX(y), x));
+        } else x = Math.min(right, Math.max(left, x));
       }
     }
-    if (kind === 'text') x = Math.max(bounds.left, Math.min(x, bounds.right - size * 4));
+    if (kind === 'text') x = Math.max(bounds.left, Math.min(x, bounds.right - textWidth));
     const point = { x: x - bounds.left, y: y - bounds.top };
     positions.set(id, point);
     cache.set(mark, point);

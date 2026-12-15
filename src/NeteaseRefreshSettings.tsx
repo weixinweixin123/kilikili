@@ -1,3 +1,4 @@
+import { WheelInput } from './WheelInput';
 import { useEffect, useRef, useState } from 'react';
 import { Clock3 } from 'lucide-react';
 import { SettingsGroup, SettingsRow } from './SettingsSearch';
@@ -74,8 +75,8 @@ function RefreshPreference({ provider }: { provider: 'netease' | 'qqmusic' }) {
     <SettingsRow searchText={`${name}自动刷新间隔 ${name}刷新间隔 ${aliases} 时间 分钟 周期`}>
       <div className="settings-label"><strong>{name}刷新间隔</strong></div>
       <label className="settings-number-control"><Clock3 size={15} aria-hidden="true" />
-        <input type="number" min="1" max="1440" step="1" aria-label={`${name}刷新间隔`}
-          disabled={!ready || !minutes} value={draft} onChange={event => setDraft(event.target.value)}
+        <WheelInput type="number" min="1" max="1440" step="1" aria-label={`${name}刷新间隔`}
+          disabled={!ready || !minutes} value={draft} onValueChange={save} onChange={event => setDraft(event.target.value)}
           onBlur={commit} onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur(); }} />
         <span>分钟</span>
       </label>

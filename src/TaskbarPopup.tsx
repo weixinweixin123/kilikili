@@ -1,13 +1,16 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { applyTheme } from './theme';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AudioLines, GripHorizontal, ListMusic, ListPlus, MicVocal, Music2, Pause, Pin, PinOff, Play, Power, SkipBack, SkipForward, SquareMinus, Volume2, VolumeX } from 'lucide-react';
 import { useEventCallback } from './useEventCallback';
 import { SeekBar } from './SeekBar';
 import { OptionSelect } from './OptionSelect';
 import { PlaybackModeSelect } from './PlaybackModeSelect';
 import { TaskbarSpectrum } from './TaskbarSpectrum';
-import { CoverWash } from './CoverWash';
+import { CoverWash, glowStyle } from './CoverWash';
+import { defaultGlowStrength } from '../shared/cover-glow.mjs';
 import { stepVolume, useRangeWheel } from './useRangeWheel';
-import { fontStack } from '../shared/fonts.mjs';
+import { resolveFont } from '../shared/fonts.mjs';
+import { applyPopupFont } from './page-fonts';
 import { activeLyricIndex, prepareLyrics } from '../shared/lyrics.mjs';
 import { qqMusicPlaylistId } from '../shared/qqmusic.mjs';
 import type { TaskbarPopupState, TaskbarPopupWidget, TaskbarRequest } from './types';
@@ -22,7 +25,8 @@ const widgets = [
   { value: 'none', label: '隐藏组件', icon: SquareMinus },
 ] as const;
 const initial: TaskbarPopupState = { title: '', playing: false, available: false, canPrevious: false, canNext: false,
-  locked: true, theme: 'light', wheelControls: true, coverGlow: true, detached: false, widget: 'visualizer', visible: false,
+  locked: true, theme: 'light', accent: 'bilibili', wheelControls: true, coverGlow: true, coverGlowStrength: defaultGlowStrength,
+  detached: false, widget: 'visualizer', visible: false,
   volume: 0.75, muted: false, time: 0, duration: 0, audioReady: false, sourceKey: '' };
 
 function TaskbarLyrics({ sourceKey, songId, time, visible }: { sourceKey: string; songId: string; time: number; visible: boolean }) {
@@ -38,21 +42,29 @@ function TaskbarLyrics({ sourceKey, songId, time, visible }: { sourceKey: string
     return () => { active = false; };
   }, [visible, sourceKey, songId, lyrics]);
 
-  let current = '', next = '', status = '';
+  let previous = '', current = '', translation = '', next = '', status = '';
+  let line = -1;
   if (!songId || !sourceKey) status = sourceKey ? '暂无歌词' : '未选择歌曲';
   else if (failed) status = '歌词加载失败';
   else if (!lyrics) status = '正在加载歌词…';
   else if (lyrics.instrumental) status = '纯音乐';
   else if (lyrics.lines.length) {
     const index = activeLyricIndex(lyrics.lines, time);
+    line = index;
+    previous = lyrics.lines[index - 1]?.text || '';
     current = lyrics.lines[index]?.text || '';
+    translation = lyrics.lines[index]?.translation || '';
     next = lyrics.lines[index + 1]?.text || '';
   } else if (lyrics.plain) current = lyrics.plain;
   else status = '暂无歌词';
 
   return <section className="taskbar-popup-widget taskbar-popup-lyrics" aria-label="歌词显示">
-    {current && <p className="taskbar-popup-lyric-current" title={current}>{current}</p>}
-    {next && <p className="taskbar-popup-lyric-next" title={next}>{next}</p>}
+    {!status && <div key={line} className="taskbar-popup-lines">
+      {previous && <p className="taskbar-popup-lyric-previous" title={previous}>{previous}</p>}
+      {current && <p className="taskbar-popup-lyric-current" title={current}>{current}</p>}
+      {translation && <p className="taskbar-popup-translation" title={translation}>{translation}</p>}
+      {next && <p className="taskbar-popup-lyric-next" title={next}>{next}</p>}
+    </div>}
     {status && <p className="taskbar-popup-lyric-status">{status}</p>}
   </section>;
 }
@@ -81,8 +93,10 @@ export function TaskbarPopup() {
     window.addEventListener('keydown', keydown);
     return () => { window.removeEventListener('blur', cancel); window.removeEventListener('keydown', keydown); };
   }, []);
-  useEffect(() => { document.documentElement.dataset.theme = state.theme; }, [state.theme]);
-  useEffect(() => { document.documentElement.style.setProperty('--app-font-family', fontStack(state.fontFamily)); }, [state.fontFamily]);
+  useLayoutEffect(() => applyTheme(state.theme, state.accent), [state.theme, state.accent]);
+  const { fontFamily, fontScale, fontWeight, popupFont } = state;
+  useEffect(() => applyPopupFont(resolveFont({ fontFamily, fontScale, fontWeight, pageFonts: { popup: popupFont } }, 'popup')),
+    [fontFamily, fontScale, fontWeight, popupFont]);
   useEffect(() => { setArtFailed(false); }, [state.cover]);
   useEffect(() => {
     // Intermediate snapshots can arrive after another wheel step has already been submitted.
@@ -136,7 +150,7 @@ export function TaskbarPopup() {
         return <button key={list.id} type="button" aria-pressed={active} title={provider ? `${provider} · ${list.name}` : list.name} disabled={!canPlay || state.locked && !state.loading}
           onClick={() => { if (!active || !state.available) void request('playlist', list.id); }}>
           {active ? <AudioLines size={14} aria-hidden="true" /> : <ListMusic size={14} aria-hidden="true" />}
-          <span>{list.name}</span><small>{provider ? provider + ' · ' : ''}{list.count === undefined ? '曲目数待确认' : `${list.count} 首`}</small>
+          <span>{list.name}</span><small>{provider && <em>{provider}</em>}{list.count ?? '—'}</small>
         </button>;
       }) : <p>{state.playMode ? '没有可切换的歌单' : '切换到听歌模式后可使用歌单'}</p>}
     </section>,
@@ -159,11 +173,14 @@ export function TaskbarPopup() {
     onKeyDown={event => {
       if (event.target === event.currentTarget && ['Enter', ' '].includes(event.key)) { event.preventDefault(); bridge.openMain(); }
     }}>
-    {state.coverGlow && state.cover && !artFailed && <div className="taskbar-popup-ambient" aria-hidden="true">
+    {state.coverGlow && state.coverGlowStrength > 0 && state.cover && !artFailed &&
+      <div className="taskbar-popup-ambient" aria-hidden="true" style={glowStyle(state.coverGlowStrength)}>
       <CoverWash cover={state.cover} />
     </div>}
+    <div className="taskbar-popup-content" data-edge={state.visible && !state.detached ? state.motionEdge : undefined}
+      data-leaving={state.fadingOut}>
     <header className="taskbar-popup-heading">
-      <span className="taskbar-popup-brand">{state.detached && <GripHorizontal size={14} aria-hidden="true" />}kilikili</span>
+      <span className="taskbar-popup-brand">{state.detached && <GripHorizontal size={14} aria-hidden="true" />}<span className="taskbar-popup-wordmark" role="img" aria-label="kilikili" /></span>
       <div className="taskbar-popup-heading-actions">
         {state.playMode && <PlaybackModeSelect value={state.playMode} onChange={value => void request('playMode', value)} />}
         <OptionSelect<TaskbarPopupWidget> className="taskbar-popup-widget-select" label="显示组件" value={widget}
@@ -178,7 +195,7 @@ export function TaskbarPopup() {
       </div>
     </header>
     <section className="taskbar-popup-track">
-      <div className="taskbar-popup-art">
+      <div className="taskbar-popup-art" key={state.cover}>
         {state.cover && !artFailed
           ? <img src={state.cover} alt="" referrerPolicy="no-referrer" onError={() => setArtFailed(true)} />
           : <Music2 size={28} strokeWidth={1.4} />}
@@ -190,8 +207,9 @@ export function TaskbarPopup() {
       <button className="icon-button taskbar-popup-collect" aria-label="加入歌单" title="加入歌单"
         disabled={!state.canCollect || state.locked} onClick={() => void request('collect')}><ListPlus size={17} /></button>
     </section>
-    {widget === 'visualizer' && <TaskbarSpectrum start={bridge.startSpectrum}
-      sourceKey={state.spectrumSourceKey} visible={state.visible} />}
+    {(widget === 'visualizer' || state.progressSpectrum) && <TaskbarSpectrum start={bridge.startSpectrum}
+      sourceKey={state.spectrumSourceKey} visible={state.visible && widget === 'visualizer'}
+      widget={widget === 'visualizer'} publish={state.progressSpectrum ? bridge.publishLevels : undefined} />}
     {widget === 'lyrics' && (state.loading ? <div className="taskbar-popup-widget" />
       : <TaskbarLyrics key={JSON.stringify([state.sourceKey, state.lyricSongId])}
         sourceKey={state.sourceKey || ''} songId={state.lyricSongId || ''} time={(state.time ?? 0) + (state.lyricTimeOffset ?? 0)} visible={state.visible} />)}
@@ -200,13 +218,13 @@ export function TaskbarPopup() {
       wheelEnabled={state.wheelControls} onSeek={value => request('seek', value)} />
     <footer className="taskbar-popup-controls">
       <div className="taskbar-popup-transport">
-        <button className="icon-button" aria-label="上一首" title="上一首" disabled={!state.canPrevious || state.locked && !state.loading}
+        <button className="icon-button" aria-label="上一首" title="上一首" disabled={!state.canPrevious}
           onClick={() => void request('previous')}><SkipBack size={17} /></button>
         <button className="play-button" aria-label={state.playing ? '暂停' : '播放'} title={state.playing ? '暂停' : '播放'}
           disabled={!state.available || state.locked} onClick={() => void request('toggle')}>
           {state.playing ? <Pause size={17} fill="currentColor" /> : <Play size={17} fill="currentColor" />}
         </button>
-        <button className="icon-button" aria-label="下一首" title="下一首" disabled={!state.canNext || state.locked && !state.loading}
+        <button className="icon-button" aria-label="下一首" title="下一首" disabled={!state.canNext}
           onClick={() => void request('next')}><SkipForward size={17} /></button>
       </div>
       <div className="taskbar-popup-volume">
@@ -230,6 +248,7 @@ export function TaskbarPopup() {
       </div>
     </footer>
     {playlistWidget}
+    </div>
     {error && <span className="taskbar-popup-error" role="status">{error}</span>}
   </main>;
 }

@@ -2,12 +2,39 @@ html:has(.taskbar-popup) { --font-scale: 1; background: var(--surface); }
 body:has(.taskbar-popup) { min-width: 0; overflow: hidden; }
 .taskbar-popup {
   --cover-size: 48px;
-  height: 100dvh; padding: 9px 14px 10px;
+  /* Windows clips the outer corners. Paint the cover wash all the way to that edge. */
+  height: 100dvh; padding: 9px 16px 12px;
   position: relative; isolation: isolate; background: var(--surface);
   color: var(--text); display: grid; grid-template-columns: minmax(0, 1fr); grid-auto-rows: min-content;
-  gap: 4px; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; user-select: none;
+  gap: 4px; overflow: hidden; user-select: none;
+}
+.taskbar-popup-content {
+  display: grid;
+  grid-row: 1 / -1;
+  grid-template-rows: subgrid;
+  grid-template-columns: minmax(0, 1fr);
+  min-height: 0;
+}
+.taskbar-popup-content[data-edge="bottom"] { --dx: 0px; --dy: 9px; transform-origin: bottom; }
+.taskbar-popup-content[data-edge="top"] { --dx: 0px; --dy: -9px; transform-origin: top; }
+.taskbar-popup-content[data-edge="left"] { --dx: -9px; --dy: 0px; transform-origin: left; }
+.taskbar-popup-content[data-edge="right"] { --dx: 9px; --dy: 0px; transform-origin: right; }
+@keyframes popup-arrive {
+  from { transform: translate3d(var(--dx, 0px), var(--dy, 0px), 0) scale(.975); }
+  to { transform: none; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .taskbar-popup-content[data-edge] {
+    animation: popup-arrive 240ms cubic-bezier(.18, .8, .22, 1);
+    transition: translate 140ms var(--ease-out);
+  }
+  .taskbar-popup-content[data-edge][data-leaving="true"] {
+    translate: var(--dx) var(--dy);
+    transition: translate 130ms cubic-bezier(.45, 0, .8, .5);
+  }
 }
 .taskbar-popup-ambient {
+  --wash-opacity: .26;
   position: absolute; inset: 0; z-index: -1; overflow: hidden; pointer-events: none;
   mask-image: radial-gradient(ellipse 98% 108% at 8% 24%, black, #0009 43%, #0002 76%, transparent);
 }
@@ -17,8 +44,8 @@ body:has(.taskbar-popup) { min-width: 0; overflow: hidden; }
   filter: saturate(1.65) blur(20px);
   opacity: 0; transition: opacity 300ms var(--ease-out);
 }
-.taskbar-popup-ambient img[data-visible="true"] { opacity: .26; }
-:root[data-theme="dark"] .taskbar-popup-ambient img[data-visible="true"] { opacity: .34; }
+.taskbar-popup-ambient img[data-visible="true"] { opacity: var(--glow-opacity); }
+:root[data-theme="dark"] .taskbar-popup-ambient { --wash-opacity: .34; }
 .taskbar-popup[data-widget="none"] {
   grid-template-rows: 24px minmax(48px, 1fr) 24px 36px;
 }
@@ -35,7 +62,11 @@ body:has(.taskbar-popup) { min-width: 0; overflow: hidden; }
 }
 .taskbar-popup-heading { position: relative; z-index: 1; display: flex; align-items: center; justify-content: space-between; gap: 5px; min-width: 0; }
 .taskbar-popup[data-detached="true"] .taskbar-popup-heading { -webkit-app-region: drag; }
-.taskbar-popup-brand { display: flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 600; color: var(--muted); }
+.taskbar-popup-brand { display: flex; align-items: center; gap: 6px; color: var(--muted); }
+.taskbar-popup-wordmark {
+  width: 49px; height: 18px; background: var(--pink-text); opacity: .86;
+  mask: url('/assets/kilikili-wordmark.svg') left center / contain no-repeat;
+}
 .taskbar-popup-heading-actions { display: flex; align-items: center; gap: 5px; -webkit-app-region: no-drag; }
 .taskbar-popup-heading .icon-button { width: 24px; height: 24px; color: var(--muted); }
 .taskbar-popup-heading .icon-button[aria-pressed="true"] { color: var(--pink-text); background: var(--pink-soft); }
@@ -54,70 +85,110 @@ body:has(.taskbar-popup) { min-width: 0; overflow: hidden; }
 .taskbar-popup .taskbar-popup-exit { width: 24px; height: 24px; color: var(--muted); }
 .taskbar-popup .taskbar-popup-exit:hover { color: var(--danger); background: var(--pink-soft); }
 .taskbar-popup .taskbar-popup-collect { margin-left: auto; flex: 0 0 28px; height: 28px; }
-.taskbar-popup-track { display: flex; align-items: center; gap: 13px; min-width: 0; }
+.taskbar-popup-track { display: flex; align-items: center; gap: 11px; min-width: 0; }
 .taskbar-popup-art { width: var(--cover-size); height: var(--cover-size); flex: 0 0 var(--cover-size); border-radius: 10px; overflow: hidden; display: grid; place-items: center; background: var(--pink-soft); color: var(--pink-text); box-shadow: 0 3px 9px #16142219; }
 .taskbar-popup[data-widget="none"] .taskbar-popup-art { flex: none; width: auto; height: 100%; max-height: 72px; aspect-ratio: 1; }
 .taskbar-popup-art img { width: 100%; height: 100%; object-fit: cover; }
 .taskbar-popup-metadata { display: grid; gap: 4px; min-width: 0; }
-.taskbar-popup-metadata strong { font-size: 14px; font-weight: 600; line-height: 1.4; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.taskbar-popup-metadata span { font-size: 12px; color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.taskbar-popup-metadata strong { font-size: clamp(13px, .95rem, 18px); font-weight: calc(600 + var(--weight-shift, 0)); line-height: 1.3; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.taskbar-popup-metadata span { font-size: clamp(11px, .75rem, 14px); color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .taskbar-popup-widget { min-height: 0; min-width: 0; }
 .taskbar-popup-lyrics {
-  display: grid; align-content: center; gap: 4px; overflow: hidden;
-  padding-inline: 8px; text-align: center;
+  display: grid; place-items: center; overflow: hidden; text-align: center; container-type: size;
 }
-.taskbar-popup-lyrics > p {
-  margin: 0; min-width: 0; overflow: hidden; overflow-wrap: anywhere;
+.taskbar-popup-lines { display: grid; width: 100%; min-width: 0; gap: clamp(3px, 6cqh, 14px); }
+.taskbar-popup-lyrics p {
+  margin: 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: clamp(11px, .76rem, 14px); line-height: 1.32; color: var(--muted);
 }
-.taskbar-popup-lyric-current {
-  color: var(--pink-text); font-size: 14px; font-weight: 650; line-height: 18px;
-  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: pre-line;
+.taskbar-popup-lyrics .taskbar-popup-lyric-current {
+  font-weight: calc(620 + var(--weight-shift, 0)); color: var(--text);
+  font-size: clamp(14px, calc(.86rem + 2cqh), 24px); line-height: 1.33;
 }
-.taskbar-popup-lyric-next, .taskbar-popup-lyric-status {
-  color: var(--muted); font-size: 12px; line-height: 16px; white-space: nowrap; text-overflow: ellipsis;
+.taskbar-popup-lyric-previous, .taskbar-popup-translation { display: none; }
+@media (max-height: 240px) {
+  .taskbar-popup-metadata strong { font-size: clamp(13px, .95rem, 16px); }
+  .taskbar-popup-metadata span { font-size: clamp(11px, .75rem, 13px); }
+  .taskbar-popup-metadata { gap: 2px; }
+}
+@container (max-height: 60px) {
+  .taskbar-popup-lyrics .taskbar-popup-lyric-current { font-size: clamp(14px, .95rem, 17px); }
+  .taskbar-popup-lyrics .taskbar-popup-lyric-next { font-size: clamp(11px, .75rem, 13px); }
+}
+@container (min-height: 78px) {
+  .taskbar-popup-lyrics .taskbar-popup-lyric-current {
+    display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: pre-line; overflow-wrap: anywhere;
+  }
+}
+@container (min-height: 112px) {
+  .taskbar-popup-lyrics .taskbar-popup-translation { display: block; color: var(--pink-text); }
+}
+@container (min-height: 165px) {
+  .taskbar-popup-lyric-previous { display: block; }
+  .taskbar-popup-lyrics p:not(.taskbar-popup-lyric-current) { font-size: clamp(13px, .9rem, 16px); }
 }
 .taskbar-popup-visualizer {
-  display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); align-items: end; justify-items: center;
-  padding: 6px 42px 0; overflow: hidden;
+  --wave-start: oklch(from var(--pink) l c calc(h - 56));
+  --wave-end: oklch(from var(--pink) l c calc(h + 38));
+  display: grid; place-items: center; margin: 0 -15px; position: relative;
+  mask-image: linear-gradient(90deg, transparent, black 14% 86%, transparent);
 }
-.taskbar-popup-visualizer > i {
-  width: clamp(3px, 1.6vw, 11px); height: 100%; transform-origin: bottom;
-  border-radius: 3px; background: linear-gradient(0deg, var(--pink-track), var(--pink));
-  transform: scaleY(var(--spectrum-level, .035)); transition: transform 65ms ease-out;
+.taskbar-popup-visualizer::before {
+  content: ""; position: absolute; height: 3px; width: 100%; opacity: .46;
+  background: radial-gradient(circle at center, var(--pink) 1px, transparent 1.5px) center / 7px 3px;
+  mask-image: linear-gradient(90deg, transparent 5%, black 50%, transparent 95%);
 }
-@media (prefers-reduced-motion: reduce) {
-  .taskbar-popup-visualizer > i { transition: none; }
+.taskbar-popup-visualizer svg {
+  position: absolute; width: 100%; height: 100%; max-height: 48vw; opacity: 0;
+  stroke: url(#spectrum-gradient); stroke-linejoin: round; stroke-width: 1.5;
+  fill: url(#spectrum-gradient); fill-opacity: .12;
 }
+.taskbar-popup-visualizer g:nth-of-type(2) { opacity: .68; }
+.taskbar-popup-visualizer g:nth-of-type(3) { opacity: .42; }
+.taskbar-popup-visualizer use { opacity: .28; stroke-width: .75; fill: none; }
+.taskbar-popup-visualizer[data-live="true"] svg { opacity: 1; }
+.taskbar-popup-visualizer[data-live="true"]::before { opacity: 0; }
 .taskbar-popup-playlists {
-  display: grid; align-content: start; overflow-y: auto; overscroll-behavior: contain;
-  padding: 4px 2px 0; margin-top: 3px; border-top: 1px solid var(--line);
+  display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 2px;
+  overflow-y: auto; overscroll-behavior: contain; scroll-snap-type: y proximity; padding: 0 3px; margin: 1px -7px 0;
   scrollbar-width: thin; scrollbar-color: var(--line) transparent;
 }
 .taskbar-popup-playlists > button {
-  display: grid; grid-template-columns: 14px minmax(0, 1fr) auto; align-items: center; gap: 9px;
-  min-height: 30px; border-radius: 5px; padding: 0 7px; text-align: left; font-size: 12px; color: var(--text-secondary);
+  display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; align-items: center; gap: 8px;
+  min-height: 32px; border-radius: 9px; scroll-snap-align: start; padding: 0 9px; text-align: left;
+  font-size: clamp(12px, .8rem, 15px); color: var(--text-secondary); transition: var(--control-feedback);
 }
 .taskbar-popup-playlists > button:focus-visible { outline-offset: -2px; }
-.taskbar-popup-playlists > button:hover:not(:disabled) { background: var(--surface-hover-soft); }
-.taskbar-popup-playlists > button[aria-pressed="true"] { color: var(--pink-text); }
+.taskbar-popup-playlists > button:hover:not(:disabled) { background: color-mix(in srgb, var(--text) 6%, transparent); }
+.taskbar-popup-playlists > button[aria-pressed="true"] {
+  color: var(--pink-text); background: color-mix(in srgb, var(--pink) 10%, transparent);
+}
 .taskbar-popup-playlists > button[aria-pressed="true"] > span { font-weight: 600; }
 .taskbar-popup-playlists span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.taskbar-popup-playlists small, .taskbar-popup-playlists > p { color: var(--muted); font-size: 10px; }
-.taskbar-popup-playlists small { white-space: nowrap; font-variant-numeric: tabular-nums; }
-.taskbar-popup-playlists > p { margin: 0; padding: 7px; }
+.taskbar-popup-playlists small { display: flex; align-items: center; gap: 10px; justify-content: flex-end;
+  color: var(--muted); font-size: .68rem; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.taskbar-popup-playlists em { font-style: normal; font-size: .64rem; }
+.taskbar-popup-playlists > p { margin: 8px 0; text-align: center; font-size: .75rem; color: var(--muted); }
+@keyframes popup-line { from { opacity: 0; transform: translateY(4px); } }
+@media (prefers-reduced-motion: no-preference) {
+  .taskbar-popup-lines, .taskbar-popup-art { animation: popup-line 240ms var(--ease-out); }
+  .taskbar-popup-visualizer svg, .taskbar-popup-visualizer::before { transition: opacity .18s ease-out; }
+  .taskbar-popup .play-button:enabled:hover { scale: 1.05; }
+  .taskbar-popup .play-button:enabled:active { scale: .94; }
+}
 .taskbar-popup .progress-row { grid-column: auto; grid-row: auto; display: flex; gap: 8px; width: 100%; min-width: 0; }
-.taskbar-popup .progress-row time { width: 34px; flex: 0 0 34px; color: var(--muted); font-size: 10px; font-variant-numeric: tabular-nums; }
+.taskbar-popup .progress-row time { min-width: 30px; flex: 0 0 auto; color: var(--muted); font-size: 10px; font-variant-numeric: tabular-nums; }
 .taskbar-popup .progress-row time:last-child { text-align: right; }
 .taskbar-popup input[type="range"] {
   appearance: none; height: 24px; min-width: 0; margin: 0; background: transparent; border-radius: 0; cursor: pointer;
 }
 .taskbar-popup input[type="range"]::-webkit-slider-runnable-track {
-  height: 4px; border-radius: 2px;
-  background: linear-gradient(to right, var(--pink) var(--progress, 0%), var(--track) var(--progress, 0%));
+  height: 3px; border-radius: 3px;
+  background: linear-gradient(to right, var(--pink) var(--progress, 0%), color-mix(in srgb, var(--text) 13%, transparent) var(--progress, 0%));
 }
 .taskbar-popup input[type="range"]::-webkit-slider-thumb {
-  appearance: none; width: 10px; height: 10px; margin-top: -3px; border-radius: 50%;
-  background: var(--surface); border: 2px solid var(--pink); box-shadow: 0 1px 3px var(--shadow);
+  appearance: none; width: 9px; height: 9px; margin-top: -3px; border-radius: 50%;
+  background: var(--pink); border: 0; box-shadow: none;
   transition: box-shadow .12s, transform .12s;
 }
 .taskbar-popup input[type="range"]:enabled:hover::-webkit-slider-thumb,
@@ -129,9 +200,35 @@ body:has(.taskbar-popup) { min-width: 0; overflow: hidden; }
 .taskbar-popup-controls { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-width: 0; }
 .taskbar-popup-transport { display: flex; align-items: center; gap: 6px; }
 .taskbar-popup-transport .icon-button { width: 28px; height: 30px; }
-.taskbar-popup .play-button { width: 36px; height: 36px; box-shadow: 0 2px 7px var(--shadow); }
+.taskbar-popup .play-button { width: 36px; height: 36px; box-shadow: 0 4px 13px color-mix(in srgb, var(--pink) 25%, transparent); }
 .taskbar-popup-volume { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .taskbar-popup-volume .icon-button { width: 26px; height: 28px; }
-.taskbar-popup-volume input { width: 78px; flex: 0 1 78px; }
+.taskbar-popup-volume input { width: clamp(70px, 22vw, 144px); flex: 0 1 auto; }
 .taskbar-popup-volume output { width: 31px; flex: 0 0 31px; text-align: right; font-size: 10px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .taskbar-popup-error { position: absolute; right: 16px; top: 42px; color: var(--danger); font-size: 10px; pointer-events: none; }
+/* Distribute complete rows evenly across the compact playlist viewport. */
+@media (max-height: 299px) {
+  .taskbar-popup-playlists { grid-auto-rows: round(down, calc((100% - 2px) / 2), 1px); }
+  .taskbar-popup-playlists > button { min-height: 0; }
+}
+@media (min-height: 250px) and (max-height: 279px) {
+  .taskbar-popup-playlists { grid-auto-rows: calc((100% - 4px) / 3); }
+}
+@media (min-height: 280px) and (max-height: 299px) {
+  .taskbar-popup-playlists { grid-auto-rows: calc((100% - 6px) / 4); }
+}
+@media (min-width: 540px) {
+  .taskbar-popup { padding-inline: 23px; }
+  .taskbar-popup-transport { gap: 14px; }
+  .taskbar-popup-playlists { grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 12px; }
+  .taskbar-popup-playlists > p { grid-column: 1 / -1; }
+}
+@media (min-height: 300px) {
+  .taskbar-popup:is([data-widget="visualizer"], [data-widget="lyrics"]) {
+    --cover-size: clamp(54px, 17vh, 86px);
+    grid-template-rows: 28px var(--cover-size) minmax(0, 1fr) 26px 42px;
+  }
+  .taskbar-popup { gap: 7px; padding-block: 12px 16px; }
+  .taskbar-popup-metadata strong { font-size: clamp(15px, 1.05rem, 20px); }
+  .taskbar-popup-playlists > button { min-height: 36px; }
+}

@@ -94,7 +94,9 @@ try {
   const edit = page.getByRole('button', { name: '重命名歌曲：A very long song name for checking truncation and the hover pencil', exact: true });
   await page.mouse.move(450, 100);
   assert.equal(await edit.evaluate(button => getComputedStyle(button).opacity), '0');
-  await page.locator('.track-title').first().hover();
+  await page.locator('.track-title .track-cover').first().hover();
+  assert.equal(await edit.evaluate(button => getComputedStyle(button).opacity), '0');
+  await page.locator('.track-title-text').first().hover();
   await page.waitForFunction(() => getComputedStyle(document.querySelector('.track-title-edit')).opacity === '1');
   await snapshot('rename-hover-dark');
   await edit.click();
@@ -104,7 +106,7 @@ try {
   await page.reload();
   await page.getByRole('button', { name: '重命名歌曲：Renamed song', exact: true }).waitFor();
   await page.getByRole('button', { name: '切换浅色模式' }).click();
-  await page.locator('.track-title').first().hover();
+  await page.locator('.track-title-text').first().hover();
   await snapshot('rename-hover-light');
   await page.getByRole('button', { name: '播放第 1 首歌曲', exact: true }).click();
   await page.getByRole('button', { name: '暂停', exact: true }).waitFor();

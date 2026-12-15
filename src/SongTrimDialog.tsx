@@ -1,3 +1,4 @@
+import { WheelInput } from './WheelInput';
 import { useLayoutEffect, useRef, useState } from 'react';
 import { Scissors, X } from 'lucide-react';
 import { formatTime } from '../shared/bilibili.mjs';
@@ -21,6 +22,7 @@ export function SongTrimDialog({ title, duration, initial, onClose, onSave }: {
   const full = head !== '' && tail !== '' && draft.head === 0 && draft.tail === 0;
   const range = songTrimRange(trim, duration);
   const valid = Boolean(full || (head !== '' && tail !== '' && range));
+  const limit = (other: number) => Math.max(0, Math.min(86400, Math.floor((duration - other - 1) * 10) / 10));
   const beginning = range?.start ?? 0;
   const ending = range?.end ?? duration;
 
@@ -46,10 +48,10 @@ export function SongTrimDialog({ title, duration, initial, onClose, onSave }: {
     <form className="library-form song-trim-form" onSubmit={event => { event.preventDefault(); if (valid && !saving) void save(trim); }}>
       <p id="song-trim-track" title={title}><strong>{title}</strong><time>{formatTime(duration)}</time></p>
       <div className="song-trim-fields">
-        <label>跳过开头<span><input type="number" inputMode="decimal" min="0" step="0.1" required disabled={saving}
-          value={head} onChange={event => setHead(event.target.value)} /><span aria-hidden="true">秒</span></span></label>
-        <label>跳过结尾<span><input type="number" inputMode="decimal" min="0" step="0.1" required disabled={saving}
-          value={tail} onChange={event => setTail(event.target.value)} /><span aria-hidden="true">秒</span></span></label>
+        <label>跳过开头<span><WheelInput type="number" inputMode="decimal" min="0" step="0.1" required disabled={saving}
+          max={limit(draft.tail)} value={head} onValueChange={value => setHead(String(value))} onChange={event => setHead(event.target.value)} /><span aria-hidden="true">秒</span></span></label>
+        <label>跳过结尾<span><WheelInput type="number" inputMode="decimal" min="0" step="0.1" required disabled={saving}
+          max={limit(draft.head)} value={tail} onValueChange={value => setTail(String(value))} onChange={event => setTail(event.target.value)} /><span aria-hidden="true">秒</span></span></label>
       </div>
       <div className="song-trim-timeline" data-valid={valid}>
         <div aria-hidden="true"><i style={{ left: `${100 * beginning / duration}%`, right: `${100 * (duration - ending) / duration}%` }} /></div>

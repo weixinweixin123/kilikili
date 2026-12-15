@@ -6,6 +6,7 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { editLibraryTrack, emptyLibrary, inheritTrackEdits, normalizeLibrary, normalizeTrack, saveQQMusicPlaylist, MAX_PLAYLIST_TRACKS } from '../shared/library.mjs';
 import { createQQMusicRefresh } from '../shared/qqmusic-refresh.mjs';
+import { movePlaylistTracks, officialSongPage } from '../shared/library.mjs';
 import { qqMusicPlaylistUrl, qqMusicSongUrl } from '../shared/qqmusic.mjs';
 import { filterSyncDocument, normalizeSyncCategories } from '../shared/sync-categories.mjs';
 import { captureLibraryEdits, checkedSyncDocument, emptySyncDocument, importLibrary, libraryBackup, materializeLibrary,
@@ -317,6 +318,45 @@ async function fixture(t, count = 2, onSyncedLibrary) {
   t.after(async () => { await Promise.all(devices.map(device => device.sync.dispose())); await fs.rm(directory, { recursive: true, force: true }); });
   return { directory, cloud, devices };
 }
+
+test('local move commits one revision, deduplicates the destination and syncs both playlists', async t => {
+  const { cloud, devices: [a, b] } = await fixture(t);
+  const initial = library(1, 2, 3, 4);
+  initial.playlists.push({ id: 'dest', name: '目标', tracks: [track(2), track(5)] });
+  await a.sync.saveLibrary(initial);
+  await a.sync.configure(cloud); await a.sync.sync();
+  await b.sync.configure(cloud); await b.sync.sync();
+  const before = await a.sync.loadLibrary();
+  const next = await a.sync.moveTracks('favorites', 'dest', [3, 2, 1].map(i => track(i).url));
+  assert.equal(next.revision, before.revision + 1);
+  assert.deepEqual(next.library.playlists[0].tracks, [track(4)]);
+  assert.deepEqual(next.library.playlists[1].tracks, [3, 1, 2, 5].map(track));
+  assert.deepEqual(next.library.trash, []);
+  await a.sync.sync(); await b.sync.sync();
+  assert.deepEqual((await b.store.load()).playlists, next.library.playlists);
+  await assert.rejects(a.sync.moveTracks('favorites', 'dest', [track(4).url, track(3).url]), /已变化/);
+  await assert.rejects(a.sync.moveTracks('favorites', 'missing', [track(4).url]), /歌单不存在/);
+  assert.deepEqual((await a.store.load()).playlists, next.library.playlists);
+});
+
+test('moving never removes songs on invalid or full destinations', () => {
+  const initial = library(1);
+  initial.playlists.push({ id: 'dest', name: '满', tracks: Array(MAX_PLAYLIST_TRACKS).fill(track(2)) });
+  const move = id => movePlaylistTracks(initial, 'favorites', id, [track(1).url]);
+  assert.throws(() => move('favorites'), /另一个/);
+  assert.throws(() => move('qqmusic-12345'), /另一个/);
+  assert.throws(() => move('dest'), /空间不足/);
+  assert.deepEqual(initial.playlists[0].tracks, [track(1)]);
+});
+
+test('official download links are built from recognized song identities only', () => {
+  assert.equal(officialSongPage('kilikili-netease:123'), 'https://music.163.com/song?id=123');
+  const qq = qqMusicSongUrl('003dPfPq4VgCmz');
+  assert.equal(officialSongPage(qq + '?from=share'), qq);
+  for (const url of ['file:///test', 'https://other.com/song?id=3', 'kilikili-local:abc', 'kilikili-netease:1?x=1']) {
+    assert.equal(officialSongPage(url), '');
+  }
+});
 
 test('adding tracks during sync preserves newly received songs and rejects a deleted destination', async t => {
   const { cloud, devices: [a, b] } = await fixture(t);

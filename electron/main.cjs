@@ -68,13 +68,14 @@ const bilibiliAudio = createBilibiliAudioSource((url, options) => session.defaul
 let mainWindow, sourceView, mediaFrame, timer;
 let taskbar, taskbarPopup, shortcuts;
 const sourceStateGate = createSourceStateGate();
-let polling = false;
+let pollingRevision = -1;
 let closing = false;
 let presentationRequest = 0;
 let sourceRevision = 0;
 let sourceOpenSequence = 0;
 let resolvingListeningSequence = -1;
 let bilibiliResolution;
+let musicResolution;
 let douyinOpeningSequence = -1;
 let sourceRequestId = '';
 let sourceRequestedUrl = '';
@@ -317,10 +318,11 @@ async function controlLocal(identity, action, value) {
 }
 
 async function readSource() {
-  if (polling || videoHandoffActive() || resolvingListeningSequence === sourceOpenSequence ||
+  if (pollingRevision === sourceRevision || videoHandoffActive() || resolvingListeningSequence === sourceOpenSequence ||
       !sourceView || sourceView.webContents.isDestroyed() || closing) return;
-  polling = true;
+  // A blocked frame from the previous track must not hold up the new player's first sample.
   const revision = sourceRevision;
+  pollingRevision = revision;
   const requestId = sourceRequestId;
   const sampleRevision = listeningSampleRevision;
   try {
@@ -355,12 +357,15 @@ async function readSource() {
     const trim = appMode === 'listen' && (songTrimValues[identity] ?? songTrimValues[requested]);
     const range = found ? songTrimRange(trim || null, found.state.duration) : null;
     if (trimmedFrame && trimmedFrame !== found?.frame) {
-      await trimmedFrame.executeJavaScript(configureSongTrim(null, '')).catch(() => {});
+      const previousFrame = trimmedFrame;
       trimmedFrame = undefined;
+      await previousFrame.executeJavaScript(configureSongTrim(null, '')).catch(() => {});
+      if (revision !== sourceRevision) return;
     }
     const key = range ? JSON.stringify([revision, requestId, range.start, range.end]) : '';
     if (found && key !== (found.state.trimKey || '')) {
       await found.frame.executeJavaScript(configureSongTrim(range, key));
+      if (revision !== sourceRevision) return;
       trimmedFrame = range ? found.frame : undefined;
       found.state = await found.frame.executeJavaScript(readMedia) ?? found.state;
     }
@@ -380,6 +385,7 @@ async function readSource() {
       ...(cachedSource && localPage ? { title: cachedSource.title, artist: cachedSource.artist, cover: cachedSource.cover,
         cached: !cachedSource.downloaded, downloaded: cachedSource.downloaded } : {}),
       ...(remotePage ? { title: remoteSource.title, artist: remoteSource.artist, cover: remoteSource.cover,
+        ...(remoteSource.streamQuality ? { streamQuality: remoteSource.streamQuality } : {}),
         localFile: remoteSource.localFile === true, ...(remoteSource.videoStream ? { audioOnly: true } : {}) } : {}),
       ...(appMode === 'listen' && requestId && sourceEndedRequest === requestId ? { ended: true, paused: true } : {}),
       url: publicUrl || pageUrl,
@@ -400,7 +406,7 @@ async function readSource() {
   } catch {
     if (revision === sourceRevision) mediaFrame = undefined;
   } finally {
-    polling = false;
+    if (pollingRevision === revision) pollingRevision = -1;
   }
 }
 
@@ -730,7 +736,12 @@ async function createWindow() {
   const { bilibiliAccount } = bindingIntegration;
   const { audioDownloader, audioCache, cacheEnabled } = setupAudioStorage({
     handle, send, mainWindow, smoke, devUrl, libraryTools, appDataPath, uiSettingsStore, startupUi, ses,
-    douyinPlayer, isListening: () => appMode === 'listen',
+    douyinPlayer, isListening: () => appMode === 'listen', neteaseLocal,
+    importedAudio: async identity => {
+      if (!localAudioFiles.has(identity)) await loadIndexedPlaybackHistory().catch(() => {});
+      const file = localAudioFiles.get(identity);
+      return file && identity === 'kilikili-local:' + localAudioId(file) ? file : null;
+    },
   });
   let cookieFlushTimer;
   const persistCookies = () => {
@@ -798,6 +809,7 @@ async function createWindow() {
 
   const openOnline = async (query, accompaniment, requestId, provider) => {
     const openingSequence = ++sourceOpenSequence;
+    musicResolution?.abort();
     bilibiliResolution?.abort();
     if (!videoHandoffActive()) bilibiliAudio.clear();
     let url = await sourceUrlFor(query, accompaniment, provider);
@@ -836,6 +848,7 @@ async function createWindow() {
   function beginListeningOpen(requestId) {
     const sequence = ++sourceOpenSequence;
     resolvingListeningSequence = sequence;
+    musicResolution?.abort();
     bilibiliResolution?.abort();
     bilibiliAudio.clear();
     void ncmAudio.clear();
@@ -1127,7 +1140,13 @@ async function createWindow() {
     listeningContext = { requestId, track, origin };
     const openingSequence = beginListeningOpen(requestId);
     const isCurrent = () => openingSequence === sourceOpenSequence && appMode === 'listen' && !closing;
+    const controller = new AbortController();
+    musicResolution = controller;
+    const preferences = await uiSettingsStore.snapshot();
+    if (!isCurrent()) return false;
     const result = await openMusicStream({
+      signal: controller.signal,
+      quality: isQQMusic ? preferences.qqMusicQuality : preferences.neteaseQuality,
       track, localLibrary: neteaseLocal, ncmAudio, netease, qqMusic, isCurrent,
       prepare: () => prepareRemoteAudio(track, openingSequence, isCurrent),
       load: (url, timeout) => loadRemoteAudio(sourceView.webContents, url, track.title, timeout),
@@ -1135,6 +1154,7 @@ async function createWindow() {
     if (!isCurrent()) return false;
     if (!result.loaded) return result;
     remoteSource.localFile = result.localFile;
+    remoteSource.streamQuality = result.streamQuality;
     sourceResolvedUrl = track.url;
     sourceResolvedRevision = sourceRevision;
     resolvingListeningSequence = -1;
@@ -1294,9 +1314,12 @@ async function createWindow() {
     await applyWebTheme(settings.webTheme);
     applyPageScale(settings.pageScale);
     taskbarPopup?.setFontFamily(settings.fontFamily);
+    taskbarPopup?.setTypography({ fontWeight: settings.fontWeight, fontScale: settings.fontScale, popupFont: settings.pageFonts?.popup });
     taskbarPopup?.setTiming(settings.popupTiming);
     taskbarPopup?.setWheelControls(settings.wheelControls);
     taskbarPopup?.setCoverGlow(settings.coverGlow.popup);
+    taskbarPopup?.setAccent(settings.accent);
+    taskbarPopup?.setCoverGlowStrength(settings.coverGlowStrength);
     taskbarPopup?.setHiddenPlaylists(settings.taskbarHiddenPlaylists);
     popupThemePreference = settings.taskbarPopupTheme;
     taskbarPopup?.setTheme(popupTheme());
@@ -1307,6 +1330,7 @@ async function createWindow() {
     send('settings:changed', { ...settings, theme: currentTheme, shortcutStatus });
   };
   handle('settings:load', async () => ({ ...await librarySync.loadSettings(), theme: currentTheme, shortcutStatus: shortcuts.snapshot() }));
+  handle('settings:reset', () => librarySync.saveSettings(() => syncedSettingsStore.reset()));
   const updates = createAppUpdates({
     supported: process.platform === 'win32' && app.isPackaged && !smoke &&
       await fs.access(path.join(process.resourcesPath, 'app-update.yml')).then(() => true, () => false),
@@ -1382,8 +1406,17 @@ async function createWindow() {
     handle, libraryTools, douyin, ses, douyinPlayer,
   });
   handle('source:control', async (action, value, requestId) => {
-    if (!['toggle', 'play', 'restart', 'pause', 'seek', 'volume', 'loop', 'rate'].includes(action)) return false;
+    if (!['toggle', 'play', 'restart', 'pause', 'seek', 'volume', 'loop', 'rate', 'playLine', 'stopLine'].includes(action)) return false;
     if (typeof requestId === 'string' && sourceRequestId !== requestId) return false;
+    if (action === 'playLine' || action === 'stopLine') {
+      if (!requestId || appMode !== 'listen' || !mediaFrame || !['netease', 'qqmusic'].includes(remoteSource?.kind)
+          || playbackIdentity(mediaFrame.url) !== remoteSource.url) return false;
+      if (action === 'playLine') {
+        if (!Number.isFinite(value?.start) || value.start < 0 ||
+            (value.end !== null && (!Number.isFinite(value.end) || value.end <= value.start))) return false;
+        value = { start: value.start, end: value.end };
+      }
+    }
     if (action === 'rate') {
       const rate = normalizePlaybackRate(value);
       if (rate === undefined) return false;
@@ -1396,15 +1429,15 @@ async function createWindow() {
       }
       return true;
     }
-    if (['restart', 'play', 'toggle'].includes(action)) sourceEndedRequest = '';
+    if (['restart', 'play', 'toggle', 'playLine'].includes(action)) sourceEndedRequest = '';
     if (!localSourceIdentity && !mediaFrame) return false;
-    const jumps = action === 'seek' || action === 'restart';
+    const jumps = action === 'seek' || action === 'restart' || action === 'playLine';
     if (jumps) { listeningSampleRevision++; listeningStats.interrupt(); }
     const result = await (localSourceIdentity ? controlLocal(localSourceIdentity, action, value)
       : mediaFrame.executeJavaScript(controlMedia(action, value), true)).finally(() => {
         if (jumps) { listeningSampleRevision++; listeningStats.interrupt(); }
       });
-    if (result && ['seek', 'pause', 'restart', 'play', 'toggle'].includes(action)) void readSource();
+    if (result && ['seek', 'pause', 'restart', 'play', 'toggle', 'playLine', 'stopLine'].includes(action)) void readSource();
     return result;
   });
 
@@ -1418,6 +1451,7 @@ async function createWindow() {
       buttons: ['返回保存', '放弃并关闭'], defaultId: 0, cancelId: 0, noLink: true,
     }) !== 1) return;
     closing = true;
+    musicResolution?.abort();
     shortcuts.dispose();
     clearTimeout(windowSaveTimer);
     saveWindow();

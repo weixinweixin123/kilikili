@@ -1,0 +1,119 @@
+/* The range remains the only hit target. Show its native thumb while seeking. */
+.transport .progress-row .progress-line {
+  display: none;
+  position: absolute;
+  inset: -6px 0 auto;
+  overflow: clip;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .transport .progress-row input:not(:hover, :focus-visible, :active):has(+ .progress-line) {
+    background-image: none;
+    background-color: transparent;
+  }
+  .transport .progress-row input:not(:hover, :focus-visible, :active) + .progress-line { display: grid; }
+}
+
+.settings-progress-motion { flex-wrap: wrap; }
+.settings-progress-motion .motion-options {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  width: min(100%, 23rem);
+}
+.settings-progress-motion .motion-options button {
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  padding: 5px 4px 6px;
+}
+.motion-options .progress-line {
+  width: 78%;
+  --period: 18px;
+  --spectrum: 68px;
+  --sweep: 1.9s;
+}
+.progress-line {
+  --period: 34px;
+  --spectrum: 380px;
+  --sweep: 4s;
+  display: grid;
+  align-items: center;
+  height: 16px;
+  pointer-events: none;
+  background: linear-gradient(to right, transparent var(--progress), var(--track) var(--progress)) center / 100% 3px no-repeat;
+}
+.progress-line > span {
+  position: relative;
+  width: var(--progress);
+  height: 3px;
+  background: var(--pink);
+}
+.progress-line[data-motion="shine"] > span { overflow: hidden; }
+.progress-line[data-motion="shine"] > span::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, transparent 30%, #ffffff40 50%, #ffffffd6 62%, transparent 70%);
+  animation: line-sweep var(--sweep) cubic-bezier(.35,0,.5,1) infinite;
+}
+@keyframes line-sweep {
+  0% { transform: translateX(-75%); }
+  82%, 100% { transform: translateX(75%); }
+}
+
+.progress-line[data-motion="pulse"] > span::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  right: 0;
+  translate: 50% -50%;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--pink);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--pink) 20%, transparent), 0 0 6px var(--pink);
+  animation: line-pulse 2.2s ease-in-out infinite;
+}
+@keyframes line-pulse {
+  0%, 100% { transform: scale(.65); opacity: .78; }
+  50% { transform: scale(1.08); opacity: 1; }
+}
+
+.progress-line[data-motion="wave"] > span {
+  height: 10px;
+  overflow: hidden;
+  background: transparent;
+}
+.progress-line[data-motion="wave"] > span::after {
+  content: "";
+  position: absolute;
+  inset: 0 0 0 calc(-1 * var(--period));
+  background: var(--pink);
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 34 10' preserveAspectRatio='none'%3E%3Cpath d='M0 5 Q8.5 -1 17 5 T34 5' stroke='black' stroke-width='2.6' fill='none'/%3E%3C/svg%3E") left center / var(--period) 100% repeat-x;
+  animation: line-wave 1.65s linear infinite;
+}
+@keyframes line-wave { to { transform: translateX(var(--period)); } }
+
+.progress-line[data-motion="aurora"] > span { overflow: hidden; }
+.progress-line[data-motion="aurora"] > span::after {
+  content: "";
+  position: absolute;
+  inset: 0 0 0 calc(-1 * var(--spectrum));
+  background: linear-gradient(90deg, var(--pink), color-mix(in srgb, var(--pink) 38%, #9664ff) 32%,
+    color-mix(in srgb, var(--pink) 28%, #40cffe) 55%, var(--pink) 93%) left center / var(--spectrum) 100% repeat-x;
+  animation: line-aurora 6s linear infinite;
+}
+@keyframes line-aurora { to { transform: translateX(var(--spectrum)); } }
+
+/* Only the small settings samples use the fixed-speed loops. */
+.progress-line[data-reactive][data-motion="wave"] > span { height: 16px; }
+.progress-line[data-reactive][data-motion="wave"] > span::after { content: none; }
+.progress-line[data-reactive] svg { display: block; }
+.progress-line[data-reactive][data-motion="aurora"] > span {
+  box-shadow: 0 0 calc(7px * var(--light, 0)) color-mix(in srgb, var(--pink) calc(80% * var(--light, 0)), transparent);
+}
+.progress-line[data-reactive][data-motion="aurora"] > span::after {
+  animation: none;
+  transform: translateX(var(--drift, 0px));
+  background-image: linear-gradient(90deg, var(--pink), color-mix(in srgb, var(--pink), #a164ff var(--violet, 0%)) 32%,
+    color-mix(in srgb, var(--pink), #23deff var(--cyan, 0%)) 56%, color-mix(in srgb, var(--pink), white calc(74% * var(--light, 0))) 67%, var(--pink) 92%);
+}

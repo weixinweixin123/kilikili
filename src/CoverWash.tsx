@@ -1,4 +1,9 @@
-import { memo, useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState, type CSSProperties } from 'react';
+import { defaultGlowStrength } from '../shared/cover-glow.mjs';
+
+export function glowStyle(strength: number) {
+  return { '--glow-strength': strength / defaultGlowStrength } as CSSProperties;
+}
 
 // Keep the last loaded wash until the replacement is usable. Keys preserve the
 // image nodes when switching back during a fade, including cached artwork.

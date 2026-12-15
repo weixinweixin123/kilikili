@@ -13,6 +13,9 @@ test('lyric display preferences validate saved data and clamp font size', () => 
 });
 
 test('lyric styles migrate existing preferences and only accept named layouts', () => {
+  assert.deepEqual(lyricStyles.map(style => style.id), ['classic', 'immersive', 'vinyl', 'focus']);
+  assert.deepEqual(normalizeLyricDisplay({ style: 'paper', size: 32, romanized: true }),
+    { style: 'classic', size: 32, translation: true, romanized: true, alignment: 'center' });
   for (const { id: style } of lyricStyles) {
     assert.deepEqual(normalizeLyricDisplay({ style, size: 30, alignment: 'left', romanized: true }),
       { style, size: 30, alignment: 'left', romanized: true, translation: true });

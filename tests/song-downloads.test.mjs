@@ -24,7 +24,7 @@ async function fixture(options = {}) {
       else await writeFile(destination, bytes);
     },
   };
-  const make = () => createSongDownloads({ directory, canonicalVideoUrl, transfer, saveDirectory: options.saveDirectory,
+  const make = () => createSongDownloads({ directory, canonicalVideoUrl, transfer, convert: options.convert, saveDirectory: options.saveDirectory,
     onProgress: event => events.push(event), onChange: () => events.push('changed') });
   const service = make();
   return { directory, service, make, requests, events, download: (id, input = url(1), title = 'song') => service.download({ id, url: input, title }),
@@ -203,3 +203,48 @@ test('folder changes and downloads exclude one another for the entire asynchrono
     assert.equal(active.service.directory, active.directory);
   } finally { await active.close(); }
 });
+
+test('format conversion is cancellable and never indexes partial files', async () => {
+  let started;
+  const ready = new Promise(resolve => { started = resolve; });
+  const f = await fixture({ convert: async (source, destination, format, signal) => {
+    assert.equal(format, 'mp3');
+    assert.deepEqual(await readFile(source), bytes);
+    await writeFile(destination, 'partial');
+    started();
+    await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }));
+    signal.throwIfAborted();
+  } });
+  try {
+    await assert.rejects(f.service.download({ id: 'bad', url: url(1), format: 'invalid' }), /格式/);
+    const running = f.service.download({ id: 'music', url: url(1), format: 'mp3' });
+    await ready;
+    f.service.cancel('music');
+    assert.deepEqual(await running, { canceled: true });
+    assert.deepEqual(await readdir(f.directory), []);
+    assert.deepEqual(await f.service.list(), []);
+  } finally { await f.close(); }
+});
+
+test('Windows downloads encode playable files in each selected format and restore the index',
+  { skip: process.platform !== 'win32' }, async () => {
+    const { execFileSync } = await import('node:child_process');
+    const ffmpeg = path.resolve('node_modules/@seankit/ffmpeg-win32-x64/bin/ffmpeg.exe');
+    const run = args => execFileSync(ffmpeg, ['-nostdin', '-v', 'error', '-xerror', ...args], { windowsHide: true });
+    const f = await fixture({ save: file => run(['-f', 'lavfi', '-i', 'anullsrc=r=44100:cl=stereo', '-t', '0.5', '-c:a', 'aac', file]) });
+    try {
+      const files = [];
+      for (const [i, format] of ['m4a', 'mp3', 'wav', 'flac'].entries()) {
+        const song = url(100 + i);
+        const { filePath } = await f.service.download({ id: format, url: song, format, title: '测试 音频' });
+        assert.equal(path.extname(filePath), '.' + format);
+        run(['-i', filePath, '-f', 'null', '-']);
+        files.push([song, filePath]);
+      }
+      const restored = f.make();
+      try {
+        for (const [song, file] of files) assert.equal(await restored.find(song), file);
+        assert.equal((await readdir(f.directory)).length, 5);
+      } finally { await restored.dispose(); }
+    } finally { await f.close(); }
+  });

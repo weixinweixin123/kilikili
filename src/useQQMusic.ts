@@ -4,14 +4,24 @@ import type { useMusicLibrary } from './useMusicLibrary';
 import { useEventCallback } from './useEventCallback';
 import { usePlaylistTrackOrder } from './usePlaylistTrackOrder';
 import { moveNeteaseCollection, sortNeteaseCollections } from '../shared/netease-order.mjs';
-import { qqMusicLink, qqMusicPlaylistId, qqMusicPlaylistUrl } from '../shared/qqmusic.mjs';
+import { qqMusicLink, qqMusicPlaylistId, qqMusicPlaylistUrl, qqMusicSongId } from '../shared/qqmusic.mjs';
+import { applyQQTrackOrder, qqTrackOrderKey, readQQTrackOrder } from '../shared/qqmusic-track-order.mjs';
 import { followedQQMusicRefreshError, updateFollowedQQMusicFailures } from '../shared/qqmusic-refresh.mjs';
-import { applyTrackEdits, findTrackInPlaylists, libraryTrackEdits } from '../shared/library.mjs';
+import { applyTrackEdits, findTrackInPlaylists, libraryTrackEdits, reorderTracks } from '../shared/library.mjs';
 import type { Playlist, VideoTrack } from '../shared/library.mjs';
 import { sortRecentlyPlayedPlaylists } from '../shared/listening.mjs';
 import type { QQMusicDirectory, QQMusicPlaylistUpdate, QQMusicPreference, WorkspaceState } from './types';
+import type { OnlinePlaylistEntry } from './OnlinePlaylistList';
 
 const bridge = window.shengban;
+
+type QQResult = Playlist & { partial?: boolean; page?: number; hasMore?: boolean };
+
+function updateQQResult(previous: QQResult | null, result: QQResult) {
+  if (!result.partial || previous?.id !== result.id || !previous.tracks.length) return result;
+  if (previous.partial && result.tracks.length >= previous.tracks.length) return result;
+  return { ...result, tracks: previous.tracks };
+}
 
 interface Options {
   library: ReturnType<typeof useMusicLibrary>;
@@ -50,10 +60,11 @@ export function useQQMusic({
   const [qqPreferenceError, setQQPreferenceError] = useState('');
   const [qqPreferenceAttempt, setQQPreferenceAttempt] = useState(0);
   const [qqPickerAccount, setQQPickerAccount] = useState('');
-  const [qqOrderSaving, setQQOrderSaving] = useState(false);
+  const qqOrderRevision = useRef(0);
+  const qqOrderSave = useRef(Promise.resolve());
   const [qqImporting, setQQImporting] = useState(false);
   const [qqFollowing, setQQFollowing] = useState(false);
-  const [qqResults, setQQResults] = useState<Playlist & { partial?: boolean; page?: number; hasMore?: boolean } | null>(null);
+  const [qqResults, setQQResults] = useState<QQResult | null>(null);
   const [qqAccountSyncing, setQQAccountSyncing] = useState(false);
   const [qqLoading, setQQLoading] = useState(false);
   const [qqError, setQQError] = useState('');
@@ -74,10 +85,16 @@ export function useQQMusic({
   useEffect(() => {
     if (visibleFollowedQQPlaylist) void bridge?.refreshQQMusicPlaylist(visibleFollowedQQPlaylist, true).catch(() => {});
   }, [visibleFollowedQQPlaylist, qqPlaylistVisit]);
+  const qqSortKey = qqTrackOrderKey(qqSearch?.accountId, qqResults?.id);
+  const [qqSortRevision, setQQSortRevision] = useState(0);
+  const localTrackOrder = useMemo(() => readQQTrackOrder(localStorage, qqSortKey), [qqSortKey, qqSortRevision]);
+  const [qqSorting, setQQSorting] = useState('');
+  const sorting = useRef(false);
   const qqDisplayedPlaylist = useMemo(() => {
     const playlist = qqSavedPlaylist ?? (qqSearch ? qqResults : null);
-    return playlist && { ...playlist, tracks: playlist.tracks.map(track => applyTrackEdits(track, trackEdits)) };
-  }, [qqSavedPlaylist, qqSearch, qqResults, trackEdits]);
+    return playlist && { ...playlist, tracks: applyQQTrackOrder(playlist.tracks, localTrackOrder)
+      .map(track => applyTrackEdits(track, trackEdits)) };
+  }, [qqSavedPlaylist, qqSearch, qqResults, trackEdits, localTrackOrder]);
   const qqWorkspaceAccount = listenPage === 'qqmusic' ? qqSearch?.accountId : undefined;
   const qqWorkspacePlaylist = qqWorkspaceAccount ? qqSearch?.playlistId : undefined;
   const qqPlaylistView = Boolean(qqMusicPlaylistId(qqDisplayedPlaylist?.id));
@@ -105,6 +122,16 @@ export function useQQMusic({
   }, [activeQQPreferences, qqDirectory]);
   const qqVisibleItems = useMemo(() => sortRecentlyPlayedPlaylists(qqManualItems, recentQQIds), [qqManualItems, recentQQIds]);
   const qqVisiblePlaylistIds = useMemo(() => new Set(qqVisibleItems.map(item => `qqmusic-${item.id}`)), [qqVisibleItems]);
+  const qqSidebarItems = useMemo(() => {
+    const items: OnlinePlaylistEntry[] = [...qqManualItems];
+    for (const list of library.library.playlists) {
+      const id = qqMusicPlaylistId(list.id);
+      if (!id || qqVisiblePlaylistIds.has(list.id)) continue;
+      items.push({ id, name: list.name, count: list.tracks.length,
+        cover: list.tracks.find(track => track.cover)?.cover, followed: true });
+    }
+    return sortRecentlyPlayedPlaylists(sortNeteaseCollections(items, activeQQPreferences?.order ?? []), recentQQIds);
+  }, [qqManualItems, library.library.playlists, qqVisiblePlaylistIds, activeQQPreferences, recentQQIds]);
   async function searchQQMusic(input: string, { page, accountPlaylist, refresh = false, revealTrack, revealFallback }: {
     page?: number; accountPlaylist?: { accountId: string; playlistId: string }; refresh?: boolean; revealTrack?: VideoTrack;
     revealFallback?: ReturnType<typeof findTrackInPlaylists>;
@@ -121,7 +148,8 @@ export function useQQMusic({
     };
     if (opening) {
       setQQSearch({ query, revision, ...accountPlaylist });
-      setQQResults(null);
+      setQQResults(previous => accountPlaylist && accountPlaylist.accountId === qqSearch?.accountId &&
+        accountPlaylist.playlistId === qqSearch.playlistId ? previous : null);
       showPage();
     }
     setQQLoading(true); setQQError('');
@@ -154,15 +182,11 @@ export function useQQMusic({
         }
         return;
       }
-      if (received.accountPlaylist) setQQSearch({ query, revision, ...received.accountPlaylist });
+      if (received.accountPlaylist && !accountPlaylist) setQQSearch({ query, revision, ...received.accountPlaylist });
       const published = newerPlaylist();
       const result = published ?? received;
       if (!published) {
-        setQQResults(previous => {
-          if (!refresh || !result.partial || previous?.id !== result.id) return result;
-          return accountPlaylist ? { ...result, tracks: previous.tracks } : previous;
-        });
-        if (refresh && result.partial && !accountPlaylist) setQQError('平台只返回了部分歌曲，请稍后重试');
+        setQQResults(previous => updateQQResult(previous, result));
       }
       if (revealTrack) {
         const location = findTrackInPlaylists([result], revealTrack);
@@ -203,9 +227,10 @@ export function useQQMusic({
     if (!bridge || !containsQQAccountPlaylist(account, id)) throw new Error('QQ 音乐歌单已不可用，请重新选择');
     const result = await bridge.qqMusicAccountPlaylist(account, id);
     if (!containsQQAccountPlaylist(account, id) || result.id !== 'qqmusic-' + id) throw new Error('QQ 音乐歌单已不可用，请重新选择');
-    if (result.partial) throw new Error('QQ 音乐歌单未能完整读取，请重试');
     if (!result.tracks.length) throw new Error('QQ 音乐歌单里还没有可播放的歌曲');
-    return result;
+    if (result.partial) inform(`「${result.name}」已读取 ${result.tracks.length} 首，先播放已读取的歌曲`);
+    const order = readQQTrackOrder(localStorage, qqTrackOrderKey(account, result.id));
+    return { ...result, tracks: applyQQTrackOrder(result.tracks, order) };
   });
   const acceptQQDirectory = useEventCallback((directory: QQMusicDirectory) => {
     setQQDirectory(directory);
@@ -231,12 +256,8 @@ export function useQQMusic({
       return;
     }
     const { result } = update;
-    if (result.partial) {
-      if (accountId) setQQResults(previous => previous?.id === result.id ? { ...result, tracks: previous.tracks } : result);
-      return;
-    }
-    if (accountId) qqPublishedPlaylist.current = update;
-    setQQResults(result);
+    if (accountId && !result.partial) qqPublishedPlaylist.current = update;
+    setQQResults(previous => updateQQResult(previous, result));
     if (accountId) setQQLoading(false);
     setQQError('');
   });
@@ -274,33 +295,69 @@ export function useQQMusic({
     return () => { active = false; offDirectory(); offPlaylist(); };
   }, [appMode, taskbarPlaylistSettingsOpen, acceptQQDirectory, acceptQQPlaylist, qqDirectoryAttempt]);
 
-  const qqOwnedPlaylist = qqAccountId && qqSearch?.accountId === qqAccountId
-    ? qqDirectory?.items.find(item => item.id === qqSearch.playlistId && (item.canManage || item.canEditTracks)) : undefined;
-  const canReorderQQTracks = qqOwnedPlaylist && qqOwnedPlaylist.canManage && qqResults && !qqResults.partial &&
-    (qqOwnedPlaylist.count === undefined || qqResults.tracks.length === qqOwnedPlaylist.count) && !qqLoading && !shufflePlaylistTracks;
+  const qqAccountEntry = qqAccountId && qqSearch?.accountId === qqAccountId
+    ? qqDirectory?.items.find(item => item.id === qqSearch.playlistId) : undefined;
+  const qqOwnedPlaylist = qqAccountEntry?.canManage || qqAccountEntry?.canEditTracks ? qqAccountEntry : undefined;
+  const canReorderQQTracks = Boolean(qqOwnedPlaylist && qqResults && !qqLoading && !shufflePlaylistTracks);
+  const qqLocalOrder = localTrackOrder.length > 0;
+  const qqReordering = Boolean(qqSorting && qqSorting === qqSortKey);
+
+  function resetQQTrackOrder() {
+    if (!qqSortKey) return;
+    try {
+      localStorage.removeItem(qqSortKey);
+      setQQSortRevision(value => value + 1);
+      inform('已恢复 QQ 音乐歌单顺序');
+    } catch (error) { fail(error); }
+  }
 
   async function reorderQQTracks(from: string, target: string, after: boolean) {
-    if (!bridge || !qqOwnedPlaylist || !canReorderQQTracks) return;
+    if (!bridge || !qqOwnedPlaylist || !canReorderQQTracks || !qqDisplayedPlaylist || !qqSortKey || sorting.current) return;
+    const current = qqDisplayedPlaylist.tracks;
+    const next = reorderTracks(current, from, target, after);
+    if (next.every((track, index) => track.url === current[index].url)) return;
+    const localOnly = qqLocalOrder || !qqOwnedPlaylist.canManage || qqResults?.partial ||
+      qqOwnedPlaylist.count !== undefined && qqOwnedPlaylist.count !== current.length;
+    if (localOnly) {
+      try {
+        localStorage.setItem(qqSortKey, JSON.stringify(next.map(track => qqMusicSongId(track.url))));
+        setQQSortRevision(value => value + 1);
+        if (!qqLocalOrder) inform('已在本机调整顺序，未改动 QQ 音乐原歌单。可在「更多」中恢复');
+      } catch { fail(new Error('无法保存本机歌曲顺序')); }
+      return;
+    }
+    sorting.current = true;
+    setQQSorting(qqSortKey);
     try {
       const { warning } = await bridge.qqMusicReorderTracks({ account: qqAccountId, id: qqOwnedPlaylist.id, from, target, after });
       if (warning) inform(warning);
     } catch (error) { fail(error); }
+    finally { sorting.current = false; setQQSorting(''); }
   }
 
   function moveQQTrack(index: number, direction: number) {
-    const from = qqResults?.tracks[index];
-    const target = qqResults?.tracks[index + direction];
+    const from = qqDisplayedPlaylist?.tracks[index];
+    const target = qqDisplayedPlaylist?.tracks[index + direction];
     if (from && target) void reorderQQTracks(from.url, target.url, direction > 0);
   }
 
+  const confirmQQTrackRemoval = useEventCallback((account: string, id: string, urls: string[]) => {
+    if (qqSearch?.accountId !== account || qqSearch.playlistId !== id) return;
+    const removed = new Set(urls);
+    setQQResults(previous => previous && previous.id === 'qqmusic-' + id && previous.partial
+      ? { ...previous, tracks: previous.tracks.filter(track => !removed.has(track.url)) } : previous);
+  });
+
   useEffect(() => {
     setQQPreferenceError('');
+    qqOrderRevision.current++;
     if (!bridge || !qqAccountId) { setQQPreferences(undefined); return; }
     let active = true;
     const received: Partial<{ selected: string[]; order: string[] }> = {};
     const off = bridge.onQQMusicPreferenceChanged(({ field, id, selected }) => {
       if (!active || id !== qqAccountId) return;
       const key = field === 'qqMusicVisibility' ? 'selected' : 'order';
+      if (key === 'order') qqOrderRevision.current++;
       received[key] = selected;
       setQQPreferences(previous => previous?.id === id ? { ...previous, [key]: selected } : previous);
     });
@@ -322,13 +379,36 @@ export function useQQMusic({
   }
 
   function reorderQQPlaylist(from: string, target: string, after: boolean) {
-    if (!activeQQPreferences || qqOrderSaving || pinnedQQIds.has(from) || pinnedQQIds.has(target)) return;
-    const eligible = qqManualItems.filter(item => !pinnedQQIds.has(item.id));
-    const previous = [...new Set([...activeQQPreferences.order, ...qqManualItems.map(item => item.id)])];
+    if (pinnedQQIds.has(from) || pinnedQQIds.has(target) || from === target) return;
+    const eligible = qqSidebarItems.filter(item => !pinnedQQIds.has(item.id));
+    if (!activeQQPreferences) {
+      if (!qqAccountId && [from, target].every(id => eligible.some(item => item.followed && item.id === id))) {
+        library.reorderLists('qqmusic-' + from, 'qqmusic-' + target, after);
+      }
+      return;
+    }
+    if (!bridge) return;
+    const previous = [...new Set([...activeQQPreferences.order, ...qqSidebarItems.map(item => item.id)])];
     const order = moveNeteaseCollection(previous, eligible.map(item => item.id), from, target, after);
     if (order.every((id, index) => previous[index] === id)) return;
-    setQQOrderSaving(true);
-    void saveQQPreference('qqMusicOrder', order).catch(fail).finally(() => setQQOrderSaving(false));
+    const revision = ++qqOrderRevision.current;
+    const update = (ids: string[]) => setQQPreferences(current =>
+      current?.id === qqAccountId ? { ...current, order: ids } : current);
+    update(order);
+    // Apply the drag immediately and serialize writes. A slow reply from an
+    // earlier move must never undo another move or affect a different account.
+    qqOrderSave.current = qqOrderSave.current.then(async () => {
+      try {
+        const saved = await bridge.saveQQMusicPreference('qqMusicOrder', qqAccountId, order);
+        if (revision === qqOrderRevision.current) update(saved);
+      } catch (error) {
+        if (revision !== qqOrderRevision.current) return;
+        const stored = await bridge.qqMusicPreferences(qqAccountId).catch(() => null);
+        if (revision !== qqOrderRevision.current) return;
+        update(stored?.order ?? activeQQPreferences.order);
+        fail(error);
+      }
+    });
   }
 
   async function importQQPlaylist() {
@@ -350,10 +430,12 @@ export function useQQMusic({
 
   const followQQMusic = useEventCallback(async (input: string, account?: string) => {
     if (qqFollowing) return;
+    const request = qqSearchRequest.current;
     setQQFollowing(true);
     try {
       const id = await library.followQQCollection(input, account);
-      openQQMusic(id);
+      if (account) inform('已关注 QQ 音乐歌单');
+      else if (request === qqSearchRequest.current) openQQMusic(id);
     } finally {
       setQQFollowing(false);
     }
@@ -387,7 +469,7 @@ export function useQQMusic({
     setQQAccountSyncing(true);
     setQQSyncError('');
     try {
-      if (await bridge.syncQQMusicAccountPlaylists() === false) setQQSyncError('部分 QQ 音乐歌单暂未完整更新，请重试');
+      if (await bridge.syncQQMusicAccountPlaylists() === false) inform('部分 QQ 音乐歌单暂未更新，已保留可用歌曲');
     } catch (error) {
       setQQSyncError(error instanceof Error ? error.message.replace(/^Error invoking remote method '[^']+': Error: /, '') : 'QQ 音乐歌单同步失败');
     } finally { setQQAccountSyncing(false); }
@@ -400,13 +482,14 @@ export function useQQMusic({
   const retryQQPreferences = () => setQQPreferenceAttempt(attempt => attempt + 1);
   return {
     qqInspirationPlaylist, searchQQMusic, qqWorkspaceAccount, qqWorkspacePlaylist, qqDisplayedPlaylist,
-    qqDirectory, setQQPickerAccount, qqVisiblePlaylistIds, qqVisibleItems, containsQQAccountPlaylist,
+    qqDirectory, qqAccountEntry, setQQPickerAccount, qqVisiblePlaylistIds, qqVisibleItems, containsQQAccountPlaylist,
     qqAccountId, readQQAccountPlaylist, qqResults, qqSavedPlaylist, qqSearch, openQQMusic, refreshQQMusic,
     qqDirectoryError, qqSyncError, qqAccountSyncing, pinnedQQIds, qqPreferenceError, activeQQPreferences,
-    qqOrderSaving, visibleQQPreview, qqPickerAccount, qqLoading, qqOwnedPlaylist, retryQQDirectory,
+    qqSidebarItems, visibleQQPreview, qqPickerAccount, qqLoading, qqOwnedPlaylist, retryQQDirectory,
     syncQQAccountPlaylists, reorderQQPlaylist, followQQMusic, openQQAccountPlaylist, qqPaginated,
     saveQQPreference, qqPlaylistView, qqDisplayTracks, setQQPagePlaylist, qqKeywordSearch, qqSearchPage,
     qqError, qqFollowedError, canReorderQQTracks, reorderQQTracks, moveQQTrack, qqImporting,
+    qqLocalOrder, resetQQTrackOrder, qqReordering, confirmQQTrackRemoval,
     importQQPlaylist, qqRefreshing, qqFollowing, qqPublicPlaylistId, qqDirectoryReading,
     showAccountPlaylist, retryQQPreferences,
   };

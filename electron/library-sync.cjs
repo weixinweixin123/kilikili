@@ -118,7 +118,7 @@ function createLibrarySync({ filePath, store, cloud, settings, visibility, order
   async function checkpoint(library) {
     if (!state.enabled || blocked) return;
     const tools = await schema;
-    if (state.categories.playlists) {
+    if (library && state.categories.playlists) {
       state.document = tools.captureLibraryEdits(state.document, state.baseline, library, now());
       state.baseline = tools.portableLibrary(library);
     }
@@ -368,7 +368,10 @@ function createLibrarySync({ filePath, store, cloud, settings, visibility, order
     saveSettings: action => serial(async () => {
       await load();
       const result = await action();
-      try { await checkpoint(await store.load() || (await librarySchema).emptyLibrary()); }
+      // A preference write cannot change the playlist baseline. Avoid loading and
+      // diffing the entire music library on every switch or slider update.
+      if (!state.enabled || blocked || !state.categories.settings) return result;
+      try { await checkpoint(null); }
       catch (value) { error = `设置已在本机保存，同步待重试：${value.message}`; notify(); }
       later(1000);
       return result;
@@ -411,6 +414,8 @@ function createLibrarySync({ filePath, store, cloud, settings, visibility, order
     setSettingsEnabled: enabled => setCategory('settings', enabled, 'netease'),
     loadLibrary: () => serial(snapshot),
     updateLibrary,
+    moveTracks: (source, target, urls) => updateLibrary(async current =>
+      (await librarySchema).movePlaylistTracks(current, source, target, urls)),
     async appendTracks(id, values) {
       const { addPlaylistTracks, MAX_PLAYLIST_TRACKS } = await librarySchema;
       if (typeof id !== 'string' || !Array.isArray(values) || values.length > MAX_PLAYLIST_TRACKS) {

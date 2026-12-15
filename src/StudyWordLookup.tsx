@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { PhraseText } from './PhraseText';
 import { Pencil, Volume2, X } from 'lucide-react';
 import { StudyNotes, type WordEdit, type WordTarget } from './StudyAnnotations';
 
@@ -49,7 +50,8 @@ export function StudyWordButton({ term, reading, pronunciation, isJapanese, onSe
     onClick={event => onSelect({ word: { text: term, language, reading, pronunciation, edit: onEdit }, anchor: event.currentTarget })}>{children}</button>;
 }
 
-export function StudyWordText({ value, isJapanese, words, edits, onSelect, onEdit, renderMarks }: {
+export function StudyWordText({ value, isJapanese, words, edits, onSelect, onEdit, renderMarks, onBreak }: {
+  onBreak?(position: number): void;
   value: string; isJapanese: boolean; words?: JapaneseWord[];
   edits?: Record<string, WordEdit>; onEdit(target: WordTarget): void;
   onSelect(selection: StudyWordSelection): void; renderMarks(value: string): ReactNode;
@@ -63,11 +65,12 @@ export function StudyWordText({ value, isJapanese, words, edits, onSelect, onEdi
   return <>{studyWordSegments(text, isJapanese, words).map(({ text: term, reading }) => {
     const start = offset;
     offset += term.length;
-    const display = renderMarks(value.slice(end[start], offset === text.length ? value.length : end[offset]));
+    const part = value.slice(end[start], offset === text.length ? value.length : end[offset]);
     const key = `${start}:${term}`;
     const edit = () => onEdit({ key, text: term });
-    return <span key={key} data-study-word={key}><StudyWordButton term={term} reading={reading} isJapanese={isJapanese}
-      onEdit={edit} onSelect={onSelect}>{display}</StudyWordButton>
+    return <span key={key} data-study-word={key}>{onBreak ? <PhraseText value={part} onToggle={pos => onBreak(end[start] + pos)} /> :
+      <StudyWordButton term={term} reading={reading} isJapanese={isJapanese}
+      onEdit={edit} onSelect={onSelect}>{renderMarks(part)}</StudyWordButton>}
       <StudyNotes compact notes={edits?.[key]?.notes} onEdit={edit} /></span>;
   })}{!text && renderMarks(value)}</>;
 }

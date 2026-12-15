@@ -4,6 +4,7 @@ export const SettingsSearchContext = createContext('');
 const SettingsGroupContext = createContext('');
 const normalize = (value: string) => value.normalize('NFKC').toLowerCase().trim();
 function matches(query: string, text: string) {
+  if (!query) return true;
   const haystack = normalize(text);
   return normalize(query).split(/\s+/).every(word => haystack.includes(word));
 }

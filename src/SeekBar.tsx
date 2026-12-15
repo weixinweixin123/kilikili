@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { ProgressLine } from './ProgressLine';
+import type { ProgressMotion } from '../shared/progress-motion.mjs';
 import type { PlaybackClock } from '../shared/playback-clock';
 import { formatTime } from '../shared/bilibili.mjs';
 import { seekWheelStep, useRangeWheel } from './useRangeWheel';
@@ -9,6 +11,8 @@ interface Props {
   displayDuration: number;
   disabled: boolean;
   wheelEnabled: boolean;
+  motion?: ProgressMotion;
+  spectrumKey?: string;
   onSeek(value: number): Promise<boolean>;
 }
 
@@ -21,7 +25,7 @@ export function PlaybackSeekBar({ clock, restoredTime, timeOffset = 0, ...props 
   return <SeekBar {...props} time={Math.max(0, (restoredTime ?? time) - timeOffset)} />;
 }
 
-export function SeekBar({ time, duration, displayDuration, disabled, wheelEnabled, onSeek }: Props) {
+export function SeekBar({ time, duration, displayDuration, disabled, wheelEnabled, motion = 'off', spectrumKey, onSeek }: Props) {
   const [preview, setPreview] = useState<number | null>(null);
   const [submitted, setSubmitted] = useState<{ id: number; value: number; started: number; acknowledged: boolean } | null>(null);
   const submissionId = useRef(0);
@@ -67,6 +71,7 @@ export function SeekBar({ time, duration, displayDuration, disabled, wheelEnable
     return () => window.removeEventListener('blur', cancel);
   }, []);
   const displayed = Math.max(0, Math.min(preview ?? submitted?.value ?? time, duration || 1));
+  const progress = duration ? displayed / duration * 100 : 0;
   const range = useRangeWheel(wheelEnabled && !disabled && duration > 0, direction => {
     if (interaction.current) return;
     const value = Math.max(0, Math.min(duration, Math.round((displayed + direction * seekWheelStep) * 10) / 10));
@@ -75,7 +80,7 @@ export function SeekBar({ time, duration, displayDuration, disabled, wheelEnable
   return <div className="progress-row">
     <time>{formatTime(displayed)}</time>
     <input ref={range} aria-label="播放进度" type="range" min="0" max={duration || 1} step="0.1" value={displayed} disabled={disabled}
-      style={{ '--progress': `${duration ? displayed / duration * 100 : 0}%` } as React.CSSProperties}
+      style={{ '--progress': `${progress}%` } as React.CSSProperties}
       onPointerDown={event => {
         if (event.button !== 0 || disabled) return;
         interaction.current = 'pointer';
@@ -98,6 +103,8 @@ export function SeekBar({ time, duration, displayDuration, disabled, wheelEnable
       onKeyUp={event => { if (seekKeys.has(event.key) && interaction.current === 'keyboard') commit(); }}
       onBlur={() => { if (interaction.current === 'keyboard') commit(); else cancel(); }}
     />
+    {motion !== 'off' && !disabled && preview === null && !submitted && progress > 0 && progress < 100 &&
+      <ProgressLine motion={motion} progress={progress} spectrumKey={spectrumKey} />}
     <time>{formatTime(displayDuration)}</time>
   </div>;
 }

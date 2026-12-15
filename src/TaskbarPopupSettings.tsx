@@ -1,3 +1,4 @@
+import { WheelInput } from './WheelInput';
 import { useEffect, useRef, useState } from 'react';
 import { Clock3, Monitor, Moon, PanelTop, Sun } from 'lucide-react';
 import { qqMusicPlaylistId } from '../shared/qqmusic.mjs';
@@ -32,7 +33,10 @@ export function TaskbarPopupSettings({ playlists }: { playlists: TaskbarPlaylist
         if (timer.current && draft.current[key] !== savedTiming.current[key]) Object.assign(next, { [key]: draft.current[key] });
       }
       revision.current++; savedTiming.current = settings.popupTiming;
-      draft.current = next; setTiming(next); setReady(true);
+      draft.current = next;
+      setTiming(current => current.enabled === next.enabled && current.showDelay === next.showDelay &&
+        current.hideDelay === next.hideDelay ? current : next);
+      setReady(true);
     });
     return () => {
       off?.();
@@ -67,8 +71,8 @@ export function TaskbarPopupSettings({ playlists }: { playlists: TaskbarPlaylist
         <div className="settings-label"><strong>{label}</strong></div>
         <div className="settings-font-size settings-popup-delay">
           <Clock3 size={15} aria-hidden="true" />
-          <input aria-label={`悬浮窗${label}`} type="range" min="0" max={max} step="20" value={timing[key]}
-            disabled={!ready || !timing.enabled} onChange={event => change(key, Number(event.target.value))} />
+          <WheelInput aria-label={`悬浮窗${label}`} type="range" min="0" max={max} step="20" value={timing[key]}
+            disabled={!ready || !timing.enabled} onValueChange={value => change(key, value)} />
           <output>{(timing[key] / 1000).toFixed(2)} 秒</output>
         </div>
       </SettingsRow>)}
@@ -82,12 +86,13 @@ export function TaskbarPopupSettings({ playlists }: { playlists: TaskbarPlaylist
 
 function TaskbarThemeSetting() {
   const [theme, setTheme] = useState<TaskbarPopupTheme | null>(null);
-  const [saving, setSaving] = useState(false);
+  const pending = useRef<symbol | null>(null);
   const [error, setError] = useState('');
   useEffect(() => {
     let active = true, received = false;
     const off = bridge?.onSyncedSettingsChanged?.(value => {
       received = true;
+      if (pending.current) return;
       setTheme(value.taskbarPopupTheme);
       setError('');
     });
@@ -97,12 +102,16 @@ function TaskbarThemeSetting() {
     return () => { active = false; off?.(); };
   }, []);
   async function save(value: TaskbarPopupTheme) {
-    if (!bridge || theme === value || saving) return;
-    setSaving(true);
+    if (!bridge || theme === value) return;
+    const request = Symbol();
+    pending.current = request;
+    setTheme(value);
     setError('');
-    try { setTheme(await bridge.saveTaskbarPopupTheme(value)); }
-    catch { setError('悬浮窗主题保存失败'); }
-    finally { setSaving(false); }
+    try { await bridge.saveTaskbarPopupTheme(value); }
+    catch {
+      const actual = await bridge.loadTaskbarPopupTheme().catch(() => theme);
+      if (pending.current === request) { setTheme(actual); setError('悬浮窗主题保存失败'); }
+    } finally { if (pending.current === request) pending.current = null; }
   }
   return <>
     <div className="settings-label">
@@ -112,7 +121,7 @@ function TaskbarThemeSetting() {
     <div className="settings-segmented" role="group" aria-label="悬浮窗主题">
       {popupThemes.map(({ value, label, icon: Icon }) => <button type="button" key={value}
         aria-pressed={theme === value} className={theme === value ? 'active' : ''}
-        disabled={theme === null || saving} onClick={() => void save(value)}><Icon size={15} aria-hidden="true" />{label}</button>)}
+        disabled={theme === null} onClick={() => void save(value)}><Icon size={15} aria-hidden="true" />{label}</button>)}
     </div>
   </>;
 }
@@ -126,7 +135,9 @@ function TaskbarPlaylistVisibility({ playlists }: { playlists: TaskbarPlaylist[]
     let active = true, received = false;
     const off = bridge?.onSyncedSettingsChanged?.(value => {
       received = true;
-      setHidden(value.taskbarHiddenPlaylists);
+      if (savePending.current) return;
+      setHidden(current => current && current.length === value.taskbarHiddenPlaylists.length &&
+        current.every((id, i) => id === value.taskbarHiddenPlaylists[i]) ? current : value.taskbarHiddenPlaylists);
       setError('');
     });
     void bridge?.loadTaskbarHiddenPlaylists().then(ids => {
@@ -137,10 +148,11 @@ function TaskbarPlaylistVisibility({ playlists }: { playlists: TaskbarPlaylist[]
   async function save(ids: string[]) {
     if (!bridge || savePending.current) return;
     savePending.current = true;
+    setHidden(ids);
     setSaving(true);
     setError('');
     try { setHidden(await bridge.saveTaskbarHiddenPlaylists(ids)); }
-    catch { setError('歌单显示设置保存失败'); }
+    catch { setHidden(hidden); setError('歌单显示设置保存失败'); }
     finally { savePending.current = false; setSaving(false); }
   }
   const hiddenIds = new Set(hidden);

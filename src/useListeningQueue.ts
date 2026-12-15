@@ -3,7 +3,7 @@ import { isWebVideoTrack, resolvedVideoUrl, refreshTrackMetadata, trackIdentity 
 import type { MusicLibrary, Playlist, VideoTrack } from '../shared/library.mjs';
 import { advanceListeningQueue, enqueueNext, expandNeteaseQueue, expandQQMusicQueue, MULTI_PLAYLIST_QUEUE_ID, nextAfterUnavailable, normalizePlaylistOrigin, normalizeQueue, playTrackInMixedQueue, queuePastAfterSelection, queuePlaylistOrigin, reorderQueue, replaceQueueTracks, selectQueueTrack, syncQueueTrackEdits, upcomingTrackIndex } from '../shared/listening.mjs';
 import type { ListeningQueue, PlaylistOrigin, PlaylistOrigins, QQMusicPageSource, ShufflePrevious } from '../shared/listening.mjs';
-import type { PlayMode, TrackOpenResult } from './types';
+import type { PlayMode, StudyRange, TrackOpenResult } from './types';
 import type { PlaybackSource } from './playback-source';
 
 type Queue = ListeningQueue;
@@ -12,7 +12,7 @@ export interface PlaylistPlaybackOptions {
   qqMusicPageSource?: QQMusicPageSource;
   preserveMixedQueue?: boolean;
 }
-interface Pending { token: string; expectedUrl: string; position?: number; attempts: number; inFlight: boolean; timer: ReturnType<typeof setTimeout>; }
+interface Pending { token: string; expectedUrl: string; position?: number; line?: StudyRange; attempts: number; inFlight: boolean; timer: ReturnType<typeof setTimeout>; }
 interface Options {
   active: boolean;
   source: PlaybackSource;
@@ -41,6 +41,7 @@ export function useListeningQueue(options: Options) {
   const playedUrl = useRef('');
   const activeToken = useRef('');
   const stoppedToken = useRef('');
+  const studyRequest = useRef('');
   const completionHeld = useRef(false);
   const reservedNext = useRef<{ tracks: Queue['tracks']; order: string; index: number; nextUrl?: string; token: string; mode: PlayMode; random: number } | null>(null);
   const callbacks = useRef(options);
@@ -90,7 +91,7 @@ export function useListeningQueue(options: Options) {
   useEffect(() => { if (!options.active) suspend(); }, [options.active, suspend]);
   useEffect(() => () => { if (pending.current) clearTimeout(pending.current.timer); }, []);
 
-  const start = useCallback(function start(next: Queue, failed = new Set<string>(), position?: number) {
+  const start = useCallback(function start(next: Queue, failed = new Set<string>(), position?: number, line?: StudyRange) {
     if (completionHeld.current || !next.tracks[next.index]) return;
     clearPending();
     current.current = next;
@@ -98,11 +99,12 @@ export function useListeningQueue(options: Options) {
     armed.current = false;
     if (!bridge) { callbacks.current.inform('视频播放需要 Windows 桌面版'); return; }
     const token = crypto.randomUUID();
+    studyRequest.current = line ? token : '';
     const video = isWebVideoTrack(next.tracks[next.index]);
     stoppedToken.current = '';
     activeToken.current = token;
     const task: Pending = {
-      token, position, expectedUrl: trackIdentity(next.tracks[next.index]), attempts: 0, inFlight: false,
+      token, position, line, expectedUrl: trackIdentity(next.tracks[next.index]), attempts: 0, inFlight: false,
       timer: setTimeout(() => {
         if (pending.current !== task) return;
         clearPending();
@@ -117,7 +119,7 @@ export function useListeningQueue(options: Options) {
       clearPending();
       if (opened) {
         const latest = current.current;
-        if (opened.unavailable && latest && callbacks.current.active && callbacks.current.skipUnavailable && !completionHeld.current) {
+        if (!line && opened.unavailable && latest && callbacks.current.active && callbacks.current.skipUnavailable && !completionHeld.current) {
           failed.add(task.expectedUrl);
           const index = nextAfterUnavailable(latest, mode.current, failed);
           if (index >= 0) {
@@ -180,8 +182,9 @@ export function useListeningQueue(options: Options) {
     void callbacks.current.loadQQMusicPlaylist(playlistId, qqMusicPage).then(result => {
       const latest = current.current;
       if (!stillCurrent(latest)) return;
-      if (result.id !== playlistId || result.partial) throw new Error('QQ 音乐歌单未完整读取');
+      if (result.id !== playlistId || !result.tracks.length) throw new Error('QQ 音乐歌单未完整读取');
       update(expandQQMusicQueue(latest, result.tracks));
+      if (result.partial) callbacks.current.inform('QQ 音乐歌单暂未读完，已加入可用歌曲');
     }).catch(() => {
       if (stillCurrent(current.current)) callbacks.current.inform('QQ 音乐歌单暂未读完，当前页仍可随机播放');
     });
@@ -239,7 +242,14 @@ export function useListeningQueue(options: Options) {
           await bridge.control('loop', mode.current === 'single', task.token);
           if (pending.current !== task || !callbacks.current.active) return;
           let played;
-          if (task.position === undefined) played = await bridge.control('restart', undefined, task.token);
+          if (task.line) {
+            // While the stream loads the user can already pick a different line.
+            let requested;
+            do {
+              requested = task.line;
+              played = await bridge.control('playLine', requested, task.token);
+            } while (pending.current === task && requested !== task.line);
+          } else if (task.position === undefined) played = await bridge.control('restart', undefined, task.token);
           else {
             const position = Math.min(task.position, Math.max(0, (source.duration || 0) - 0.1));
             const sought = await bridge.control('seek', position, task.token);
@@ -248,10 +258,11 @@ export function useListeningQueue(options: Options) {
           }
           if (pending.current !== task) return;
           if (!played) {
-            if (++task.attempts >= 3) {
+            if (task.line || ++task.attempts >= 3) {
               clearPending();
               if (video) callbacks.current.showVideo();
-              callbacks.current.inform(video ? '未能自动播放，请在视频画面中点击播放' : '歌曲未能自动播放，请重试或选择下一首');
+              callbacks.current.inform(task.line ? '无法试听这一句，请检查裁剪范围或重试' :
+                video ? '未能自动播放，请在视频画面中点击播放' : '歌曲未能自动播放，请重试或选择下一首');
             }
             return;
           }
@@ -277,7 +288,7 @@ export function useListeningQueue(options: Options) {
           armed.current = true;
           clearPending();
         } catch {
-          if (pending.current === task && ++task.attempts >= 3) {
+          if (pending.current === task && (task.line || ++task.attempts >= 3)) {
             clearPending();
             if (video) callbacks.current.showVideo();
             callbacks.current.inform('播放控制失败，请重试或选择下一首');
@@ -328,6 +339,31 @@ export function useListeningQueue(options: Options) {
       neteasePageUrls: neteasePartial ? tracks.map(track => track.url) : undefined,
       qqMusicPage: qqMusicPageSource ? { ...qqMusicPageSource, urls: tracks.map(track => track.url) } : undefined });
   }
+  async function playStudyLine(track: VideoTrack, line: StudyRange) {
+    if (!bridge || completionHeld.current) return false;
+    const task = pending.current;
+    if (task?.line && task.expectedUrl === track.url) {
+      task.line = line;
+      return true;
+    }
+    const source = callbacks.current.source;
+    if (!task && source.available && source.url === track.url && source.requestId) {
+      studyRequest.current = source.requestId;
+      return bridge.control('playLine', line, source.requestId);
+    }
+    const previous = current.current;
+    const next = !previous ? enqueueNext(null, track) : previous.tracks[previous.index]?.url === track.url
+      ? previous : playTrackInMixedQueue(previous, track, mode.current === 'shuffle', playedUrl.current);
+    start(next, undefined, undefined, line);
+    return true;
+  }
+  const stopStudyLine = useCallback(() => {
+    const token = studyRequest.current;
+    if (!token) return;
+    studyRequest.current = '';
+    if (pending.current?.token === token) clearPending();
+    void bridge?.control('stopLine', undefined, token).catch(() => {});
+  }, [clearPending]);
   function playAt(index: number) {
     if (completionHeld.current) return;
     const previous = current.current;
@@ -365,7 +401,7 @@ export function useListeningQueue(options: Options) {
     const next = syncQueueTrackEdits(current.current, library);
     if (next !== current.current) update(next);
   }, [update]);
-  return { queue, loading, playMode, setPlayMode, cancel, suspend, play, playAt, addNext, remove, ownsSource, syncEdits,
+  return { queue, loading, playMode, setPlayMode, cancel, suspend, play, playAt, playStudyLine, stopStudyLine, addNext, remove, ownsSource, syncEdits,
     holdCompletion: (held: boolean) => { completionHeld.current = held; },
     restore: (value: Queue | null) => { suspend(); playedUrl.current = ''; update(normalizeQueue(value)); },
     resume: (position?: number) => { if (current.current) start(current.current, undefined, position); },

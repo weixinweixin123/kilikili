@@ -52,6 +52,10 @@ export function useStudyPage(song: string) {
   const [revision, setRevision] = useState(0);
   const [remoteVersion, setRemoteVersion] = useState(0);
   const latest = useRef(page);
+  // Ink, phrasing and corrections share a history. Retain only the fields
+  // touched by each edit so undo doesn't rewrite unrelated synced records.
+  const undo = useRef<Partial<StudyPage>[]>([]);
+  const redo = useRef<Partial<StudyPage>[]>([]);
   const pending = useRef<unknown[]>([]);
   const saving = useRef(false);
   const refreshPending = useRef(false);
@@ -67,7 +71,11 @@ export function useStudyPage(song: string) {
         if (latest.current !== previous) { setRevision(value => value + 1); return; }
         latest.current = result;
         setPage(result);
-        if (JSON.stringify(previous.marks) !== JSON.stringify(result.marks)) setRemoteVersion(value => value + 1);
+        if (JSON.stringify(previous) !== JSON.stringify(result)) {
+          undo.current = [];
+          redo.current = [];
+          setRemoteVersion(value => value + 1);
+        }
         setStatus('ready');
       } catch { if (active) setStatus('loadError'); }
     }
@@ -100,15 +108,29 @@ export function useStudyPage(song: string) {
     finally { saving.current = false; }
   }
 
-  function change(update: Partial<StudyPage>) {
+  function apply(update: Partial<StudyPage>, stack: Partial<StudyPage>[]) {
     const before = latest.current;
     const next = { ...before, ...update };
-    pending.current.push(...studyEdits(song, update.marks ? { marks: before.marks } : { entries: before.entries }, update));
+    const previous = update.marks ? { marks: before.marks } : { entries: before.entries };
+    const edits = studyEdits(song, previous, update);
+    if (!edits.length) return;
+    stack.push(previous);
+    if (stack.length > 80) stack.shift();
+    pending.current.push(...edits);
     latest.current = next;
     setPage(next);
     void flush();
   }
+  function change(update: Partial<StudyPage>) {
+    const before = latest.current;
+    apply(update, undo.current);
+    if (latest.current !== before) redo.current = [];
+  }
+  function travel(back: boolean) {
+    const update = (back ? undo : redo).current.pop();
+    if (update) apply(update, (back ? redo : undo).current);
+  }
 
-  return { ...page, change, status, remoteVersion,
+  return { ...page, change, status, remoteVersion, travel, canUndo: !!undo.current.length, canRedo: !!redo.current.length,
     retry: () => status === 'saveError' ? void flush() : setRevision(value => value + 1) };
 }

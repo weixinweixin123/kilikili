@@ -38,9 +38,11 @@ export function filterSyncDocument(document, categories, existing) {
     retain('playlistBindings');
     retain('qqMusicTrackLists');
     retain('trackEdits');
+    retain('playlistEdits');
   }
   if (!categories.settings) {
-    for (const field of ['settings', 'extraSettings', 'playbackSettings', 'onlinePlaylistSettings', 'audioSettings', 'appearanceSettings', 'trackListSettings', 'coverGlowSettings']) retain(field);
+    for (const field of ['settings', 'extraSettings', 'playbackSettings', 'onlinePlaylistSettings', 'audioSettings',
+      'appearanceSettings', 'vinylSettings', 'vinylEffectSettings', 'progressMotionSettings', 'musicQualitySettings', 'downloadFormatSettings', 'coverPresentationSettings', 'inspirationSettings', 'accentSettings', 'trackListSettings', 'coverGlowSettings', 'glowStrengthSettings', 'typographySettings', 'playlistSectionSettings']) retain(field);
   }
   if (!categories.netease) {
     for (const field of ['neteaseVisibility', 'neteaseOrder', 'qqMusicVisibility', 'qqMusicOrder']) retain(field);

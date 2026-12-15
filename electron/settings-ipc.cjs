@@ -9,12 +9,12 @@ function registerSettingsIpc({ handle, ui, audio, appearance, shortcuts, popup, 
   const synced = (channel, save) => handle(channel, save, { syncSettings: true });
 
   handle('settings:startup', async () => {
-    const { fontScale, fontFamily, playlistDisplay, playlistIconButtons, neteaseFullPlaylist, shufflePlaylistTracks,
+    const { fontScale, fontFamily, fontWeight, pageFonts, playlistDisplay, playlistSections, playlistIconButtons, neteaseFullPlaylist, shufflePlaylistTracks,
       trackIndicators, selectOnTrackLocate, reorderAnimation, trackHoverStyle, recentPlaylistsFirst, skipUnavailable,
-      wheelControls, shufflePrevious, playlistScrollbar, trackDividers, coverGlow } = await ui.snapshot();
-    return { ...runtime.appearance(), fontScale, fontFamily, playlistDisplay, playlistIconButtons, neteaseFullPlaylist,
+      wheelControls, shufflePrevious, vinylRotation, vinylEffect, progressMotion, playlistScrollbar, trackDividers, coverGlow, coverGlowStrength, accent, inspiration, coverPresentation, downloadFormat, neteaseQuality, qqMusicQuality } = await ui.snapshot();
+    return { ...runtime.appearance(), fontScale, fontFamily, fontWeight, pageFonts, playlistDisplay, playlistSections, playlistIconButtons, neteaseFullPlaylist,
       shufflePlaylistTracks, trackIndicators, selectOnTrackLocate, reorderAnimation, trackHoverStyle,
-      recentPlaylistsFirst, skipUnavailable, wheelControls, shufflePrevious, playlistScrollbar, trackDividers, coverGlow };
+      recentPlaylistsFirst, skipUnavailable, wheelControls, shufflePrevious, vinylRotation, vinylEffect, progressMotion, playlistScrollbar, trackDividers, coverGlow, coverGlowStrength, accent, inspiration, coverPresentation, downloadFormat, neteaseQuality, qqMusicQuality };
   });
 
   handle('audio-settings:load', audio.load);
@@ -36,7 +36,21 @@ function registerSettingsIpc({ handle, ui, audio, appearance, shortcuts, popup, 
     return theme;
   });
   handle('ui-settings:font-scale:load', ui.loadFontScale);
-  synced('ui-settings:font-scale:save', ui.saveFontScale);
+  synced('ui-settings:font-scale:save', async value => {
+    const saved = await ui.saveFontScale(value);
+    popup.setTypography({ fontScale: saved });
+    return saved;
+  });
+  synced('ui-settings:font-weight:save', async value => {
+    const saved = await ui.saveFontWeight(value);
+    popup.setTypography({ fontWeight: saved });
+    return saved;
+  });
+  synced('ui-settings:page-fonts:save', async (value, base) => {
+    const saved = await ui.savePageFonts(value, base);
+    popup.setTypography({ popupFont: saved.popup });
+    return saved;
+  });
   handle('ui-settings:font-family:load', ui.loadFontFamily);
   synced('ui-settings:font-family:save', async value => {
     const saved = await ui.saveFontFamily(value);
@@ -44,6 +58,8 @@ function registerSettingsIpc({ handle, ui, audio, appearance, shortcuts, popup, 
     return saved;
   });
   handle('ui-settings:playlist-display:load', ui.loadPlaylistDisplay);
+  synced('ui-settings:playlist-sections:save', async (value, base) =>
+    ui.savePlaylistSections(mergePreference(value, base, (await ui.snapshot()).playlistSections)));
   synced('ui-settings:playlist-display:save', async (value, base) =>
     ui.savePlaylistDisplay(mergePreference(value, base, await ui.loadPlaylistDisplay())));
   handle('ui-settings:track-indicators:load', ui.loadTrackIndicators);
@@ -95,11 +111,29 @@ function registerSettingsIpc({ handle, ui, audio, appearance, shortcuts, popup, 
   synced('ui-settings:shuffle-playlist-tracks:save', ui.saveShufflePlaylistTracks);
   handle('ui-settings:track-hover-style:load', ui.loadTrackHoverStyle);
   synced('ui-settings:track-hover-style:save', ui.saveTrackHoverStyle);
+  synced('ui-settings:vinyl-effect:save', ui.saveVinylEffect);
+  synced('ui-settings:vinyl-rotation:save', ui.saveVinylRotation);
+  synced('ui-settings:progress-motion:save', ui.saveProgressMotion);
   synced('ui-settings:playlist-scrollbar:save', ui.savePlaylistScrollbar);
   synced('ui-settings:track-dividers:save', ui.saveTrackDividers);
   synced('ui-settings:cover-glow:save', async (value, base) => {
     const saved = await ui.saveCoverGlow(mergePreference(value, base, (await ui.snapshot()).coverGlow));
     popup.setCoverGlow(saved.popup);
+    return saved;
+  });
+  synced('ui-settings:netease-quality:save', value => ui.saveNeteaseQuality(value));
+  synced('ui-settings:qqmusic-quality:save', value => ui.saveQQMusicQuality(value));
+  synced('ui-settings:download-format:save', value => ui.saveDownloadFormat(value));
+  synced('ui-settings:cover-presentation:save', (value, base) => ui.saveCoverPresentation(value, base));
+  synced('ui-settings:inspiration:save', (value, base) => ui.saveInspiration(value, base));
+  synced('ui-settings:accent:save', async value => {
+    const saved = await ui.saveAccent(value);
+    popup.setAccent(saved);
+    return saved;
+  });
+  synced('ui-settings:cover-glow-strength:save', async value => {
+    const saved = await ui.saveCoverGlowStrength(value);
+    popup.setCoverGlowStrength(saved);
     return saved;
   });
   handle('recent-playlists-first:load', ui.loadRecentPlaylistsFirst);

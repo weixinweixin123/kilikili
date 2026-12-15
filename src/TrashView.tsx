@@ -1,12 +1,14 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { RotateCcw, Search, Trash2, X } from 'lucide-react';
+import { ListMusic, RotateCcw, Search, Trash2, X } from 'lucide-react';
 import { ActionMenu } from './ActionMenu';
 import type { Playlist, TrashEntry } from '../shared/library.mjs';
 import type { TrackIndicators } from './types';
 import { TrackBadges } from './TrackBadges';
 
-import { PlaylistAction } from './PlaylistPresentation';
+import { PlaylistAction, TrackThumbnail } from './PlaylistPresentation';
 import { useVirtualRows } from './useVirtualRows';
+
+const removalDate = new Intl.DateTimeFormat('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit' });
 
 export const TrashView = memo(function TrashView({ entries, playlists, ready, loadError, onRestore, onEmpty, indicators, downloadedUrls }: {
   entries: TrashEntry[]; playlists: Playlist[]; ready: boolean; loadError?: string; onRestore(ids: string[]): void;
@@ -70,10 +72,8 @@ export const TrashView = memo(function TrashView({ entries, playlists, ready, lo
     [entries, selection]);
   const menuEntry = menu && entries.find(entry => entry.id === menu.id);
   return <section ref={pageRef} className="playlist-page trash-page" aria-label="回收站内容">
-    <header className="playlist-header playlist-summary">
-      <div className="playlist-cover trash-cover"><Trash2 size={44} strokeWidth={1.3} /></div>
-      <div className="playlist-heading"><h1>回收站</h1><p>{entries.length} 首歌曲</p>
-      </div>
+    <header className="trash-heading">
+      <h1>回收站</h1><span>{entries.length} 首歌曲</span>
     </header>
     <div className="playlist-toolbar">
       {selected.length ? <div className="track-selection-bar" role="region" aria-label="批量操作">
@@ -96,9 +96,9 @@ export const TrashView = memo(function TrashView({ entries, playlists, ready, lo
     <table className="track-table trash-table" role="grid" aria-rowcount={visible.length + 1} aria-label="回收站歌曲" aria-multiselectable="true" onKeyDown={event => {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'a') { event.preventDefault(); setSelection(new Set(visible.map(entry => entry.id))); }
       if (event.key === 'Escape') setSelection(new Set());
-    }}><thead><tr><th className="track-number">#</th><th>标题</th><th className="trash-origin">原歌单</th><th className="track-menu-cell"><span className="visually-hidden">操作</span></th></tr></thead>
+    }}><thead><tr><th className="track-number">#</th><th>歌曲</th><th className="trash-origin">原歌单</th><th className="trash-date">移入日期</th><th className="track-menu-cell"><span className="visually-hidden">操作</span></th></tr></thead>
       <tbody ref={bodyRef}>
-      {start > 0 && <tr className="virtual-spacer" aria-hidden="true" style={{ height: paddingTop }}><td colSpan={4} /></tr>}
+      {start > 0 && <tr className="virtual-spacer" aria-hidden="true" style={{ height: paddingTop }}><td colSpan={5} /></tr>}
       {visible.slice(start, end).map((entry, offset) => <tr key={entry.id} data-trash-id={entry.id} tabIndex={0}
         ref={virtualized ? virtualizer.measureElement : undefined} data-index={start + offset} aria-rowindex={start + offset + 2}
         aria-label={`${entry.track.title}，原歌单：${originName(entry)}`} aria-selected={selection.has(entry.id)}
@@ -113,16 +113,23 @@ export const TrashView = memo(function TrashView({ entries, playlists, ready, lo
         }}>
         <td className="track-number">{String(start + offset + 1).padStart(2, '0')}</td>
         <td><div className="track-title" title={entry.track.title}>
-          {entry.track.cover && <img draggable={false} src={entry.track.cover} alt="" referrerPolicy="no-referrer" loading="lazy" />}
-          <TrackBadges track={entry.track} indicators={indicators} downloaded={downloadedUrls.has(entry.track.url)} />
-          <span className="track-title-text">{entry.track.title}</span>
+          <TrackThumbnail cover={entry.track.cover} />
+          <span className="trash-track-info">
+            <span className="track-title-text">{entry.track.title}</span>
+            <span className="track-byline">
+              <TrackBadges track={entry.track} indicators={indicators} downloaded={downloadedUrls.has(entry.track.url)} />
+              {entry.track.artist && <span className="trash-artist" title={entry.track.artist}>{entry.track.artist}</span>}
+              <span className="trash-origin-compact" title={originName(entry)}><ListMusic size={13} aria-hidden="true" />{originName(entry)}</span>
+            </span>
+          </span>
         </div></td>
         <td className="trash-origin" title={originName(entry)}>{originName(entry)}</td>
+        <td className="trash-date">{entry.deletedAt > 0 && Number.isFinite(new Date(entry.deletedAt).getTime()) ? removalDate.format(entry.deletedAt) : '—'}</td>
         <td className="track-menu-cell"><button className="icon-button" disabled={!ready} title="恢复到原歌单" aria-label={`恢复歌曲：${entry.track.title}`}
           onClick={() => onRestore([entry.id])}><RotateCcw size={16} /></button></td>
       </tr>)}
       {end < visible.length && <tr className="virtual-spacer" aria-hidden="true"
-        style={{ height: paddingBottom }}><td colSpan={4} /></tr>}
+        style={{ height: paddingBottom }}><td colSpan={5} /></tr>}
       </tbody>
     </table>
     {!visible.length && <div className="playlist-empty"><Trash2 size={36} strokeWidth={1.2} /><p role={loadError ? 'alert' : undefined}>{loadError || (!ready ? '正在读取歌单' : filter ? '没有匹配的歌曲' : '回收站为空')}</p></div>}

@@ -80,7 +80,9 @@ export function useAudioSettings(fail: (error: unknown) => void) {
     if (savedAudioSettings.current) savedAudioSettings.current = { ...savedAudioSettings.current,
       volumeLeveling: settings.volumeLeveling, pauseOnLeaveVideo: settings.pauseOnLeaveVideo };
     setVolumeLeveling(settings.volumeLeveling); setPauseOnLeaveVideo(settings.pauseOnLeaveVideo);
-    if (settings.equalizer && !pendingEqualizer.current) setDefaultEqualizer(settings.equalizer);
+    const equalizer = settings.equalizer;
+    if (equalizer && !pendingEqualizer.current) setDefaultEqualizer(current =>
+      JSON.stringify(current) === JSON.stringify(equalizer) ? current : equalizer);
   }
 
   function changeEqualizer(value: EqualizerSettings) {

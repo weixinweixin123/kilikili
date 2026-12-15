@@ -29,6 +29,7 @@ export function bindSongTrim(media, range, onCompletion) {
   function enforce(event) {
     clearTimeout(timer);
     if (page !== location.href || !media.isConnected) { trim.dispose(); return; }
+    if (media.hasAttribute?.('data-kilikili-study-line')) return;
     if (media.currentTime < start || (event?.type === 'play' && media.currentTime >= end)) {
       trim.completed = false;
       media.currentTime = start;

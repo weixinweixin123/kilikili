@@ -6,6 +6,7 @@ contextBridge.exposeInMainWorld('shengban', {
   doubleClickTime: Number(process.argv.find(arg => arg.startsWith(doubleClickTimeArgument))?.slice(doubleClickTimeArgument.length)) || 500,
   loadStartupSettings: () => ipcRenderer.invoke('settings:startup'),
   loadSyncedSettings: () => ipcRenderer.invoke('settings:load'),
+  resetSettings: () => ipcRenderer.invoke('settings:reset'),
   loginStartupStatus: () => ipcRenderer.invoke('login-startup:status'),
   setLoginStartup: enabled => ipcRenderer.invoke('login-startup:set', enabled),
   appUpdateStatus: () => ipcRenderer.invoke('app-update:status'),
@@ -26,9 +27,12 @@ contextBridge.exposeInMainWorld('shengban', {
   saveTheme: (theme) => ipcRenderer.invoke('appearance:save', theme),
   loadFontScale: () => ipcRenderer.invoke('ui-settings:font-scale:load'),
   saveFontScale: (value) => ipcRenderer.invoke('ui-settings:font-scale:save', value),
+  saveFontWeight: value => ipcRenderer.invoke('ui-settings:font-weight:save', value),
+  savePageFonts: (value, base) => ipcRenderer.invoke('ui-settings:page-fonts:save', value, base),
   loadFontFamily: () => ipcRenderer.invoke('ui-settings:font-family:load'),
   saveFontFamily: (value) => ipcRenderer.invoke('ui-settings:font-family:save', value),
   loadPlaylistDisplay: () => ipcRenderer.invoke('ui-settings:playlist-display:load'),
+  savePlaylistSections: (value, base) => ipcRenderer.invoke('ui-settings:playlist-sections:save', value, base),
   savePlaylistDisplay: (value, base) => ipcRenderer.invoke('ui-settings:playlist-display:save', value, ...(base === undefined ? [] : [base])),
   loadPlaylistIconButtons: () => ipcRenderer.invoke('ui-settings:playlist-icon-buttons:load'),
   savePlaylistIconButtons: value => ipcRenderer.invoke('ui-settings:playlist-icon-buttons:save', value),
@@ -43,9 +47,19 @@ contextBridge.exposeInMainWorld('shengban', {
   saveReorderAnimation: value => ipcRenderer.invoke('ui-settings:reorder-animation:save', value),
   loadTrackHoverStyle: () => ipcRenderer.invoke('ui-settings:track-hover-style:load'),
   saveTrackHoverStyle: value => ipcRenderer.invoke('ui-settings:track-hover-style:save', value),
+  saveVinylEffect: value => ipcRenderer.invoke('ui-settings:vinyl-effect:save', value),
+  saveVinylRotation: value => ipcRenderer.invoke('ui-settings:vinyl-rotation:save', value),
+  saveProgressMotion: value => ipcRenderer.invoke('ui-settings:progress-motion:save', value),
   savePlaylistScrollbar: value => ipcRenderer.invoke('ui-settings:playlist-scrollbar:save', value),
   saveTrackDividers: value => ipcRenderer.invoke('ui-settings:track-dividers:save', value),
   saveCoverGlow: (value, base) => ipcRenderer.invoke('ui-settings:cover-glow:save', value, base),
+  saveInspiration: (value, base) => ipcRenderer.invoke('ui-settings:inspiration:save', value, base),
+  saveCoverPresentation: (value, previous) => ipcRenderer.invoke('ui-settings:cover-presentation:save', value, previous),
+  saveNeteaseQuality: value => ipcRenderer.invoke('ui-settings:netease-quality:save', value),
+  saveQQMusicQuality: value => ipcRenderer.invoke('ui-settings:qqmusic-quality:save', value),
+  saveDownloadFormat: value => ipcRenderer.invoke('ui-settings:download-format:save', value),
+  saveAccent: value => ipcRenderer.invoke('ui-settings:accent:save', value),
+  saveCoverGlowStrength: value => ipcRenderer.invoke('ui-settings:cover-glow-strength:save', value),
   loadRecentPlaylistsFirst: () => ipcRenderer.invoke('recent-playlists-first:load'),
   saveRecentPlaylistsFirst: value => ipcRenderer.invoke('recent-playlists-first:save', value),
   loadSkipUnavailable: () => ipcRenderer.invoke('skip-unavailable:load'),
@@ -87,7 +101,7 @@ contextBridge.exposeInMainWorld('shengban', {
   followQQMusicPlaylist: (input, account) => ipcRenderer.invoke('qqmusic:follow-playlist', input, account),
   refreshQQMusicPlaylist: (id, visible) => ipcRenderer.invoke('qqmusic:refresh-playlist', id, visible),
   retryOnlineSourcesAfterReconnect: failedQQRead => ipcRenderer.invoke('online-sources:reconnected', failedQQRead),
-  qqMusicAccount: () => ipcRenderer.invoke('qqmusic:account'),
+  qqMusicAccount: details => ipcRenderer.invoke('qqmusic:account', details === true),
   qqMusicLogin: () => ipcRenderer.invoke('qqmusic:login'),
   qqMusicLogout: () => ipcRenderer.invoke('qqmusic:logout'),
   qqMusicDirectory: force => ipcRenderer.invoke('qqmusic:directory', force),
@@ -177,7 +191,7 @@ contextBridge.exposeInMainWorld('shengban', {
   beginRecognition: mode => ipcRenderer.invoke('recognition:begin', mode),
   cancelRecognition: id => ipcRenderer.invoke('recognition:cancel', id),
   recognizeSong: (id, samples) => ipcRenderer.invoke('recognition:match', id, samples),
-  neteasePlaylist: (input, page, all, force) => ipcRenderer.invoke('netease:playlist', input, page, all, ...(force === undefined ? [] : [force])),
+  neteasePlaylist: (input, page, all, force, pinnedUrl) => ipcRenderer.invoke('netease:playlist', input, page, all, ...(pinnedUrl ? [force, pinnedUrl] : force === undefined ? [] : [force])),
   neteaseChangeTracks: input => ipcRenderer.invoke('netease:playlist-tracks', input),
   neteaseManagePlaylist: input => ipcRenderer.invoke('netease:playlist-manage', input),
   neteaseMoveTracks: input => ipcRenderer.invoke('netease:playlist-move-tracks', input),
@@ -251,6 +265,8 @@ contextBridge.exposeInMainWorld('shengban', {
   },
   saveLibraryState: (library, base) => ipcRenderer.invoke('library:state:save', library, base),
   appendLibraryTracks: (id, tracks) => ipcRenderer.invoke('library:append-tracks', id, tracks),
+  moveLibraryTracks: (source, target, urls) => ipcRenderer.invoke('library:move-tracks', source, target, urls),
+  openSongPage: url => ipcRenderer.invoke('library:open-song-page', url),
   onLibraryChanged: callback => {
     const listener = (_event, snapshot) => callback(snapshot);
     ipcRenderer.on('library:changed', listener);
@@ -336,6 +352,7 @@ contextBridge.exposeInMainWorld('shengban', {
   disarmMicrophone: () => ipcRenderer.invoke('microphone:disarm'),
   recordingGuard: (dirty) => ipcRenderer.send('recording:guard', dirty),
   saveRecording: (bytes, title) => ipcRenderer.invoke('recording:save', bytes, title),
+  revealAudio: track => ipcRenderer.invoke('audio-download:reveal', track),
   downloadAudio: (input) => ipcRenderer.invoke('audio-download:start', input),
   listDownloadedAudio: details => details === true ? ipcRenderer.invoke('audio-download:list', true) : ipcRenderer.invoke('audio-download:list'),
   openDownloadsFolder: () => ipcRenderer.invoke('audio-download:open-folder'),
@@ -367,6 +384,11 @@ contextBridge.exposeInMainWorld('shengban', {
     const listener = (_event, open) => callback(open === true);
     ipcRenderer.on('taskbar:playlist-widget', listener);
     return () => ipcRenderer.removeListener('taskbar:playlist-widget', listener);
+  },
+  onProgressLevels: callback => {
+    const listener = (_event, { sourceKey, levels }) => callback(sourceKey, levels);
+    ipcRenderer.on('progress:levels', listener);
+    return () => ipcRenderer.removeListener('progress:levels', listener);
   },
   onTaskbarAction: (callback) => {
     const listener = (_event, action) => {

@@ -62,13 +62,19 @@ function previewMatchesHover(preview, taskbar, cursor) {
     (Math.abs(near + depth - edge) <= 32 || Math.abs(near - edge - thickness) <= 32);
 }
 
+function taskbarEdge(taskbar, workArea) {
+  if (taskbar.width > taskbar.height) return taskbar.y < workArea.y ? 'top' : 'bottom';
+  return taskbar.x < workArea.x ? 'left' : 'right';
+}
+
 function popupBounds(thumbnail, taskbar, workArea, size = defaultSize) {
   const width = Math.min(size.width, workArea.width), height = Math.min(size.height, workArea.height);
   let x = thumbnail.x + (thumbnail.width - width) / 2, y = thumbnail.y + thumbnail.height - height;
-  if (taskbar.width > taskbar.height) {
-    y = taskbar.y < workArea.y ? taskbar.y + taskbar.height + 8 : taskbar.y - height - 8;
+  const edge = taskbarEdge(taskbar, workArea);
+  if (edge === 'top' || edge === 'bottom') {
+    y = edge === 'top' ? taskbar.y + taskbar.height + 8 : taskbar.y - height - 8;
   } else {
-    x = taskbar.x < workArea.x ? taskbar.x + taskbar.width + 8 : taskbar.x - width - 8;
+    x = edge === 'left' ? taskbar.x + taskbar.width + 8 : taskbar.x - width - 8;
   }
   return { x: Math.round(Math.max(workArea.x, Math.min(workArea.x + workArea.width - width, x))),
     y: Math.round(Math.max(workArea.y, Math.min(workArea.y + workArea.height - height, y))), width, height };
@@ -88,7 +94,8 @@ function normalizePopupAction(input, state) {
     if (action === 'mute') return typeof value === 'boolean' ? { action, value } : null;
     return typeof value === 'number' && Number.isFinite(value) ? { action, value: Math.max(0, Math.min(1, value)) } : null;
   }
-  if ((state.loading || !state.locked && !state.sourceKey) && isPlayMode(state.playMode) &&
+  // A queue skip survives source changes and audio capture setup, unlike seeking.
+  if (isPlayMode(state.playMode) &&
       (action === 'previous' && state.canPrevious || action === 'next' && state.canNext)) return { action };
   if (state.locked || !state.sourceKey || sourceKey !== state.sourceKey) return null;
   if (action === 'collect') return state.available && state.canCollect ? { action, sourceKey } : null;
@@ -103,7 +110,8 @@ function normalizePopupAction(input, state) {
 }
 
 function createTaskbarPopup({ host, BrowserWindow, screen, url, preload, dispatch, probe, preview,
-  createProbe, order, createOrder, timing, theme = 'light', fontFamily = '', wheelControls = true, coverGlow = true,
+  createProbe, order, createOrder, motionEnabled = () => true, timing, theme = 'light', accent = 'bilibili', fontFamily = '', wheelControls = true, coverGlow = true, coverGlowStrength = 100,
+  fontWeight = 400, fontScale = 1, popupFont = {},
   layout, saveLayout, getAudioFrame, onPlaylistWidget, loadLyrics, hiddenPlaylists = [], platform = process.platform, onError = console.error }) {
   let delays = normalizePopupTiming(timing);
   let preferences = normalizePopupLayout(layout);
@@ -111,6 +119,34 @@ function createTaskbarPopup({ host, BrowserWindow, screen, url, preload, dispatc
   let state = normalizeTaskbarState(null), popup, ready = false, disposed = false, disabled = platform !== 'win32';
   let requestedAt = 0, requestCursor, requestAnchor, lastInvalidate = 0, outsideAt = 0, lastInside = 0, anchor, interacting = false;
   let hover, dismissedHover;
+  let motionEdge, fadeTimer, opacity = 1, fadingOut = false;
+  // Keep the native resize frame and hover corridor stationary. Only the window
+  // alpha changes here, while the renderer moves the contents on the compositor.
+  function stopFade() {
+    clearTimeout(fadeTimer);
+    fadeTimer = undefined;
+  }
+  function fadeTo(target, duration) {
+    stopFade();
+    const window = popup;
+    const start = Date.now(), from = opacity;
+    function frame() {
+      if (window !== popup || window.isDestroyed()) return;
+      const t = Math.min(1, Math.max(0, (Date.now() - start) / duration));
+      const eased = target === 1 ? 1 - (1 - t) ** 3 : t * t * (3 - 2 * t);
+      opacity = from + (target - from) * eased;
+      window.setOpacity(opacity);
+      fadeTimer = t < 1 ? setTimeout(frame, 16) : undefined;
+    }
+    fadeTimer = setTimeout(frame, 16);
+  }
+  function cancelDeparture() {
+    outsideAt = 0;
+    if (!fadingOut) return;
+    fadingOut = false;
+    fadeTo(1, 120);
+    publish();
+  }
   let raiseRequested = false, monitor;
   let retryTimer, failures = 0, lastErrorAt = -Infinity;
   const pending = new Map();
@@ -118,11 +154,18 @@ function createTaskbarPopup({ host, BrowserWindow, screen, url, preload, dispatc
   let playlistWidgetOpen = false;
   let hiddenPlaylistIds = new Set(hiddenPlaylists);
   const popupSize = () => ({ width: preferences.width, height: preferences.heights[preferences.widget] });
+  const popupBackground = () => theme === 'dark' ? '#19191f' : '#ffffff';
   const visible = () => Boolean(popup && !popup.isDestroyed() && popup.isVisible());
-  const spectrumKey = () => !disposed && !disabled && delays.enabled && ready &&
-    preferences.widget === 'visualizer' && state.available && state.playing && !state.muted && state.volume > 0 ? state.sourceKey : '';
-  const snapshot = () => ({ ...state, theme, fontFamily, wheelControls, coverGlow, detached, widget: preferences.widget,
+  // The main progress bar and popup use a single analyser, even with another widget selected.
+  const needsProgress = () => state.progressSpectrum && state.available && state.playing &&
+    !state.muted && state.volume > 0 && Boolean(state.sourceKey);
+  const spectrumKey = () => !disposed && !disabled && ready && (needsProgress() ||
+    delays.enabled && preferences.widget === 'visualizer' && state.available && state.playing && !state.muted && state.volume > 0)
+    ? state.sourceKey : '';
+  const snapshot = () => ({ ...state, theme, accent, fontFamily, wheelControls, coverGlow, coverGlowStrength, detached, widget: preferences.widget,
+    fontScale, fontWeight, popupFont,
     playlists: hiddenPlaylistIds.size ? state.playlists.filter(list => !hiddenPlaylistIds.has(list.id)) : state.playlists,
+    ...(motionEdge ? { motionEdge, fadingOut } : {}),
     visible: visible(), spectrumSourceKey: spectrumKey() });
   const publish = (includeHidden = false) => {
     const open = visible() && preferences.widget === 'playlists';
@@ -178,7 +221,10 @@ function createTaskbarPopup({ host, BrowserWindow, screen, url, preload, dispatc
     requestedAt = 0; requestCursor = undefined; requestAnchor = undefined; anchor = undefined; outsideAt = 0; interacting = false;
     const wasVisible = visible();
     if (!spectrumKey()) spectrumGrant = undefined;
+    stopFade();
     if (wasVisible) popup.hide();
+    if (motionEdge && popup && !popup.isDestroyed()) popup.setOpacity(1);
+    motionEdge = undefined; fadingOut = false; opacity = 1;
     if (detached) {
       detached = false;
       popup?.setMovable(false);
@@ -191,7 +237,7 @@ function createTaskbarPopup({ host, BrowserWindow, screen, url, preload, dispatc
     if (value === detached) return true;
     if (!value) { hide(); return true; }
     detached = true;
-    outsideAt = 0;
+    cancelDeparture();
     const bounds = popup.getBounds();
     if (preferences.position) {
       popup.setBounds(fitWindowBounds({ ...bounds, ...preferences.position }, screen.getAllDisplays()));
@@ -207,10 +253,10 @@ function createTaskbarPopup({ host, BrowserWindow, screen, url, preload, dispatc
     if (!order && createOrder) order = createOrder();
     const { min, max } = widgetHeights[preferences.widget];
     popup = new BrowserWindow({
-      ...popupSize(), show: false, frame: false, resizable: true, movable: false,
+      ...popupSize(), show: false, frame: false, roundedCorners: true, resizable: true, movable: false,
       minWidth, minHeight: min, maxWidth, maxHeight: max,
       minimizable: false, maximizable: false, fullscreenable: false, skipTaskbar: true, alwaysOnTop: true,
-      title: 'kilikili 播放控制', autoHideMenuBar: true, backgroundColor: theme === 'dark' ? '#202023' : '#ffffff',
+      title: 'kilikili 播放控制', autoHideMenuBar: true, backgroundColor: popupBackground(),
       webPreferences: { preload, contextIsolation: true, sandbox: true, nodeIntegration: false,
         partition: popupPartition, backgroundThrottling: false, zoomFactor: 1 },
     });
@@ -218,6 +264,8 @@ function createTaskbarPopup({ host, BrowserWindow, screen, url, preload, dispatc
     window.on('closed', () => {
       if (popup !== window) return;
       spectrumGrant = undefined;
+      stopFade();
+      motionEdge = undefined; fadingOut = false; opacity = 1;
       ready = false; detached = false; popup = undefined; clearRequests(); publish();
     });
     window.setAlwaysOnTop(true, 'screen-saver');
@@ -231,7 +279,7 @@ function createTaskbarPopup({ host, BrowserWindow, screen, url, preload, dispatc
     });
     window.on('show', () => publish());
     window.on('blur', () => { interacting = false; });
-    window.on('will-resize', () => { outsideAt = 0; lastInside = Date.now(); });
+    window.on('will-resize', () => { cancelDeparture(); lastInside = Date.now(); });
     window.on('resized', () => rememberGeometry(true));
     window.on('move', () => { if (detached) rememberGeometry(); });
     window.on('close', event => { if (!disposed) { event.preventDefault(); hide(); } });
@@ -241,11 +289,18 @@ function createTaskbarPopup({ host, BrowserWindow, screen, url, preload, dispatc
   function show(thumbnail, { taskbar, cursor, button, verified }, previews) {
     const window = ensureWindow();
     if (!ready) return;
-    const bounds = popupBounds(thumbnail, taskbar, screen.getDisplayNearestPoint(cursor).workArea, popupSize());
+    const { workArea } = screen.getDisplayNearestPoint(cursor);
+    const bounds = popupBounds(thumbnail, taskbar, workArea, popupSize());
+    motionEdge = window.setOpacity && motionEnabled() ? taskbarEdge(taskbar, workArea) : undefined;
     anchor = { taskbar, cursor, button, verified };
     outsideAt = 0; requestedAt = 0; requestCursor = undefined; requestAnchor = undefined; lastInside = Date.now();
     window.setBounds(bounds);
+    if (motionEdge) {
+      opacity = 0;
+      window.setOpacity(0);
+    }
     window.showInactive();
+    if (motionEdge) fadeTo(1, 168);
     raisePopup(previews, true);
   }
   function dismissPreviews(previews, target) {
@@ -296,15 +351,21 @@ function createTaskbarPopup({ host, BrowserWindow, screen, url, preload, dispatc
         if (ownHover) {
           if (!taskbar || atAnchor && !native.pressed) raisePopup(native.thumbnails);
           lastInside = now;
-          outsideAt = 0;
+          cancelDeparture();
         } else if (!contains(anchor.taskbar, cursor) && contains(corridor, cursor) && now - lastInside < 500) {
           raisePopup(native.thumbnails);
-          outsideAt = 0;
+          cancelDeparture();
         } else {
           outsideAt ||= now;
-          if (now - outsideAt >= delays.hideDelay) {
+          const remaining = delays.hideDelay - (now - outsideAt);
+          if (remaining <= 0) {
             hide();
             dismissedHover = undefined;
+          } else if (motionEdge && !fadingOut && remaining <= 120) {
+            // Fade within the configured grace period, never add another delay.
+            fadingOut = true;
+            fadeTo(0, remaining);
+            publish();
           }
         }
       } else {
@@ -396,7 +457,7 @@ function createTaskbarPopup({ host, BrowserWindow, screen, url, preload, dispatc
     retryTimer.unref?.();
   }
   function prepare() {
-    if (disabled || disposed || !delays.enabled || host.isDestroyed()) return;
+    if (disabled || disposed || (!delays.enabled && !needsProgress()) || host.isDestroyed()) return;
     try { ensureWindow(); }
     catch (error) { fail(error, true); }
   }
@@ -414,11 +475,13 @@ function createTaskbarPopup({ host, BrowserWindow, screen, url, preload, dispatc
   return {
     update(input) {
       const previousSpectrum = spectrumKey();
+      const previousProgress = state.progressSpectrum;
       const next = normalizeTaskbarState(input);
       if (next.sourceKey !== state.sourceKey) { clearRequests(true); spectrumGrant = undefined; }
       state = next;
       if (!spectrumKey()) spectrumGrant = undefined;
-      publish(previousSpectrum !== spectrumKey());
+      if (needsProgress() && !popup) prepare();
+      publish(previousSpectrum !== spectrumKey() || previousProgress !== next.progressSpectrum);
     },
     updateTime(sourceKey, time) {
       if (!state.sourceKey || state.sourceKey !== sourceKey || !Number.isFinite(time)) return;
@@ -430,12 +493,23 @@ function createTaskbarPopup({ host, BrowserWindow, screen, url, preload, dispatc
     setTheme(value) {
       if (theme === value) return;
       theme = value;
-      if (popup && !popup.isDestroyed()) popup.setBackgroundColor(theme === 'dark' ? '#202023' : '#ffffff');
+      if (popup && !popup.isDestroyed()) popup.setBackgroundColor(popupBackground());
+      publish(true);
+    },
+    setAccent(value) {
+      if (accent === value) return;
+      accent = value;
       publish(true);
     },
     setFontFamily(value) {
       fontFamily = value;
       publish();
+    },
+    setTypography(value) {
+      fontScale = value.fontScale ?? fontScale;
+      fontWeight = value.fontWeight ?? fontWeight;
+      popupFont = value.popupFont ?? popupFont;
+      publish(true);
     },
     setWheelControls(value) {
       wheelControls = value;
@@ -444,6 +518,11 @@ function createTaskbarPopup({ host, BrowserWindow, screen, url, preload, dispatc
     setCoverGlow(value) {
       if (coverGlow === value) return;
       coverGlow = value;
+      publish(true);
+    },
+    setCoverGlowStrength(value) {
+      if (coverGlowStrength === value) return;
+      coverGlowStrength = value;
       publish(true);
     },
     setHiddenPlaylists(ids) {
@@ -455,6 +534,7 @@ function createTaskbarPopup({ host, BrowserWindow, screen, url, preload, dispatc
       const hadSpectrum = Boolean(spectrumKey());
       const wasVisible = visible();
       delays = normalizePopupTiming(value);
+      if (fadingOut && delays.enabled) cancelDeparture();
       if (!delays.enabled) {
         clearTimeout(retryTimer); retryTimer = undefined;
         stopMonitor(); clearRequests(); hide();
@@ -486,6 +566,11 @@ function createTaskbarPopup({ host, BrowserWindow, screen, url, preload, dispatc
         throw new Error('当前歌曲不可加载歌词');
       }
       return loadLyrics(state.lyricSongId);
+    },
+    acceptsProgress(event, sourceKey, levels) {
+      return isTrusted(event) && needsProgress() && sourceKey === spectrumKey() &&
+        Array.isArray(levels) && levels.length === 3 &&
+        levels.every(level => Number.isFinite(level) && level >= 0 && level <= 1);
     },
     async startSpectrum(event, sourceKey, id) {
       if (!isTrusted(event) || !spectrumKey() || sourceKey !== spectrumKey() || !Number.isSafeInteger(id)) return false;
@@ -552,7 +637,10 @@ function createTaskbarPopup({ host, BrowserWindow, screen, url, preload, dispatc
       if (!request) return;
       pending.delete(id); clearTimeout(request.timer); request.resolve(success === true);
     },
-    setInteracting(value) { interacting = !disposed && !disabled && delays.enabled && value === true; },
+    setInteracting(value) {
+      interacting = !disposed && !disabled && delays.enabled && value === true;
+      if (interacting) cancelDeparture();
+    },
     resetSource(loading = false) {
       const hadSpectrum = Boolean(spectrumKey());
       spectrumGrant = undefined;

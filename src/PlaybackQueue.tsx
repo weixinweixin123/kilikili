@@ -1,9 +1,10 @@
-import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useVirtualRows } from './useVirtualRows';
 import { ListMusic, ListPlus, Play, SkipForward, X } from 'lucide-react';
 import { MULTI_PLAYLIST_QUEUE_ID, type ListeningQueue } from '../shared/listening.mjs';
 import { formatTime } from '../shared/bilibili.mjs';
 import { TrackBadges } from './TrackBadges';
+import { TrackThumbnail } from './PlaylistPresentation';
 import type { TrackIndicators } from './types';
 import { useReorderPreview } from './useReorderPreview';
 
@@ -34,6 +35,16 @@ export const PlaybackQueue = memo(function PlaybackQueue({ queue, playing, onPla
     windowRows: virtualized ? virtualRows : undefined,
     context: queue?.playlistId || '', type: 'application/x-kilikili-queue', onReorder, onFinish: clear });
   const rows = virtualized ? virtualRows.map(row => row.index) : ids.map((_, index) => index);
+  // Reveal the current song on open, then leave the scroll position under user control.
+  const positioned = useRef(false);
+  const current = queue?.index ?? -1;
+  useLayoutEffect(() => {
+    const list = orderRoot.current;
+    if (positioned.current || !list || !list.clientHeight || current < 0 || current >= ids.length) return;
+    positioned.current = true;
+    if (virtualized) virtualizer.scrollToIndex(current, { align: 'center' });
+    else list.querySelector('.queue-track.current')?.scrollIntoView({ block: 'nearest' });
+  }, [current, ids.length, virtualized, virtualizer]);
   useEffect(() => {
     const previous = document.activeElement as HTMLElement | null;
     panel.current?.focus();
@@ -50,8 +61,8 @@ export const PlaybackQueue = memo(function PlaybackQueue({ queue, playing, onPla
         <button className="icon-button" title="关闭播放队列" aria-label="关闭播放队列" onClick={onClose}><X size={18} /></button>
       </div>
     </header>
-    <fieldset className="queue-pick-mode">
-      <legend>多歌单播放时点歌</legend>
+    <div className="queue-pick-mode" role="radiogroup" aria-label="多歌单播放时点歌">
+      <span>多歌单点歌</span>
       <label title="队列外的歌曲会插入当前歌曲后">
         <input type="radio" name="mixed-queue-pick" checked={keepMixedQueue} onChange={() => onKeepMixedQueueChange(true)} />
         保留当前队列
@@ -60,7 +71,7 @@ export const PlaybackQueue = memo(function PlaybackQueue({ queue, playing, onPla
         <input type="radio" name="mixed-queue-pick" checked={!keepMixedQueue} onChange={() => onKeepMixedQueueChange(false)} />
         切换到该歌单
       </label>
-    </fieldset>
+    </div>
     <div ref={orderRoot} className="queue-list" inert={disabled ? true : undefined}>
     {virtualized && <div aria-hidden="true" style={{ height: paddingTop }} />}
     {queue && rows.map((index, offset) => {
@@ -90,17 +101,25 @@ export const PlaybackQueue = memo(function PlaybackQueue({ queue, playing, onPla
         const rect = event.currentTarget.getBoundingClientRect();
         onReorder(drag.current, track.url, event.clientY > rect.top + rect.height / 2); clear();
       }}>
-      <button className="queue-track-main" aria-label={`队列播放：${track.title}`} title={track.title} onClick={() => onPlay(index)}>
+      <button className="queue-track-main" aria-label={`队列播放：${track.title}`} aria-current={current === index || undefined} title={track.title} onClick={() => onPlay(index)}>
         <span className="queue-number">{queue.index === index && playing ? <span className="playing-bars"><i /><i /><i /></span> : <><span>{String(index + 1).padStart(2, '0')}</span><Play size={13} /></>}</span>
-        <TrackBadges track={track} indicators={indicators} downloaded={downloadedUrls.has(track.url)} />
-        <span className="queue-track-text"><strong>{track.title}</strong><small>{track.artist || '--'}{track.duration ? ` · ${formatTime(track.duration)}` : ''}</small></span>
+        <TrackThumbnail cover={track.cover} />
+        <span className="queue-track-text"><strong>{track.title}</strong>
+          <small className="track-byline">
+            <TrackBadges track={track} indicators={indicators} downloaded={downloadedUrls.has(track.url)} />
+            <span>{track.artist || '未知歌手'}</span>
+          </small>
+        </span>
       </button>
-      <button className="icon-button queue-next" aria-label={`队列下一首播放：${track.title}`} title="下一首播放" disabled={index === queue.index} onClick={() => onNext(index)}><SkipForward size={15} /></button>
-      <button className="icon-button" aria-label={`移出队列：${track.title}`} title="移出队列" onClick={() => onRemove(track.url)}><X size={15} /></button>
+      <span className="queue-track-tail">
+        <span className="queue-duration">{track.duration ? formatTime(track.duration) : '--:--'}</span>
+        <button className="icon-button queue-next" aria-label={`队列下一首播放：${track.title}`} title="下一首播放" disabled={index === queue.index} onClick={() => onNext(index)}><SkipForward size={15} /></button>
+        <button className="icon-button" aria-label={`移出队列：${track.title}`} title="移出队列" onClick={() => onRemove(track.url)}><X size={15} /></button>
+      </span>
     </div></Fragment>;
     })}
     {virtualized && <div aria-hidden="true" style={{ height: paddingBottom }} />}
-    {!queue && <div className="queue-empty"><ListMusic size={32} strokeWidth={1.3} /><span>暂无歌曲</span></div>}
+    {!ids.length && <div className="queue-empty"><ListMusic size={32} strokeWidth={1.3} /><span>暂无歌曲</span></div>}
     </div>
   </aside>;
 });

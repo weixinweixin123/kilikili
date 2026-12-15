@@ -1,4 +1,5 @@
 const { randomUUID } = require('node:crypto');
+const musicQualitySchema = import('../shared/music-quality.mjs');
 const cacheTools = import('../shared/metadata-page-cache.mjs');
 
 const SCHEME = 'kilikili-qqmusic';
@@ -7,7 +8,7 @@ const REFERER = { Referer: HOME };
 const API = 'https://c.y.qq.com';
 const MAX_AVAILABILITY_BATCH = 50;
 const redirectCodes = [301, 302, 303, 307, 308];
-const commentAvatarHosts = new Set(['y.gtimg.cn', 'pic6.y.qq.com', 'wx.qlogo.cn', 'thirdwx.qlogo.cn', 'thirdqq.qlogo.cn']);
+const avatarHosts = new Set(['y.gtimg.cn', 'pic6.y.qq.com', 'wx.qlogo.cn', 'thirdwx.qlogo.cn', 'thirdqq.qlogo.cn', 'qlogo4.store.qq.com', 'q1.qlogo.cn']);
 const commentId = /^1![\w.!*-]{1,250}$/;
 const LOGIN_EXPIRED = 1000;
 
@@ -17,11 +18,11 @@ function loginExpiredError() {
   return error;
 }
 
-function commentAvatar(input) {
+function qqMusicAvatar(input) {
   try {
     const url = new URL(input);
     if (url.protocol === 'https:' && !url.username && !url.password && !url.port &&
-        commentAvatarHosts.has(url.hostname)) return url.href;
+        avatarHosts.has(url.hostname)) return url.href;
   } catch { /* A missing avatar uses the default icon. */ }
   return '';
 }
@@ -31,7 +32,7 @@ const count = value => Number.isSafeInteger(value) && value > 0 ? value : 0;
 function qqComment(row) {
   return {
     id: row.CmId, author: typeof row.Nick === 'string' && row.Nick || 'QQ 音乐用户',
-    avatar: commentAvatar(row.Avatar), message: typeof row.Content === 'string' ? row.Content : '',
+    avatar: qqMusicAvatar(row.Avatar), message: typeof row.Content === 'string' ? row.Content : '',
     likes: count(row.PraiseNum), created: count(row.PubTime), replyCount: count(row.ReplyCnt),
     pinned: false, replies: [], emotes: [],
   };
@@ -50,7 +51,7 @@ function cdnUrl(input) {
 
 function audioCandidates(data, item) {
   const media = item?.purl;
-  if (typeof media !== 'string' || !/^(?:C\d{3}[A-Za-z0-9]+\.m4a|M\d{3}[A-Za-z0-9]+\.mp3)(?:\?[^\s#]*)?$/i.test(media)) return [];
+  if (typeof media !== 'string' || !/^(?:C\d{3}[A-Za-z0-9]+\.m4a|M\d{3}[A-Za-z0-9]+\.mp3|F000[A-Za-z0-9]+\.flac)(?:\?[^\s#]*)?$/i.test(media)) return [];
   if (!Array.isArray(data.sip)) return [];
   return [...new Set(data.sip.slice(0, 8).map(cdnUrl).filter(Boolean).map(base => new URL(media, base).href))];
 }
@@ -61,31 +62,57 @@ function createQQMusic({ fetch, fetchAccount = fetch, accountId = async () => ''
     signal: AbortSignal.timeout(12000), ...options, headers: { ...REFERER, ...options?.headers } });
   const json = async (url, authenticated = false, parse, signal = AbortSignal.timeout(12000)) => {
     const response = authenticated ? await fetchAccount(url, { credentials: 'include', redirect: 'error',
-      signal, headers: REFERER }) : await request(url, { signal });
-    if ([403, 429].includes(response.status)) throw new Error('QQ 音乐暂时限制了请求，请稍后重试');
+      signal, headers: REFERER, cache: 'no-store' }) : await request(url, { signal });
+    if ([403, 429].includes(response.status)) throw Object.assign(new Error('QQ 音乐暂时限制了请求，请稍后重试'), { httpStatus: response.status });
     if (!response.ok) throw Object.assign(new Error('QQ 音乐暂时无法连接，请稍后重试'), { httpStatus: response.status });
     return parse ? JSON.parse(await response.text(), parse) : response.json();
   };
   const normalized = rows => [...new Map(rows.map(row => normalizeTrack(row))
     .filter(Boolean).map(track => [track.url, track])).values()].slice(0, maxTracks);
 
-  async function lookupPlaylist(id, owner, includeReferences = false, isStale) {
+  async function lookupPlaylist(id, owner, includeReferences = false, isStale, verifyMembers = false) {
     if (!links.qqMusicPlaylistUrl('qqmusic-' + id)) throw new Error('无效的 QQ 音乐歌单');
     const { accountId: uin, dirId } = owner ?? {};
     const signedIn = /^[1-9]\d{0,17}$/.test(uin);
     const owned = signedIn && links.isReadableQQMusicDirectory(dirId);
+    // Only targeted song edits may check membership via another signed-in
+    // endpoint. A full reorder always requires the original owner snapshot.
+    const checkingSongs = verifyMembers && includeReferences && owned && links.isEditableQQMusicDirectory(dirId);
     let list, failure;
     if (includeReferences && !owned) {
       throw new Error('只能读取当前 QQ 音乐账号自建歌单或「我喜欢」的曲目编号');
     }
-    if (!signedIn) {
+    const recover = error => {
+      if (error.code === LOGIN_EXPIRED || [401, 403, 429].includes(error.httpStatus)) throw error;
+      failure = error;
+      return null;
+    };
+    async function readCollection() {
       try {
         const query = new URLSearchParams({ type: '1', json: '1', utf8: '1', onlysong: '0', disstid: id, format: 'json' });
         const result = await json(API + '/qzone/fcg-bin/fcg_ucc_getcdinfo_byids_cp.fcg?' + query, true,
           (key, value, context) => key === 'disstid' && typeof value === 'number' ? context.source : value);
-        list = links.qqMusicCollection(result, id);
-      } catch (error) { failure = error; }
+        if (signedIn && result?.code === LOGIN_EXPIRED) throw loginExpiredError();
+        const returnedDirectory = result?.cdlist?.[0]?.dirid;
+        if (owned && (checkingSongs || returnedDirectory != null) && Number(returnedDirectory) !== dirId) return null;
+        const collection = links.qqMusicCollection(result, id);
+        if (!checkingSongs || !collection) return collection;
+        if (collection.partial) {
+          const row = result.cdlist[0];
+          const total = Number(row.total_song_num ?? row.songnum);
+          if (!collection.tracks.length || collection.tracks.length !== row.songlist.length ||
+              !Number.isSafeInteger(total) || total <= collection.tracks.length || total > maxTracks) return null;
+        }
+        const songReferences = new Map();
+        for (const row of result.cdlist[0].songlist) {
+          const track = links.qqMusicMetadata(row);
+          const reference = links.qqMusicTrackReference(row);
+          if (track && reference) songReferences.set(track.url, reference);
+        }
+        return { ...collection, songReferences };
+      } catch (error) { return recover(error); }
     }
+    if (!signedIn) list = await readCollection();
 
     const timeout = AbortSignal.timeout(45000);
     const readPages = byDirectory => links.readQQMusicPlaylistPages(id, maxTracks, async offset => {
@@ -100,26 +127,27 @@ function createQQMusic({ fetch, fetchAccount = fetch, accountId = async () => ''
       if (signedIn && (page?.code === LOGIN_EXPIRED || page?.list?.code === LOGIN_EXPIRED)) throw loginExpiredError();
       const returnedDirectory = page?.list?.data?.dirinfo?.dirid;
       // The exact-ID endpoint can omit dirid. The page reader still checks the playlist ID on every page.
-      if (owned && (byDirectory || returnedDirectory != null) && Number(returnedDirectory) !== dirId) return null;
+      if (owned && (byDirectory || checkingSongs || returnedDirectory != null) && Number(returnedDirectory) !== dirId) return null;
       return page;
-    }, includeReferences).catch(error => {
-      if (error.code === LOGIN_EXPIRED) throw error;
-      failure = error;
-      return null;
-    });
+    }, checkingSongs ? 'members' : includeReferences).catch(recover);
     if (!list || list.partial && list.tracks.length < maxTracks) {
       let full = owned ? await readPages(true) : null;
-      if (!includeReferences && (!full || isStale?.(full.tracks.length))) {
-        const byId = await readPages(false);
-        if (byId && (!full || !isStale?.(byId.tracks.length))) full = byId;
+      if ((!includeReferences || checkingSongs) && (!full || full.partial || isStale?.(full.tracks.length))) {
+        full = links.preferQQMusicPlaylist(full, await readPages(false), isStale);
       }
-      if (full) list = full;
+      // A newly created directory can still be empty when both ID endpoints
+      // already have songs. Never use this fallback for whole-list writes.
+      if (signedIn && (!includeReferences || checkingSongs) && isStale && (!full || full.partial || isStale(full.tracks.length))) {
+        full = links.preferQQMusicPlaylist(full, await readCollection(), isStale);
+      }
+      list = links.preferQQMusicPlaylist(list, full, isStale);
     }
     if (!list) throw failure ?? new Error('无法读取 QQ 音乐歌单，请确认歌单权限或重新登录');
     const tracks = normalized(list.tracks);
     const partial = list.partial || list.tracks.length > maxTracks || (signedIn && tracks.length !== list.tracks.length);
     return { id: 'qqmusic-' + id, name: list.name, tracks, partial,
-      ...(includeReferences && !partial ? { songReferences: list.songReferences } : {}) };
+      ...(includeReferences && (!partial || checkingSongs && tracks.length === list.tracks.length)
+        ? { songReferences: list.songReferences } : {}) };
   }
 
   async function resolveLink(input) {
@@ -136,8 +164,8 @@ function createQQMusic({ fetch, fetchAccount = fetch, accountId = async () => ''
     return link;
   }
 
-  const readSongDetail = (mid, authenticated = false) => json(API + '/v8/fcg-bin/fcg_play_single_song.fcg?' +
-    new URLSearchParams({ songmid: mid, format: 'json' }), authenticated);
+  const readSongDetail = (mid, authenticated = false, signal) => json(API + '/v8/fcg-bin/fcg_play_single_song.fcg?' +
+    new URLSearchParams({ songmid: mid, format: 'json' }), authenticated, undefined, signal);
 
   async function songDetail(mid) {
     const data = await readSongDetail(mid);
@@ -226,20 +254,42 @@ function createQQMusic({ fetch, fetchAccount = fetch, accountId = async () => ''
     };
   }
 
-  async function requestAudio(ids, uin) {
+  async function requestAudio(ids, uin, filename, signal) {
     const data = { comm: { uin: uin || 0, format: 'json', ct: 24, cv: 0 }, req: {
       module: 'vkey.GetVkeyServer', method: 'CgiGetVkey',
-      param: { guid: '5194827610', songmid: ids, songtype: ids.map(() => 0), uin: uin || '0', loginflag: uin ? 1 : 0, platform: '20' },
+      param: { guid: '5194827610', ...(filename ? { filename: [filename] } : {}), songmid: ids, songtype: ids.map(() => 0), uin: uin || '0', loginflag: uin ? 1 : 0, platform: '20' },
     } };
-    const result = await json('https://u.y.qq.com/cgi-bin/musicu.fcg?' + new URLSearchParams({ data: JSON.stringify(data) }), Boolean(uin));
+    const result = await json('https://u.y.qq.com/cgi-bin/musicu.fcg?' + new URLSearchParams({ data: JSON.stringify(data) }), Boolean(uin), undefined, signal);
     if (result?.code !== 0 || result?.req?.code !== 0) throw new Error('QQ 音乐播放服务暂不可用，请稍后重试');
     return result.req.data;
   }
 
-  async function inspectAudio(ids) {
+  async function inspectAudio(ids, quality = 'auto', isCurrent = () => true, signal) {
+    const deadline = ms => signal ? AbortSignal.any([signal, AbortSignal.timeout(ms)]) : AbortSignal.timeout(ms);
     const account = await accountId();
     const uin = /^[1-9]\d{0,17}$/.test(account) ? account : '';
-    const data = await requestAudio(ids, uin);
+    if (!isCurrent()) return [{ sources: [], status: 'unknown' }];
+    let filename;
+    if (quality !== 'auto') {
+      const id = ids[0];
+      // A release may share the same recording with another release. The file
+      // identifier can therefore differ from the song identifier.
+      const detail = await readSongDetail(id, Boolean(uin), deadline(3000)).catch(error => {
+        if ([401, 403, 429].includes(error.httpStatus)) throw error;
+        return null;
+      });
+      const row = detail?.data?.[0];
+      const mediaId = row?.file?.media_mid || row?.strMediaMid || row?.media_mid || id;
+      if (detail?.code === LOGIN_EXPIRED) throw loginExpiredError();
+      if (!isCurrent() || detail?.code !== 0 || (row?.mid ?? row?.songmid) !== id ||
+          !/^[a-zA-Z0-9]{14}$/.test(mediaId)) return [{ sources: [], status: 'unknown' }];
+      if (await accountId() !== account) throw new Error('QQ 音乐账号已变化，请重试');
+      if (!isCurrent()) return [{ sources: [], status: 'unknown' }];
+      filename = { standard: 'M500' + mediaId + '.mp3', exhigh: 'M800' + mediaId + '.mp3',
+        lossless: 'F000' + mediaId + '.flac' }[quality];
+    }
+    const data = await requestAudio(ids, uin, filename, deadline(12000));
+    if (!isCurrent()) return [{ sources: [], status: 'unknown' }];
     const rows = new Map();
     for (const row of Array.isArray(data?.midurlinfo) ? data.midurlinfo : []) {
       if (typeof row?.songmid === 'string') rows.set(row.songmid, rows.has(row.songmid) ? null : row);
@@ -250,10 +300,11 @@ function createQQMusic({ fetch, fetchAccount = fetch, accountId = async () => ''
         const row = rows.get(id);
         const sources = audioCandidates(data, row);
         if (sources.length) return { sources, status: 'valid', reason: 'available' };
+        if (filename) return { sources, status: 'unknown', reason: 'quality-unavailable' };
         if (row?.purl === '') {
           if (row.result === 104003) return { sources, status: 'unknown', reason: 'qqmusic-restricted' };
           if (row.result === 101404) {
-            const detail = await readSongDetail(id, Boolean(uin)).catch(() => null);
+            const detail = await readSongDetail(id, Boolean(uin), deadline(12000)).catch(() => null);
             if (detail?.code === 0 && Array.isArray(detail.data) && detail.data.length === 0) {
               return { sources, status: 'invalid', reason: 'qqmusic-not-found' };
             }
@@ -267,8 +318,8 @@ function createQQMusic({ fetch, fetchAccount = fetch, accountId = async () => ''
     return results;
   }
 
-  async function resolvePlayback(id) {
-    return (await inspectAudio([id]))[0];
+  async function resolvePlayback(id, quality, isCurrent, signal) {
+    return (await inspectAudio([id], (await musicQualitySchema).qqMusicQuality(quality), isCurrent, signal))[0];
   }
 
   async function checkTracks(urls) {
@@ -283,13 +334,20 @@ function createQQMusic({ fetch, fetchAccount = fetch, accountId = async () => ''
 
   function open(sources) {
     const url = `${SCHEME}://audio/${randomUUID()}`;
-    active = { url, sources };
+    clear();
+    active = { url, sources, controller: new AbortController() };
     return url;
+  }
+
+  function clear() {
+    active?.controller.abort();
+    active = undefined;
   }
 
   async function handle(request) {
     const track = active;
     if (request.method !== 'GET' || track?.url !== request.url) return new Response(null, { status: 404 });
+    const signal = AbortSignal.any([request.signal, track.controller.signal]);
     const range = request.headers.get('range');
     if (range && !/^bytes=(?:\d+-\d*|-\d+)$/.test(range)) return new Response(null, { status: 416 });
     for (const source of track.sources) {
@@ -297,12 +355,12 @@ function createQQMusic({ fetch, fetchAccount = fetch, accountId = async () => ''
       try {
         for (let step = 0; url && step < 5 && active === track; step++) {
           const response = await fetch(url.href, { credentials: 'omit', redirect: 'manual',
-            signal: request.signal, headers: { ...REFERER, 'Accept-Encoding': 'identity', ...(range ? { Range: range } : {}) } });
+            signal, headers: { ...REFERER, 'Accept-Encoding': 'identity', ...(range ? { Range: range } : {}) } });
           const contentType = response.headers.get('content-type')?.split(';')[0]?.toLowerCase();
           if (response.status === 416 || [200, 206].includes(response.status) &&
               /^(?:audio\/[\w.+-]+|video\/mp4|application\/(?:mp4|octet-stream))$/.test(contentType || '')) {
             const headers = new Headers({ 'Content-Type': contentType?.startsWith('audio/') ? contentType :
-              url.pathname.endsWith('.mp3') ? 'audio/mpeg' : 'audio/mp4', 'Cache-Control': 'no-store' });
+              /\.flac$/i.test(url.pathname) ? 'audio/flac' : /\.mp3$/i.test(url.pathname) ? 'audio/mpeg' : 'audio/mp4', 'Cache-Control': 'no-store' });
             for (const name of ['Content-Length', 'Content-Range', 'Accept-Ranges']) {
               const value = response.headers.get(name);
               if (value !== null) headers.set(name, value);
@@ -313,13 +371,13 @@ function createQQMusic({ fetch, fetchAccount = fetch, accountId = async () => ''
           await response.body?.cancel();
           url = location && redirectCodes.includes(response.status) ? cdnUrl(new URL(location, url).href) : null;
         }
-      } catch { if (request.signal.aborted) break; }
+      } catch { if (signal.aborted) break; }
     }
     return new Response(null, { status: 502 });
   }
 
   return { lookup, lookupPlaylist, resolveLink, lyrics, comments, resolvePlayback, checkTracks, open, handle,
-    trackReference, clear: () => { active = undefined; } };
+    trackReference, clear };
 }
 
-module.exports = { SCHEME, createQQMusic, LOGIN_EXPIRED, loginExpiredError };
+module.exports = { SCHEME, createQQMusic, LOGIN_EXPIRED, loginExpiredError, qqMusicAvatar };

@@ -44,7 +44,8 @@ export function GlobalShortcutSettings() {
       .catch(() => { if (alive.current) setError('无法读取快捷键设置'); });
     window.addEventListener('blur', cancel);
     const off = bridge?.onSyncedSettingsChanged?.(settings => {
-      if (settings.shortcutStatus) setStatus(settings.shortcutStatus);
+      const next = settings.shortcutStatus;
+      if (next && !pending.current) setStatus(current => JSON.stringify(current) === JSON.stringify(next) ? current : next);
     });
     return () => {
       off?.();
@@ -69,12 +70,14 @@ export function GlobalShortcutSettings() {
     if (pending.current || !bridge) return;
     pending.current = true;
     const ended = endRecording();
+    if (status) setStatus({ ...status, settings: next });
     setSaving(true); setError('');
     try {
       await ended;
       const value = await bridge.saveGlobalShortcuts(next);
       if (alive.current) setStatus(value);
     } catch (cause) {
+      if (alive.current) setStatus(status);
       if (alive.current) setError(cause instanceof Error ? cause.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '') : '快捷键保存失败');
     } finally { pending.current = false; if (alive.current) setSaving(false); }
   }

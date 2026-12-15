@@ -82,6 +82,17 @@ test('Android does not sync a selected QQ Music playlist superseded by a newer d
     updated.tracks.map(item => item.url));
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(state.cache.playlists, [updated]);
+
+  state.count = 3;
+  state.playlist = { ...initial, partial: true };
+  await account.refreshDirectory();
+  const partial = await readSelection();
+  assert.equal(partial.partial, true);
+  await refresh.syncAccountPlaylist(id, async () => partial);
+  assert.equal(library.playlists.find(playlist => playlist.id === initial.id).tracks.length, 2);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(state.cache.playlists, [updated], 'partial reads must not displace a complete account playlist');
+  assert.deepEqual(state.cache.stale, [id]);
 });
 
 test('Android auto-refreshes imported QQ Music playlists and resolves Douyin shares on WebView without AbortSignal.timeout', async t => {
@@ -198,6 +209,43 @@ test('Android retries a QQ account playlist by playlist ID and keeps the same ac
   status = 429;
   await assert.rejects(readQQAccountPlaylist('42', entry), /暂时限制/);
   assert.deepEqual(requests, [['7', 0]]);
+});
+
+test('Android keeps newly available QQ songs until the full directory count is reached', async t => {
+  const { readQQAccountPlaylist } = await loadMobileSources(t);
+  const entry = { id: '2180241470', name: '新建歌单', dir: 8, count: 3 };
+  const songs = ['000bIM8N4OJ4eR', '004dPfPq4VgCmz', '003dPfPq4VgCmz'].map(mid => ({ mid }));
+  let complete = false;
+  let dirid = 8;
+  const routes = [];
+  t.mock.method(globalThis, 'fetch', async input => {
+    const url = new URL(input, 'https://kilikili.local');
+    assert.equal(url.searchParams.get('id'), entry.id);
+    if (url.pathname === '/api/qqmusic/playlist') {
+      routes.push('legacy');
+      return Response.json({ code: 0, cdlist: [{ disstid: entry.id, dirid, songnum: 2, songlist: songs.slice(0, 2) }] });
+    }
+    assert.equal(url.pathname, '/api/qqmusic/account-playlist');
+    assert.equal(url.searchParams.get('account'), '42');
+    const byDir = url.searchParams.has('dir');
+    routes.push(byDir ? 'directory' : 'id');
+    const count = complete ? 3 : byDir ? 0 : 1;
+    return Response.json({ code: 0, list: { code: 0, data: { code: 0, dirinfo: { id: entry.id, dirid: 8 },
+      total_song_num: count, songlist: songs.slice(0, count), hasmore: 0 } } });
+  });
+  const read = () => readQQAccountPlaylist('42', entry);
+  const partial = await read();
+  assert.equal(partial.partial, true);
+  assert.equal(partial.tracks.length, 2);
+  assert.deepEqual(routes.splice(0), ['directory', 'id', 'legacy']);
+  dirid = 9;
+  assert.equal((await read()).tracks.length, 1, 'another directory cannot supply songs');
+  routes.length = 0;
+  complete = true;
+  const updated = await read();
+  assert.ok(!updated.partial);
+  assert.equal(updated.tracks.length, 3);
+  assert.deepEqual(routes, ['directory']);
 });
 
 test('Android reads an authorized private link by its exact playlist ID', async t => {

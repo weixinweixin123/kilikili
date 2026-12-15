@@ -1,4 +1,5 @@
 const schema = import('../shared/settings-sync.mjs');
+const { normalizeEqualizer } = require('../shared/equalizer.mjs');
 
 function createSettingsSyncStore({ ui, audio, appearance, onApplied = async () => {} }) {
   async function read() {
@@ -8,8 +9,15 @@ function createSettingsSyncStore({ ui, audio, appearance, onApplied = async () =
     return { values, qqMusicRefreshExplicit: settings.qqMusicRefreshExplicit };
   }
   const load = async () => (await read()).values;
-  return {
+  const store = {
     load, read,
+    async reset() {
+      // Reuse the first-run values and the sync allowlist. Local paths, volume,
+      // mute state and device-specific profiles stay outside this operation.
+      const defaults = (await schema).portableSettings({ ...await ui.defaults(), theme: null,
+        volumeLeveling: false, pauseOnLeaveVideo: false, equalizer: normalizeEqualizer(null) });
+      await store.apply(defaults);
+    },
     async snapshot() { return (await schema).expandSettings(await load()); },
     async apply(values) {
       const tools = await schema;
@@ -30,5 +38,6 @@ function createSettingsSyncStore({ ui, audio, appearance, onApplied = async () =
       return next;
     },
   };
+  return store;
 }
 module.exports = { createSettingsSyncStore };

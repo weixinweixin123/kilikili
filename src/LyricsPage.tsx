@@ -1,15 +1,20 @@
+import { WheelInput } from './WheelInput';
 import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react';
 import type { PlaybackClock } from '../shared/playback-clock';
 import { AlignCenter, AlignLeft, ArrowLeft, CaseSensitive, Check, ChevronDown, ChevronUp, Copy, Heart, Languages,
-  Image, ListPlus, LoaderCircle, LocateFixed, MessageCircle, MoreHorizontal, Music2, PanelLeft, PenLine, Disc3, BookOpen, Type, Play, RefreshCcw, Search, X } from 'lucide-react';
+  Image, ListPlus, LoaderCircle, LocateFixed, MessageCircle, MoreHorizontal, Music2, PanelLeft, Disc3, BookOpen, Type, Play, RefreshCcw, Search, X } from 'lucide-react';
 import type { VideoTrack } from '../shared/library.mjs';
 import { trackIdentity } from '../shared/library.mjs';
-import type { NeteaseLyrics, Presentation } from './types';
+import type { StudyTool } from './InkToolbar';
+import { studyLineRange } from '../shared/study-phrasing.mjs';
+import type { NeteaseLyrics, Presentation, StudyRange } from './types';
 import { activeLyricIndex, prepareLyrics } from '../shared/lyrics.mjs';
 import { findLyricMatches, lyricCopyText, lyricStyles, normalizeLyricDisplay } from '../shared/lyric-display.mjs';
 import { formatTime } from '../shared/bilibili.mjs';
 import { useEventCallback } from './useEventCallback';
 import './lyrics.css';
+import { VinylPicker, VinylWaves } from './VinylEffects';
+import type { VinylEffect } from '../shared/vinyl-effects.mjs';
 import { LyricStudyEditor, LyricStudyLines, type JapaneseReading, type StudyEntries, type StudyLine } from './LyricStudy';
 import { useStudyPage } from './useStudyPage';
 import { studyPrefix } from '../shared/study-sync.mjs';
@@ -23,7 +28,7 @@ function readDisplay() {
   catch { return normalizeLyricDisplay(null); }
 }
 
-const styleIcons = [PanelLeft, Image, Disc3, Type, BookOpen];
+const styleIcons = [PanelLeft, Image, Disc3, Type];
 const kana = /[\p{Script=Hiragana}\p{Script=Katakana}]/u;
 
 interface LyricDisplayProps {
@@ -57,8 +62,13 @@ const LyricLines = memo(function LyricLines({ lines, current, matchSet, selected
       selected={selectedMatch === index} {...display} />)}</div>;
 });
 
-export function LyricsPage({ track, clock, isCurrent, canSeek, onSeek, onClose, onComments, favorite, actionsDisabled,
-  onFavorite, onCollect, presentation, onPresentationChange, study, onStudyChange }: {
+export function LyricsPage({ track, clock, isCurrent, playing, vinylRotation, onVinylRotationChange,
+  vinylEffect, onVinylEffectChange, spectrumKey, onVinylSpectrum, canSeek, onSeek, onClose, onComments, favorite, actionsDisabled,
+  onFavorite, onCollect, presentation, onPresentationChange, study, onStudyChange, onPlayLine, onStopLine, playingLine }: {
+  vinylEffect: VinylEffect; onVinylEffectChange(effect: VinylEffect): void;
+  spectrumKey: string; onVinylSpectrum(active: boolean): void;
+  playing: boolean; vinylRotation: boolean; onVinylRotationChange(enabled: boolean): void;
+  onPlayLine(range: StudyRange): Promise<boolean>; onStopLine(): void; playingLine?: number;
   study: boolean; onStudyChange(value: boolean): void;
   track: VideoTrack; clock: PlaybackClock; isCurrent: boolean; canSeek: boolean; onSeek(time: number): Promise<unknown>;
   onClose(): void; onComments(track: VideoTrack): void; favorite: boolean; actionsDisabled: boolean;
@@ -79,7 +89,9 @@ export function LyricsPage({ track, clock, isCurrent, canSeek, onSeek, onClose, 
   const [copyState, setCopyState] = useState<'idle' | 'busy' | 'done' | 'error'>('idle');
   const [failedCover, setFailedCover] = useState('');
   const studyKey = studyPrefix + (trackIdentity(track) || track.url);
-  const [drawing, setDrawing] = useState(false);
+  const [tool, setTool] = useState<StudyTool>('read');
+  const drawing = tool !== 'read' && tool !== 'break';
+  const lineSequence = useRef(0);
   const [inkHidden, setInkHidden] = useState(false);
   const inkTools = useRef<HTMLDivElement>(null);
   const studyPage = useStudyPage(studyKey);
@@ -99,8 +111,8 @@ export function LyricsPage({ track, clock, isCurrent, canSeek, onSeek, onClose, 
   const searchInput = useRef<HTMLInputElement>(null);
   const followingRef = useRef(following);
   followingRef.current = following;
-  const interaction = useRef({ presentation, onPresentationChange, searchOpen, optionsOpen, drawing });
-  interaction.current = { presentation, onPresentationChange, searchOpen, optionsOpen, drawing };
+  const interaction = useRef({ presentation, onPresentationChange, searchOpen, optionsOpen, tool, editing });
+  interaction.current = { presentation, onPresentationChange, searchOpen, optionsOpen, tool, editing };
   const parsed = useMemo(() => prepareLyrics(lyrics || { original: '', translation: '', romanized: '' }), [lyrics]);
   const studyLines = useMemo<StudyLine[]>(() => {
     if (!study) return [];
@@ -144,8 +156,43 @@ export function LyricsPage({ track, clock, isCurrent, canSeek, onSeek, onClose, 
     followingRef.current = false;
     setFollowing(false);
   }
-  const editLine = useEventCallback((index: number, target?: WordTarget) => {
+  const playLine = useEventCallback(async (index: number) => {
+    const line = studyLineRange(studyLines, index);
+    if (!line) return;
+    const id = ++lineSequence.current;
     browse();
+    setWordSelection(null);
+    setSeekError('');
+    try {
+      if (await onPlayLine(line)) return;
+    } catch { /* Show the same retry guidance for a rejected stream. */ }
+    if (lineSequence.current === id) setSeekError('无法试听这一句，请检查裁剪范围或重试');
+  });
+  useEffect(() => {
+    if (study) return () => { lineSequence.current++; onStopLine(); };
+  }, [study, onStopLine]);
+  const savedEdit = useRef(false);
+  function finishEdit() {
+    if (!editing) return true;
+    const form = list.current?.querySelector<HTMLFormElement>('.lyric-study-editor form');
+    if (!form) return true;
+    savedEdit.current = false;
+    form.requestSubmit();
+    if (!savedEdit.current) form.scrollIntoView({ block: 'nearest' });
+    return savedEdit.current;
+  }
+  function chooseTool(next: StudyTool) {
+    if (!finishEdit()) return;
+    browse();
+    setWordSelection(null);
+    if (next !== 'read') setInkHidden(false);
+    setTool(next);
+  }
+  const editLine = useEventCallback((index: number, target?: WordTarget) => {
+    if (!studyReady || !finishEdit()) return;
+    if (editing?.index === index && editing.target?.key === target?.key) return;
+    browse();
+    setTool('read');
     setWordSelection(null);
     setEditing({ index, target });
   });
@@ -158,21 +205,23 @@ export function LyricsPage({ track, clock, isCurrent, canSeek, onSeek, onClose, 
     setWordSelection(null);
   });
   function toggleStudy() {
+    if (!finishEdit()) return;
     onStudyChange(!study);
     setInkHidden(false);
-    setDrawing(false);
+    setTool('read');
     setWordSelection(null);
     setOptionsOpen(false);
     setSearchOpen(false);
     setQuery('');
   }
-  function saveStudy(line: StudyLine, entry: StudyEntries[string]) {
+  const saveStudy = useEventCallback((line: StudyLine, entry: StudyEntries[string]) => {
     if (!studyReady) throw new Error('批注尚未读取');
     const next = { ...studyEntries, [line.id]: entry };
     if (!Object.keys(entry).length) delete next[line.id];
     studyPage.change({ entries: next });
+    savedEdit.current = true;
     setEditing(null);
-  }
+  });
   useEffect(() => {
     setReadingStatus('idle');
     if (!study || !studyIsJapanese || !studyLines.length || loading || error) {
@@ -207,7 +256,8 @@ export function LyricsPage({ track, clock, isCurrent, canSeek, onSeek, onClose, 
       const state = interaction.current;
       if (state.optionsOpen) { setOptionsOpen(false); optionsTrigger.current?.focus(); }
       else if (state.searchOpen) { setSearchOpen(false); setQuery(''); }
-      else if (state.drawing) setDrawing(false);
+      else if (state.editing) setEditing(null);
+      else if (state.tool !== 'read') setTool('read');
       else if (state.presentation !== 'page') state.onPresentationChange(state.presentation === 'screen' ? 'stage' : 'page');
       else onClose();
     };
@@ -297,6 +347,7 @@ export function LyricsPage({ track, clock, isCurrent, canSeek, onSeek, onClose, 
   }
   const hasCover = Boolean(track.cover && failedCover !== track.cover);
   const hasTimedLyrics = Boolean(parsed.lines.length && !lyrics?.instrumental && !loading && !error);
+  const vinylPlaying = playing && isCurrent && canSeek && !study;
   const artwork = hasCover
     ? <img src={track.cover} alt={`${track.title} 封面`} draggable={false} referrerPolicy="no-referrer" onError={() => setFailedCover(track.cover || '')} />
     : <Music2 size={64} strokeWidth={1} />;
@@ -314,23 +365,16 @@ export function LyricsPage({ track, clock, isCurrent, canSeek, onSeek, onClose, 
   </div>;
   const lyricsLabel = track.kind === 'qqmusic' ? 'QQ 音乐歌词' : '网易云歌词';
   return <section className="lyrics-page" data-style={display.style} data-presentation={presentation} data-study={study} data-ink-hidden={inkHidden} aria-label={lyricsLabel} ref={panel}
-    style={{ '--lyric-size': `${display.size / 16}rem` } as CSSProperties}>
+    style={{ '--lyric-size': `calc(${display.size}px * var(--font-scale, 1))` } as CSSProperties}>
     <header className="lyrics-heading">
-      <button className="icon-button" title="返回歌曲列表" aria-label="关闭歌词" onClick={onClose}><ArrowLeft size={18} /></button>
+      <button className="icon-button" title="返回歌曲列表" aria-label="关闭歌词" onClick={() => { if (finishEdit()) onClose(); }}><ArrowLeft size={18} /></button>
       <div className="lyrics-title"><h1 title={track.title}>{track.title}</h1><p title={track.artist}>{track.artist || '网易云音乐'}</p></div>
       {study && songActions}
       <div className="lyrics-actions">
         {study && !loading && !error && !lyrics?.instrumental && studyLines.length > 0 && <>
           {studyReady && <StudyNotebook lines={studyLines} entries={studyEntries} marks={studyPage.marks}
-            hidden={inkHidden} onVisibility={() => { setDrawing(false); setInkHidden(!inkHidden); }}
+            hidden={inkHidden} onVisibility={() => { setTool('read'); setInkHidden(!inkHidden); }}
             onOpen={openNotebook} onJump={jumpToNote} />}
-          <button className="study-mode-button" title="自由批注" aria-label="自由批注" aria-pressed={drawing}
-            disabled={!studyReady || readingStatus === 'loading'} onClick={() => {
-              browse();
-              setInkHidden(false);
-              setWordSelection(null);
-              setDrawing(!drawing);
-            }}><PenLine size={16} /><span>自由批注</span></button>
         </>}
         <button className="study-mode-button" title="学唱模式" aria-label="学唱模式" aria-pressed={study}
           disabled={!study && (loading || Boolean(error) || lyrics?.instrumental || !canStudy)}
@@ -365,6 +409,15 @@ export function LyricsPage({ track, clock, isCurrent, canSeek, onSeek, onClose, 
             </button>;
           })}
         </div>
+        {display.style === 'vinyl' && <div className="lyrics-vinyl-control">
+          <span>黑胶旋转</span>
+          <button type="button" className="toggle" role="switch" aria-label="黑胶旋转" aria-checked={vinylRotation}
+            onClick={() => onVinylRotationChange(!vinylRotation)}><span /></button>
+        </div>}
+        {display.style === 'vinyl' && !study && <>
+          <span className="vinyl-label">音波</span>
+          <VinylPicker effect={vinylEffect} onChange={onVinylEffectChange} cover={hasCover ? track.cover : undefined} />
+        </>}
       </div>
       <div className="lyrics-language-controls" role="group" aria-label="歌词语言">
         {study && !studyIsJapanese && studyLines.length > 0 &&
@@ -378,8 +431,8 @@ export function LyricsPage({ track, clock, isCurrent, canSeek, onSeek, onClose, 
           disabled={!hasRomanized} aria-pressed={display.romanized}
           onClick={() => setDisplay(value => ({ ...value, romanized: !value.romanized }))}><CaseSensitive size={19} /><span>罗马音</span>{display.romanized && <Check size={15} />}</button>
       </div>
-      <label className="lyrics-size-control"><span>字号</span><input type="range" aria-label="歌词字号" min="18" max="36" step="2"
-        value={display.size} onChange={event => setDisplay(value => ({ ...value, size: Number(event.target.value) }))} /><output>{display.size}</output></label>
+      <label className="lyrics-size-control"><span>字号</span><WheelInput type="range" aria-label="歌词字号" min="18" max="36" step="2"
+        value={display.size} onValueChange={size => setDisplay(value => ({ ...value, size }))} /><output>{display.size}</output></label>
       <div className="lyrics-alignment-control"><span>对齐</span><div className="settings-segmented" role="group" aria-label="歌词对齐方式">
         <button title="左对齐" aria-label="歌词左对齐" aria-pressed={display.alignment === 'left'} className={display.alignment === 'left' ? 'active' : ''}
           onClick={() => setDisplay(value => ({ ...value, alignment: 'left' }))}><AlignLeft size={17} /></button>
@@ -398,7 +451,13 @@ export function LyricsPage({ track, clock, isCurrent, canSeek, onSeek, onClose, 
     </div>}
     <div className="lyrics-body">
       <aside className="lyrics-artwork" aria-label="歌曲封面">
-        <div className="lyrics-album-image">{artwork}</div>
+        {display.style === 'vinyl' ? <div className="vinyl-stage" data-waves={vinylEffect !== 'off'}>
+          {vinylEffect !== 'off' && !study && <VinylWaves effect={vinylEffect}
+            sourceKey={vinylPlaying ? spectrumKey : undefined} onActive={onVinylSpectrum} />}
+          <div className="lyrics-album-image">
+            <div className="lyrics-record" data-rotate={vinylRotation} data-playing={vinylPlaying}>{artwork}</div>
+          </div>
+        </div> : <div className="lyrics-album-image">{artwork}</div>}
         <div className="lyrics-artwork-caption"><strong>{track.title}</strong><p>{track.artist || '网易云音乐'}</p></div>
       </aside>
       <div className="lyrics-reader">
@@ -432,10 +491,14 @@ export function LyricsPage({ track, clock, isCurrent, canSeek, onSeek, onClose, 
             : lyrics?.instrumental ? <div className="lyrics-empty"><Music2 size={36} /><p>纯音乐，请欣赏</p></div>
             : study && studyLines.length ? <StudyPaper key={studyKey} lines={studyLines}
               marks={studyPage.marks} onChange={marks => studyPage.change({ marks })} remoteVersion={studyPage.remoteVersion}
-              active={drawing && studyReady} toolbar={inkTools} onDone={() => setDrawing(false)}>
-              <LyricStudyLines lines={studyLines} current={current} canSeek={canSeek}
-              readings={readings} entries={studyEntries} showJapanese={studyIsJapanese} matches={matchSet} selectedMatch={selectedMatch}
-              onSeek={seekLine} onEdit={editLine} onWord={selectWord} />
+              tool={tool} ready={studyReady && readingStatus !== 'loading'} toolbar={inkTools} onTool={chooseTool} history={studyPage}>
+              <LyricStudyLines lines={studyLines} current={current} playingLine={playingLine}
+                readings={readings} entries={studyEntries} showJapanese={studyIsJapanese} matches={matchSet} selectedMatch={selectedMatch}
+                onPlay={playLine} onEdit={editLine} onWord={selectWord} drawing={drawing} ready={studyReady}
+                onBreak={tool === 'break' && studyReady ? saveStudy : undefined} editorIndex={editing?.index}
+                editor={editedLine && editing && <LyricStudyEditor key={JSON.stringify([editedLine.id, editing.target?.key])}
+                  line={editedLine} target={editing.target} reading={readings[editing.index]} entry={studyEntries[editedLine.id]}
+                  onClose={() => setEditing(null)} onSave={entry => saveStudy(editedLine, entry)} />} />
             </StudyPaper>
             : parsed.lines.length ? <LyricLines lines={parsed.lines} current={current} canSeek={canSeek}
               romanized={display.romanized} translation={display.translation} matchSet={matchSet}
@@ -443,7 +506,7 @@ export function LyricsPage({ track, clock, isCurrent, canSeek, onSeek, onClose, 
             : parsed.plain ? <div className="lyrics-plain">{parsed.plain}</div>
             : <div className="lyrics-empty"><Music2 size={36} /><p>暂无歌词</p></div>}
         </div>
-          {!drawing && !following && canSeek && hasTimedLyrics && current >= 0 && <button className="icon-button lyrics-follow" title="定位当前歌词" aria-label="定位当前歌词"
+          {tool === 'read' && !following && canSeek && hasTimedLyrics && current >= 0 && <button className="icon-button lyrics-follow" title="定位当前歌词" aria-label="定位当前歌词"
             onClick={() => { followingRef.current = true; setFollowing(true); setSeekError(''); setSearchOpen(false); setQuery(''); scrollToLine(current); }}><LocateFixed size={17} /></button>}
         </div>
         {seekError && <button className="lyrics-seek-error" role="alert" onClick={() => setSeekError('')}>{seekError}</button>}
@@ -451,9 +514,6 @@ export function LyricsPage({ track, clock, isCurrent, canSeek, onSeek, onClose, 
           {copyState === 'done' ? '歌词已复制' : '复制失败，请重试'}</div> : null}
       </div>
     </div>
-    {study && editedLine && editing && <LyricStudyEditor key={editedLine.id}
-      line={editedLine} target={editing.target} reading={readings[editing.index]} entry={studyEntries[editedLine.id]}
-      onClose={() => setEditing(null)} onSave={entry => saveStudy(editedLine, entry)} />}
     {study && !loading && wordSelection && <StudyWordLookup key={wordSelection.sequence}
       word={wordSelection.word} anchor={wordSelection.anchor} onClose={closeWord} />}
   </section>;

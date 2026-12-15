@@ -1,3 +1,4 @@
+const musicQualitySchema = import('../shared/music-quality.mjs');
 const schema = import('../shared/netease.mjs');
 const { createNeteaseContent } = require('./netease-content.cjs');
 const writeEndpoints = new Set(['playlist_tracks', 'playlist_create', 'playlist_delete', 'playlist_name_update', 'song_order_update']);
@@ -202,7 +203,7 @@ function createNeteaseService({ auth, api: suppliedApi, timeout = 15000, directo
       return [track];
     }).slice(0, 5);
   }
-  async function playlist(input, page = 1, all = false) {
+  async function playlist(input, page = 1, all = false, pinnedUrl = '') {
     const revision = authRevision;
     const { neteasePlaylistId, neteaseId, neteaseTrack, neteaseCover, NETEASE_PLAYLIST_PAGE_SIZE } = await schema;
     const id = neteasePlaylistId(input);
@@ -215,7 +216,12 @@ function createNeteaseService({ auth, api: suppliedApi, timeout = 15000, directo
     const ids = list.trackIds.map(item => neteaseId(item.id));
     if (ids.some(value => !value) || ids.length > 10000) throw new Error('网易云歌单数据异常或超过 10000 首');
     if (Number(list.trackCount) > ids.length) throw new Error('网易云歌单未能完整读取，请登录后重试');
-    const requested = all ? ids : ids.slice((page - 1) * NETEASE_PLAYLIST_PAGE_SIZE, page * NETEASE_PLAYLIST_PAGE_SIZE);
+    // Move just the ID before paging, so pinning never requires all song details.
+    const pin = !all && pinnedUrl ? ids.indexOf((await schema).neteaseSongId(pinnedUrl)) : -1;
+    if (pin > 0) ids.unshift(...ids.splice(pin, 1));
+    const start = (page - 1) * NETEASE_PLAYLIST_PAGE_SIZE;
+    const adjacent = index => ids[index] ? 'kilikili-netease:' + ids[index] : undefined;
+    const requested = all ? ids : ids.slice(start, start + NETEASE_PLAYLIST_PAGE_SIZE);
     const requestedIds = new Set(requested);
     const songs = new Map();
     // Playlist detail often carries complete metadata for the first songs.
@@ -240,6 +246,7 @@ function createNeteaseService({ auth, api: suppliedApi, timeout = 15000, directo
     return { id, name: String(list.name || '网易云歌单').slice(0, 80), cover: neteaseCover(list.coverImgUrl),
       ...(neteaseId(list.creator?.userId) ? { creatorId: neteaseId(list.creator.userId) } : {}),
       ...management(list),
+      ...(pinnedUrl && !all ? { beforePage: adjacent(start - 1), afterPage: adjacent(start + requested.length) } : {}),
       tracks, total: ids.length, page, hasMore: !all && page * NETEASE_PLAYLIST_PAGE_SIZE < ids.length };
   }
   async function mutation(input, action) {
@@ -386,7 +393,9 @@ function createNeteaseService({ auth, api: suppliedApi, timeout = 15000, directo
       return { account: accountId, id, operation: input.operation, count: ids.length };
     } finally { editing = false; }
   }
-  async function stream(identity) {
+  async function stream(identity, quality, reportQuality, signal) {
+    const { neteaseQuality, isNeteaseQuality, qualityLabels } = await musicQualitySchema;
+    const level = neteaseQuality(quality);
     const { neteaseSongId, neteaseStreamUrl } = await schema;
     const id = neteaseSongId(identity);
     if (!id) throw new Error('无效的网易云歌曲');
@@ -394,11 +403,17 @@ function createNeteaseService({ auth, api: suppliedApi, timeout = 15000, directo
     // This desktop app authenticates with a web QR session. Select its web protocol
     // explicitly; the dependency defaults to mobile EAPI, which can return -460
     // for a song whose web request succeeds with the same account and permissions.
-    const body = await call('song_url_v1', { id, level: 'standard', crypto: 'weapi' }, true, revision);
+    if (signal?.aborted) return null;
+    const body = await call('song_url_v1', { id, level, crypto: 'weapi' }, true, revision);
+    if (signal?.aborted) return null;
     checkAuth(revision);
     const song = Array.isArray(body.data) ? body.data.find(item => String(item?.id) === id) : null;
     const unavailable = '这首网易云歌曲暂不可播放，请检查登录、会员或版权权限';
     if (song && isRateLimit(song.code)) throw new Error('网易云暂时限制了播放请求，请稍后重试');
+    // Only the standard request can classify a track as unavailable. A higher tier
+    // may be missing or trial-only even when the full standard stream is allowed.
+    if (level !== 'standard' && song && [200, 403, 404].includes(song.code) &&
+        (!song.url || song.freeTrialInfo || song.code !== 200)) return null;
     if (song?.freeTrialInfo && song.code === 200) {
       throw Object.assign(new Error('这首歌曲仅可试听，请在网易云确认播放权限'), { code: 'NETEASE_TRACK_UNAVAILABLE' });
     }
@@ -410,6 +425,10 @@ function createNeteaseService({ auth, api: suppliedApi, timeout = 15000, directo
     if (!song || song.code !== 200 || !song.url) throw new Error(unavailable);
     const url = neteaseStreamUrl(song.url);
     if (!url) throw new Error('网易云音频地址不可用，请重试');
+    const bitrate = Number.isFinite(song.br) && song.br >= 1000 && song.br <= 10000000 ? Math.round(song.br / 1000) : 0;
+    const actual = isNeteaseQuality(song.level) ? qualityLabels[song.level].split(' · ')[0] : '';
+    reportQuality?.(bitrate && bitrate <= 320 && !['lossless', 'hires', 'jymaster'].includes(song.level)
+      ? bitrate + ' kbps' : actual || (song.type === 'flac' ? 'FLAC' : ''));
     return url;
   }
   async function checkTracks(urls, revision = authRevision) {

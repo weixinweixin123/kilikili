@@ -1,13 +1,15 @@
-import { useEffect, useRef, useState } from 'react';
+import { libraryPlaylistKey, usePlaylistCustomization } from './PlaylistCustomization';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { ListMusic, LoaderCircle, Play, RefreshCcw, Search, X } from 'lucide-react';
 import type { Playlist } from '../shared/library.mjs';
 import { qqMusicPlaylistId } from '../shared/qqmusic.mjs';
 import type { NeteaseMixDirectory } from './NeteasePage';
 import type { QQMusicDirectory } from './types';
+import { TrackThumbnail } from './PlaylistPresentation';
 
 export type PlaylistChoice = { source: 'local'; id: string } | { source: 'qqmusic'; id: string } |
   { source: 'netease'; id: string; account: string } | { source: 'qqmusic-account'; id: string; account: string };
-type Option = PlaylistChoice & { name: string; count?: number };
+type Option = PlaylistChoice & { name: string; count?: number; cover?: string };
 const keyOf = (item: PlaylistChoice) => 'account' in item ? `${item.source}:${item.account}:${item.id}` : `${item.source}:${item.id}`;
 
 export function MultiPlaylistDialog({ playlists, cloud, qqAccount, qqItems, qqLoading, qqError, onRetry, onRetryQQ, onPlay, onClose }: {
@@ -22,22 +24,28 @@ export function MultiPlaylistDialog({ playlists, cloud, qqAccount, qqItems, qqLo
   onPlay(choices: PlaylistChoice[], signal: AbortSignal, onProgress: (current: number) => void): Promise<void>;
   onClose(): void;
 }) {
+  const custom = usePlaylistCustomization();
   const panel = useRef<HTMLElement>(null);
   const request = useRef<AbortController | null>(null);
   const [selection, setSelection] = useState<string[]>([]);
   const [query, setQuery] = useState('');
   const [progress, setProgress] = useState(0);
   const [error, setError] = useState('');
-  const accountPlaylistIds = new Set(qqItems.map(item => `qqmusic-${item.id}`));
-  const options: Option[] = [
-    ...playlists.filter(item => !accountPlaylistIds.has(item.id)).map(item => ({
-      source: qqMusicPlaylistId(item.id) ? 'qqmusic' as const : 'local' as const, id: item.id, name: item.name, count: item.tracks.length,
-    })),
-    ...cloud.items.map(item => ({ source: 'netease' as const, id: item.id, name: item.name, count: item.count, account: cloud.account })),
-    ...qqItems.map(item => ({
-      source: 'qqmusic-account' as const, id: item.id, name: item.name, count: item.count, account: qqAccount,
-    })),
-  ];
+  const options = useMemo<Option[]>(() => {
+    const accountPlaylistIds = new Set(qqItems.map(item => `qqmusic-${item.id}`));
+    return [
+      ...playlists.filter(item => !accountPlaylistIds.has(item.id)).map(item => ({
+        source: qqMusicPlaylistId(item.id) ? 'qqmusic' as const : 'local' as const, id: item.id, name: item.name,
+        count: item.tracks.length, cover: item.tracks.find(track => track.cover)?.cover,
+      })),
+      ...cloud.items.map(item => ({
+        source: 'netease' as const, id: item.id, name: item.name, count: item.count, cover: item.cover, account: cloud.account,
+      })),
+      ...qqItems.map(item => ({
+        source: 'qqmusic-account' as const, id: item.id, name: item.name, count: item.count, cover: item.cover, account: qqAccount,
+      })),
+    ];
+  }, [playlists, cloud.items, cloud.account, qqItems, qqAccount]);
   const available = new Map(options.filter(item => item.count !== 0).map(item => [keyOf(item), item]));
   const selected = selection.flatMap(key => { const item = available.get(key); return item ? [item] : []; });
   const selectedOrder = new Map(selected.map((item, index) => [keyOf(item), index + 1]));
@@ -50,7 +58,7 @@ export function MultiPlaylistDialog({ playlists, cloud, qqAccount, qqItems, qqLo
 
   useEffect(() => {
     const previous = document.activeElement as HTMLElement | null;
-    panel.current?.focus();
+    panel.current?.querySelector<HTMLInputElement>('input[type="search"]')?.focus();
     const escape = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
       event.preventDefault();
@@ -103,22 +111,27 @@ export function MultiPlaylistDialog({ playlists, cloud, qqAccount, qqItems, qqLo
               onClick={retry}><RefreshCcw size={15} /></button>
           </> : <><LoaderCircle size={15} className="spin" />{`正在读取${label}`}</>}
         </div>)}
-        <div className="netease-picker-list multi-playlist-options">
+        <div className="netease-picker-list multi-playlist-options" style={{ flexBasis: `${Math.max(1, options.length) * 56}px` }}>
           {filtered.map(item => {
             const key = keyOf(item);
             const order = selectedOrder.get(key);
+            const editKey = item.source === 'netease' ? 'netease:' + item.id
+              : item.source === 'qqmusic-account' ? 'qqmusic:' + item.id : libraryPlaylistKey(item.id);
             return <label className={`netease-picker-row${order ? ' checked' : ''}`} key={key}>
-              <input type="checkbox" checked={Boolean(order)} disabled={item.count === 0 || Boolean(progress)}
-                onChange={event => {
-                  const checked = event.target.checked;
-                  setSelection(previous => checked ? [...previous.filter(value => value !== key), key] : previous.filter(value => value !== key));
-                  setError('');
-                }} />
+              <TrackThumbnail cover={custom?.edits?.[editKey]?.cover || item.cover} />
               <span className="netease-picker-name"><strong title={item.name}>{item.name}</strong>
                 <small>{{ local: '本地', netease: '网易云', qqmusic: 'QQ 音乐', 'qqmusic-account': 'QQ 音乐' }[item.source]}
                   {item.count === undefined ? ' · 曲目数待确认' : ` · ${item.count} 首`}</small>
               </span>
-              {order && <span className="multi-playlist-order" aria-label={`勾选顺序第 ${order} 个`}>{order}</span>}
+              <span className="multi-playlist-choice">
+                <input type="checkbox" checked={Boolean(order)} disabled={item.count === 0 || Boolean(progress)}
+                  onChange={event => {
+                    const checked = event.target.checked;
+                    setSelection(previous => checked ? [...previous.filter(value => value !== key), key] : previous.filter(value => value !== key));
+                    setError('');
+                  }} />
+                {order && <span className="multi-playlist-order" aria-label={`勾选顺序第 ${order} 个`}>{order}</span>}
+              </span>
             </label>;
           })}
           {!filtered.length && <p className="multi-playlist-status">{query ? '没有匹配的歌单' : '暂无歌单'}</p>}

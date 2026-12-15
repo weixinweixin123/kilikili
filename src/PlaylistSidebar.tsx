@@ -1,4 +1,5 @@
-import { memo, useEffect, useRef, useState } from 'react';
+import { libraryPlaylistKey, usePlaylistCustomization } from './PlaylistCustomization';
+import { memo, useEffect, useRef, useState, type DragEvent } from 'react';
 import { Heart, History, ListMusic, Plus, Trash2 } from 'lucide-react';
 import { MAX_PLAYLIST_TRACKS, TRASH_PLAYLIST_ID } from '../shared/library.mjs';
 import { PLAYBACK_HISTORY_ID } from '../shared/listening.mjs';
@@ -38,6 +39,13 @@ export const PlaylistSidebar = memo(function PlaylistSidebar({ playlists, pinned
   function reorder(from: string, target: string, after: boolean) {
     if (canReorder(from) && canReorder(target)) onReorder(from, target, after);
   }
+  function previewTracks(event: DragEvent<HTMLButtonElement>, id: string) {
+    if (!ready || adding || id === PLAYBACK_HISTORY_ID || !event.dataTransfer.types.includes(playlistTracksType)) return;
+    if (id === TRASH_PLAYLIST_ID && event.dataTransfer.types.includes(remoteTracksType)) { setDropTarget(''); return; }
+    event.preventDefault();
+    event.dataTransfer.dropEffect = id === TRASH_PLAYLIST_ID ? 'move' : 'copy';
+    setDropTarget(id);
+  }
   const orderRoot = useRef<HTMLDivElement>(null);
   useReorderPreview({ root: orderRoot, ids: playlists.filter(item => canReorder(item.id)).map(item => item.id), dragging,
     enabled: reorderAnimation, tile: displayMode === 'tile', context: `${displayMode}:${active}`, type: playlistOrderType,
@@ -73,6 +81,7 @@ export const PlaylistSidebar = memo(function PlaylistSidebar({ playlists, pinned
           const target = playlists[position + (forward ? 1 : -1)];
           if (target) reorder(playlist.id, target.id, forward);
         }}
+        onDragEnter={event => previewTracks(event, playlist.id)}
         onDragOver={event => {
           if (ready && !adding && event.dataTransfer.types.includes(playlistOrderType)) {
             if (!orderDrag.current || !canReorder(playlist.id) || playlist.id === orderDrag.current) { setOrderDrop(null); return; }
@@ -81,9 +90,7 @@ export const PlaylistSidebar = memo(function PlaylistSidebar({ playlists, pinned
             setOrderDrop({ id: playlist.id, after: displayMode === 'tile'
               ? event.clientX > rect.left + rect.width / 2 : event.clientY > rect.top + rect.height / 2 }); return;
           }
-          if (!ready || adding || playlist.id === PLAYBACK_HISTORY_ID || !event.dataTransfer.types.includes(playlistTracksType)) return;
-          if (playlist.id === TRASH_PLAYLIST_ID && event.dataTransfer.types.includes(remoteTracksType)) { setDropTarget(''); return; }
-          event.preventDefault(); event.dataTransfer.dropEffect = playlist.id === TRASH_PLAYLIST_ID ? 'move' : 'copy'; setDropTarget(playlist.id);
+          previewTracks(event, playlist.id);
         }}
         onDragLeave={event => {
           if (!event.currentTarget.contains(event.relatedTarget as Node | null)) { setDropTarget(''); setOrderDrop(null); }
@@ -135,7 +142,7 @@ export const PlaylistSidebar = memo(function PlaylistSidebar({ playlists, pinned
 });
 
 function SidebarPlaylistCover({ playlist, playCount }: { playlist: Playlist; playCount?: number }) {
-  const cover = playlist.tracks.find(track => track.cover)?.cover;
+  const cover = usePlaylistCustomization()?.edits?.[libraryPlaylistKey(playlist.id)]?.cover || playlist.tracks.find(track => track.cover)?.cover;
   const [failedCover, setFailedCover] = useState<string>();
   const Icon = playlist.id === 'favorites' ? Heart : playlist.id === PLAYBACK_HISTORY_ID ? History : ListMusic;
   return <span className={`playlist-link-cover ${playlist.id === 'favorites' ? 'favorites-cover' : ''}`}>

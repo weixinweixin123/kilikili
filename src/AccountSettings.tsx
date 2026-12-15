@@ -25,7 +25,7 @@ function useAccount(provider: 'bilibili' | 'douyin' | 'netease' | 'qqmusic') {
     setReading(true); setError('');
     try {
       const value = await (provider === 'bilibili' ? bridge.bilibiliAccount()
-        : provider === 'douyin' ? bridge.douyinAccount() : provider === 'qqmusic' ? bridge.qqMusicAccount() : bridge.neteaseAccount(true));
+        : provider === 'douyin' ? bridge.douyinAccount() : provider === 'qqmusic' ? bridge.qqMusicAccount(true) : bridge.neteaseAccount(true));
       if (mounted.current && current === revision.current) apply(value);
     } catch (value) {
       if (mounted.current && current === revision.current) setError(message(value));

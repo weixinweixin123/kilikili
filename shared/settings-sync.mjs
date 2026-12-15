@@ -1,5 +1,14 @@
+import { isVinylEffect } from './vinyl-effects.mjs';
+import { isProgressMotion, defaultProgressMotion } from './progress-motion.mjs';
+import { isNeteaseQuality, isQQMusicQuality } from './music-quality.mjs';
+import { isDownloadFormat } from './download-format.mjs';
+import { defaultCoverPresentation, isPresentation } from './cover-presentation.mjs';
+import { inspirationStyles, isInspirationEffect, defaultEffect } from './inspiration.mjs';
+import { isAccent } from './accent.mjs';
 import { isEqualizerSettings } from './equalizer.mjs';
-import { coverGlowPages } from './cover-glow.mjs';
+import { defaultPlaylistSections } from './playlist-sections.mjs';
+import { fontPages, isFontWeight, isPageFont } from './fonts.mjs';
+import { coverGlowPages, defaultGlowStrength, isGlowStrength } from './cover-glow.mjs';
 
 // Only these preferences may leave the device. Paths, sessions and playback state are excluded.
 const bool = value => typeof value === 'boolean';
@@ -44,7 +53,20 @@ const trackListFields = { trackDividers: bool };
 const coverGlowFields = Object.fromEntries(coverGlowPages.map(page => [`coverGlow.${page}`, bool]));
 const recordFields = { settings: legacyFields, extraSettings: extraFields, playbackSettings: playbackFields,
   onlinePlaylistSettings: onlinePlaylistFields, audioSettings: audioFields, appearanceSettings: appearanceFields,
-  trackListSettings: trackListFields, coverGlowSettings: coverGlowFields };
+  trackListSettings: trackListFields, coverGlowSettings: coverGlowFields,
+  vinylSettings: { vinylRotation: bool },
+  vinylEffectSettings: { vinylEffect: isVinylEffect },
+  progressMotionSettings: { progressMotion: isProgressMotion },
+  musicQualitySettings: { neteaseQuality: isNeteaseQuality, qqMusicQuality: isQQMusicQuality },
+  downloadFormatSettings: { downloadFormat: isDownloadFormat },
+  coverPresentationSettings: { 'coverPresentation.lyrics': isPresentation, 'coverPresentation.video': isPresentation },
+  inspirationSettings: { 'inspiration.style': value => inspirationStyles.includes(value),
+    ...Object.fromEntries(inspirationStyles.map(style => ['inspiration.' + style, isInspirationEffect])) },
+  accentSettings: { accent: isAccent },
+  glowStrengthSettings: { coverGlowStrength: isGlowStrength },
+  playlistSectionSettings: { 'playlistSections.netease': bool, 'playlistSections.qqmusic': bool,
+    'playlistSections.first': value => value === 'netease' || value === 'qqmusic' },
+  typographySettings: { fontWeight: isFontWeight, ...Object.fromEntries(fontPages.map(page => [`pageFonts.${page}`, isPageFont])) } };
 const fields = Object.assign({}, ...Object.values(recordFields));
 const equal = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 export const settingKeys = Object.freeze(Object.keys(fields));
@@ -90,7 +112,15 @@ export function captureSettingsEdits(document, baseline, current, now = Date.now
     const flatEqualizer = key === 'equalizer' && !value.enabled && value.gains.every(gain => gain === 0);
     const implicitDefault = !Object.hasOwn(baseline ?? {}, key) &&
       (key === 'shufflePrevious' && value === 'history' || (key === 'trackDividers' || Object.hasOwn(coverGlowFields, key)) && value === true ||
-        inheritsRefresh || flatEqualizer);
+        key === 'vinylRotation' && value === true || key === 'vinylEffect' && value === 'off' ||
+        key === 'progressMotion' && value === defaultProgressMotion ||
+        key === 'neteaseQuality' && value === 'standard' || key === 'qqMusicQuality' && value === 'auto' ||
+        key === 'downloadFormat' && value === 'm4a' ||
+        key.startsWith('coverPresentation.') && value === defaultCoverPresentation[key.split('.')[1]] ||
+        key.startsWith('inspiration.') && (key === 'inspiration.style' ? value === 'horizontal' : equal(value, defaultEffect)) ||
+        key === 'accent' && value === 'bilibili' || key === 'coverGlowStrength' && value === defaultGlowStrength || key === 'fontWeight' && value === 400 ||
+        key.startsWith('playlistSections.') && defaultPlaylistSections[key.split('.')[1]] === value ||
+        key.startsWith('pageFonts.') && !Object.keys(value).length || inheritsRefresh || flatEqualizer);
     if (baseline === null || implicitDefault) {
       if (!seed || records.has(key)) continue;
     } else if (equal(baseline[key], value)) continue;

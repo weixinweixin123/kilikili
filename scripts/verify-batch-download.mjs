@@ -88,7 +88,7 @@ try {
   assert.equal(await button('全选所有歌曲').isDisabled(), true);
   assert.deepEqual(await page.locator('.track-selection-bar button').evaluateAll(buttons =>
     buttons.map(button => ({ iconOnly: button.textContent.trim() === '', tooltip: Boolean(button.title), icon: Boolean(button.querySelector('svg')) }))),
-    Array.from({ length: 5 }, () => ({ iconOnly: true, tooltip: true, icon: true })), 'all bulk actions use icons with tooltips');
+    Array.from({ length: 6 }, () => ({ iconOnly: true, tooltip: true, icon: true })), 'all bulk actions use icons with tooltips');
   await page.getByRole('textbox', { name: '搜索歌单', exact: true }).fill('');
   assert.equal(await page.locator('tbody tr[aria-selected="true"]').count(), 6, 'select all includes filtered and local tracks');
   await button('下载所选歌曲').click();

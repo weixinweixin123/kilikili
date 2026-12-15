@@ -1,9 +1,9 @@
-const { changedQQMusicPlaylistCounts, isEditableQQMusicDirectory, isReadableQQMusicDirectory, qqMusicPlaylistCountIsStale,
+const { changedQQMusicPlaylistCounts, isEditableQQMusicDirectory, isReadableQQMusicDirectory, qqMusicPlaylistNeedsUpdate,
   queuePendingQQMusicPlaylists, queueUnopenedQQMusicPlaylists, QQ_MUSIC_DIRECTORY_RECHECK_MS, QQ_MUSIC_LIKED_DIRECTORY_ID, qqMusicPlaylistCover, qqMusicPlaylistId,
   readQQMusicDirectoryPages } = require('../shared/qqmusic.mjs');
 const alwaysContinue = () => true;
 const { readJson, writeJson } = require('./library-sync.cjs');
-const { LOGIN_EXPIRED, loginExpiredError } = require('./qqmusic.cjs');
+const { LOGIN_EXPIRED, loginExpiredError, qqMusicAvatar } = require('./qqmusic.cjs');
 const origin = 'https://y.qq.com';
 const api = 'https://c.y.qq.com';
 const validId = value => /^[1-9]\d{0,17}$/.test(String(value)) ? String(value) : '';
@@ -100,6 +100,7 @@ function createQQMusicAccount({ session, BrowserWindow, parent, cacheFilePath, o
   let window, generation = 0, changeTimer;
   let pendingLoginWindow;
   let directory, directoryTask, activeAccount = '', disposed = false, writing = false;
+  let profileRequest;
   let directoryError = '';
   let directoryRecoveryAt = -Infinity;
   let directoryVerifiedAt = -Infinity;
@@ -137,6 +138,7 @@ function createQQMusicAccount({ session, BrowserWindow, parent, cacheFilePath, o
   }
   function change() {
     generation++;
+    profileRequest = undefined;
     directoryVerifiedAt = -Infinity;
     clearTimeout(changeTimer);
     changeTimer = setTimeout(() => {
@@ -165,7 +167,7 @@ function createQQMusicAccount({ session, BrowserWindow, parent, cacheFilePath, o
   async function json(path, parameters) {
     const url = new URL(path, api);
     url.search = new URLSearchParams({ ...parameters, format: 'json' }).toString();
-    const response = await session.fetch(url.href, { credentials: 'include', redirect: 'error',
+    const response = await session.fetch(url.href, { credentials: 'include', redirect: 'error', cache: 'no-store',
       signal: AbortSignal.timeout(12000), headers: { Referer: origin + '/' } });
     if (!response.ok) throw Object.assign(new Error('QQ 音乐账号服务暂不可用，请稍后重试'), { httpStatus: response.status });
     const result = JSON.parse(await response.text(), (key, value, context) =>
@@ -174,9 +176,33 @@ function createQQMusicAccount({ session, BrowserWindow, parent, cacheFilePath, o
     if (result?.code !== 0 || !result.data) throw new Error('QQ 音乐账号数据读取失败，请稍后重试');
     return result.data;
   }
-  async function account() {
+  async function readProfile(id) {
+    const data = await json('/rsc/fcgi-bin/fcg_get_profile_homepage.fcg', {
+      cid: 205360838, ct: 20, userid: id, loginUin: id, reqfrom: 1, platform: 'yqq.json',
+    });
+    const creator = data.creator;
+    if (!creator || (validId(creator.uin) && String(creator.uin) !== id)) return null;
+    const nick = creator.nick || creator.nickname;
+    const name = typeof nick === 'string' ? nick.trim().slice(0, 100) : '';
+    const picture = creator.headpic || creator.avatar;
+    const avatar = typeof picture === 'string' ? qqMusicAvatar(picture.replace(/^(?:http:)?\/\//i, 'https://')) : '';
+    return name || avatar ? { id, name: name || 'QQ 音乐用户', avatar } : null;
+  }
+  // Only display surfaces need profile data. Keep login and write checks local.
+  async function account(details = false) {
     const id = await currentAccount();
-    return { profile: id ? { id, name: '已登录 QQ 音乐', avatar: '' } : null };
+    if (!id) return { profile: null };
+    const fallback = { id, name: 'QQ 音乐用户', avatar: '' };
+    if (details !== true) return { profile: fallback };
+    const revision = generation;
+    if (!profileRequest || Date.now() >= profileRequest.until) {
+      profileRequest = { until: Date.now() + 300000, task: readProfile(id).catch(() => null) };
+    }
+    const request = profileRequest;
+    const profile = await request.task;
+    await assertAccount(id, revision);
+    if (!profile && profileRequest === request) profileRequest = undefined;
+    return { profile: profile ?? fallback };
   }
   async function readDirectory(id) {
     const collected = new Map();
@@ -205,6 +231,7 @@ function createQQMusicAccount({ session, BrowserWindow, parent, cacheFilePath, o
     if (loaded) cacheLoad = Promise.resolve(null);
     if (id !== activeAccount) {
       activeAccount = id;
+      profileRequest = undefined;
       directory = loaded?.directory.accountId === id ? loaded.directory : undefined;
       directoryTask = undefined;
       directoryError = '';
@@ -241,8 +268,8 @@ function createQQMusicAccount({ session, BrowserWindow, parent, cacheFilePath, o
     await currentAccount();
     onChange?.();
   }
-  async function readAccountPlaylist(id, owner, revision, includeReferences = false, shouldContinue = alwaysContinue, isStale) {
-    try { return await lookupPlaylist(id, owner, includeReferences, isStale); }
+  async function readAccountPlaylist(id, owner, revision, includeReferences = false, shouldContinue = alwaysContinue, isStale, verifyMembers = false) {
+    try { return await lookupPlaylist(id, owner, includeReferences, isStale, verifyMembers); }
     catch (error) {
       if (error.code === LOGIN_EXPIRED) await expireAccount(owner.accountId, revision, shouldContinue);
       throw error;
@@ -401,19 +428,28 @@ function createQQMusicAccount({ session, BrowserWindow, parent, cacheFilePath, o
       const sourceDir = sourceEntry.dirId, targetDir = targetEntry?.dirId;
       let songsByUrl = new Map();
       const inputs = [...new Set(urls)];
-      async function readTracks(playlistId, dirId, includeReferences = false) {
+      async function readTracks(playlistId, dirId, includeReferences = false, expectedCount) {
         await assertAccount(accountId, revision);
-        const result = await readAccountPlaylist(playlistId, { accountId, dirId }, revision, includeReferences);
+        const verifyMembers = !cleanup && expectedCount !== undefined && isEditableQQMusicDirectory(dirId);
+        const result = await readAccountPlaylist(playlistId, { accountId, dirId }, revision, includeReferences || verifyMembers,
+          alwaysContinue, verifyMembers ? count => count < expectedCount : undefined, verifyMembers);
         await assertAccount(accountId, revision);
-        if (result.id !== 'qqmusic-' + playlistId || result.partial) {
+        const verifiedSubset = verifyMembers && result.tracks.length < expectedCount && result.songReferences?.size > 0;
+        if (result.id !== 'qqmusic-' + playlistId || result.partial && !verifiedSubset) {
           throw new Error('QQ 音乐歌单未完整读取，请刷新后重试');
         }
         return { urls: new Set(result.tracks.map(track => track.url)), tracks: result.tracks, songReferences: result.songReferences };
       }
-      const source = await readTracks(id, sourceDir, operation !== 'add');
+      const source = await readTracks(id, sourceDir, operation !== 'add', sourceEntry.count);
       const sourceTracks = source.urls;
+      const incompleteSource = sourceTracks.size < sourceEntry.count;
       if (sourceDir === QQ_MUSIC_LIKED_DIRECTORY_ID && sourceTracks.size !== sourceEntry.count) {
         throw new Error('QQ 音乐未完整读取「我喜欢」，请刷新后重试');
+      }
+      if (incompleteSource && cleanup) throw new Error('QQ 音乐歌单未完整读取，请刷新后重试');
+      if (operation !== 'add' && incompleteSource &&
+          inputs.some(url => !sourceTracks.has(url) || !source.songReferences?.has(url))) {
+        throw new Error('QQ 音乐暂时无法核实所选歌曲，原歌单已保留，请刷新后重试');
       }
       if (cleanup) {
         const checked = await checkTracks(inputs, source.tracks.filter(track => inputs.includes(track.url)));
@@ -438,7 +474,6 @@ function createQQMusicAccount({ session, BrowserWindow, parent, cacheFilePath, o
       if (operation !== 'add' && selected.some(url => !sourceTracks.has(url))) {
         throw new Error('部分歌曲已不在原歌单中，请刷新后重新选择');
       }
-      let stage = 'target';
       const attempted = new Set();
       async function write(playlistId, dirId, method, list) {
         for (let offset = 0; offset < list.length; offset += TRACK_WRITE_BATCH_SIZE) {
@@ -458,39 +493,54 @@ function createQQMusicAccount({ session, BrowserWindow, parent, cacheFilePath, o
       try {
         if (operation !== 'del') {
           const destination = operation === 'move' ? target : id;
-          const before = operation === 'move' ? (await readTracks(target, targetDir)).urls : sourceTracks;
+          const before = operation === 'move' ? (await readTracks(target, targetDir, false, targetEntry.count)).urls : sourceTracks;
           if (targetDir === QQ_MUSIC_LIKED_DIRECTORY_ID && before.size !== targetEntry.count) {
             throw new Error('QQ 音乐未完整读取目标「我喜欢」，请刷新后重试');
           }
           const missing = selected.filter(url => !before.has(url));
-          if (before.size + missing.length > 10000) throw new Error('目标 QQ 音乐歌单已达到 10000 首上限');
+          const destinationCount = (targetEntry ?? sourceEntry).count;
+          if (Math.max(before.size, destinationCount ?? 0) + missing.length > 10000) throw new Error('目标 QQ 音乐歌单已达到 10000 首上限');
           await write(destination, operation === 'move' ? targetDir : sourceDir, 'AddSonglist', missing);
-          const after = missing.length ? (await readTracks(destination, operation === 'move' ? targetDir : sourceDir)).urls : before;
+          const after = missing.length ? (await readTracks(destination, operation === 'move' ? targetDir : sourceDir,
+            false, destinationCount === undefined ? undefined : destinationCount + missing.length)).urls : before;
           if (selected.some(url => !after.has(url))) throw new Error('未能确认目标歌单包含所选歌曲');
         }
         if (operation !== 'add') {
-          stage = 'source';
           const current = await readOwnership();
           if (current.source.dirId !== sourceDir || operation === 'move' && current.destination?.dirId !== targetDir) {
             throw new Error('QQ 音乐歌单归属已变化');
           }
+          if (incompleteSource) {
+            const fresh = await readTracks(id, sourceDir, true, current.source.count);
+            if (selected.some(url => {
+              const before = songsByUrl.get(url), latest = fresh.songReferences?.get(url);
+              return !fresh.urls.has(url) || !latest || before.songId !== latest.songId || before.songType !== latest.songType;
+            })) throw new Error('QQ 音乐所选曲目已变化，原歌单已保留');
+          }
           await write(id, sourceDir, 'DelSonglist', selected);
-          const after = await readTracks(id, sourceDir);
+          const after = await readTracks(id, sourceDir, false,
+            sourceEntry.count === undefined ? undefined : Math.max(0, sourceEntry.count - selected.length));
           if (selected.some(url => after.urls.has(url))) throw new Error('未能确认原歌单已移除所选歌曲');
-          if (sourceDir === QQ_MUSIC_LIKED_DIRECTORY_ID) {
-            const removed = new Set(selected);
-            if ([...sourceTracks].some(url => !removed.has(url) && !after.urls.has(url)) ||
-                !after.urls.size && (await readOwnership()).source.count !== 0) {
-              throw new Error('QQ 音乐未返回完整的「我喜欢」，请刷新后核对');
-            }
+          if ([...sourceTracks].some(url => !songsByUrl.has(url) && !after.urls.has(url))) {
+            throw new Error('QQ 音乐未能确认原歌单的其他歌曲，请刷新后核对');
+          }
+          if (!after.urls.size && (incompleteSource || sourceDir === QQ_MUSIC_LIKED_DIRECTORY_ID) &&
+              (await readOwnership()).source.count !== 0) {
+            throw new Error('QQ 音乐未返回完整的歌单，请刷新后核对');
+          }
+          // A stale directory may keep serving the previous full snapshot.
+          // Exclude only verified removals from that fallback, never other missing rows.
+          const cached = playlists.get(id);
+          if (cached && revision === generation && activeAccount === accountId) {
+            playlists.set(id, { ...cached, tracks: cached.tracks.filter(track => !songsByUrl.has(track.url)) });
           }
         }
         return cleanup ? { count: selected.length } : {};
       } catch (error) {
         if (!attempted.size) throw error;
-        if (operation === 'move') return { warning: stage === 'target'
-          ? '目标歌单的加入结果未确认，原歌单已保留。请先刷新两个歌单。'
-          : '已确认歌曲在目标歌单中，原歌单的移除结果未确认。请先刷新两个歌单。' };
+        if (operation === 'move') return { warning: attempted.has(id)
+          ? '已确认歌曲在目标歌单中，原歌单的移除结果未确认。请先刷新两个歌单。'
+          : '未能完成移动，原歌单已保留。请先刷新两个歌单。' };
         return { warning: 'QQ 音乐尚未确认修改结果，请先刷新歌单再核对。' };
       } finally {
         for (const playlistId of attempted) {
@@ -623,12 +673,12 @@ function createQQMusicAccount({ session, BrowserWindow, parent, cacheFilePath, o
       try {
         result = await readAccountPlaylist(id, { accountId, dirId: entry.dirId }, revision, false,
           () => [...consumers.keys()].some(continueReading => continueReading()),
-          count => !count && entry.count > 0 || stale && qqMusicPlaylistCountIsStale(entry.count, count, cached?.tracks.length));
+          count => qqMusicPlaylistNeedsUpdate(entry.count, count, cached?.tracks.length, stale));
       } catch (error) {
         if (error.code === LOGIN_EXPIRED) throw error;
         await assertAccount(accountId, revision);
         const latest = directory?.items.find(item => item.id === id);
-        if (!force && stale && cached && latest?.dirId === entry.dirId && playlistTasks.get(id) === task) {
+        if (!force && stale && cached?.tracks.length && latest?.dirId === entry.dirId && playlistTasks.get(id) === task) {
           return withDirectoryName({ ...cached, partial: true }, latest);
         }
         if (latest?.dirId === entry.dirId && playlistTasks.get(id) === task &&
@@ -646,7 +696,7 @@ function createQQMusicAccount({ session, BrowserWindow, parent, cacheFilePath, o
       if (!latest || latest.dirId !== entry.dirId) throw new Error('QQ 音乐歌单已变化，请刷新后重试');
       if (result.id !== `qqmusic-${id}`) throw new Error('QQ 音乐返回了其他歌单');
       if (latest.count > 0 && !result.tracks.length) {
-        if (!cached || cached.partial) {
+        if (!cached?.tracks.length || cached.partial) {
           const { incompleteBindingCollection } = await import('../shared/playlist-bindings.mjs');
           throw incompleteBindingCollection('QQ 音乐歌单未完整读取，请稍后重试');
         }
@@ -654,13 +704,13 @@ function createQQMusicAccount({ session, BrowserWindow, parent, cacheFilePath, o
       }
       // Directory and song responses can reflect different upstream snapshots.
       const countChanged = stale || latest.count !== entry.count;
-      if (countChanged && qqMusicPlaylistCountIsStale(latest.count, result.tracks.length, cached?.tracks.length)) {
+      if (qqMusicPlaylistNeedsUpdate(latest.count, result.tracks.length, cached?.tracks.length, countChanged)) {
         result = { ...result, partial: true };
       }
       const retain = activeConsumers.some(([, consumer]) => !consumer.opportunistic);
       if (result.partial) {
         if (retain || stale) stalePlaylists.add(id);
-        result = withDirectoryName(cached ? { ...cached, partial: true } : result, latest);
+        result = withDirectoryName(cached?.tracks.length ? { ...cached, partial: true } : result, latest);
         scheduleCacheSave();
       } else {
         result = withDirectoryName(result, latest);
@@ -753,12 +803,28 @@ function createQQMusicAccount({ session, BrowserWindow, parent, cacheFilePath, o
       return saveQQMusicPlaylist(current, result);
     });
   }
+  async function refreshPlaylist(accountId, id, shouldContinue = alwaysContinue) {
+    // Update the directory before a user-initiated read. The new song count may
+    // already be visible when a newly-created playlist was cached as empty.
+    const revision = generation;
+    await assertAccount(accountId, revision);
+    try {
+      await collections(true, shouldContinue);
+    } catch (error) {
+      if (error.code === LOGIN_EXPIRED || [401, 403, 429].includes(error.httpStatus) ||
+          directory?.accountId !== accountId || !directory.items.some(entry => entry.id === id)) throw error;
+    }
+    if (!shouldContinue()) return null;
+    await assertAccount(accountId, revision);
+    return playlist(accountId, id, true, shouldContinue);
+  }
   async function refresh(shouldContinue = alwaysContinue, onRefreshed, sourceIds = [], onDirectoryReady, scanUnopened) {
     const previous = await currentAccount();
     if (!shouldContinue()) return false;
     let directoryRefreshed = true;
     const current = await collections(true, shouldContinue).catch(error => {
-      if (error.code === LOGIN_EXPIRED || !directory || directory.accountId !== previous) throw error;
+      if (error.code === LOGIN_EXPIRED || [401, 403, 429].includes(error.httpStatus) ||
+          !directory || directory.accountId !== previous) throw error;
       directoryRefreshed = false;
       return directory;
     });
@@ -853,7 +919,7 @@ function createQQMusicAccount({ session, BrowserWindow, parent, cacheFilePath, o
     cachedDirectory() {
       return publicDirectory(directory ?? { accountId: activeAccount, items: [] }, directoryError || 'QQ 音乐歌单目录暂不可用，请重试');
     },
-    managePlaylist, changeTracks, reorderTracks, playlist, readSourcePlaylist, followPlaylist, refresh, login,
+    managePlaylist, changeTracks, reorderTracks, playlist, refreshPlaylist, readSourcePlaylist, followPlaylist, refresh, login,
     isAccountPlaylist: id => directory?.items.some(entry => entry.id === id),
     guardSourceSnapshot() {
       const revision = generation;

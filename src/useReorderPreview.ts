@@ -8,6 +8,8 @@ interface Options {
   dragging: string;
   enabled: boolean;
   tile?: boolean;
+  /** Fraction of the row height where the pointer grabbed a vertical list item. */
+  verticalGrab?: number;
   windowRows?: readonly { index: number }[];
   context: string;
   type: string;
@@ -31,7 +33,7 @@ export function useReorderPreview(options: Options) {
   useLayoutEffect(() => {
     if (committing.current) return;
     cleanup.current();
-    const { root, dragging, enabled, tile, type } = live.current;
+    const { root, dragging, enabled, tile, type, verticalGrab } = live.current;
     const container = root.current;
     if (!enabled || !dragging || !container) return;
     const eventRoot = container.tagName === 'TBODY' ? container.closest('table')! : container;
@@ -53,10 +55,12 @@ export function useReorderPreview(options: Options) {
     const sourceIndex = slots.findIndex(slot => slot.id === dragging);
     if (sourceIndex < 0) return;
     const source = slots[sourceIndex];
+    const moving = verticalGrab === undefined ? null : nodes[sourceIndex];
     let lastTarget: ReturnType<typeof previewTarget> = null;
     let timer: ReturnType<typeof setTimeout> | undefined, disposed = false;
     const restore = (immediate = false) => {
       if (timer) clearTimeout(timer);
+      moving?.removeAttribute('data-follow-y');
       for (const node of nodes) {
         if (immediate) node.classList.remove('reorder-motion-item');
         node.style.removeProperty('transform');
@@ -66,18 +70,27 @@ export function useReorderPreview(options: Options) {
       lastTarget = null;
       if (!immediate) timer = setTimeout(() => nodes.forEach(node => node.classList.remove('reorder-motion-item')), 200);
     };
-    const targetAt = (event: DragEvent) => {
-      const bounds = container.getBoundingClientRect();
+    const targetAt = (event: DragEvent, bounds = container.getBoundingClientRect()) => {
       if (event.clientY < bounds.top || event.clientY > bounds.bottom || event.clientX < bounds.left || event.clientX > bounds.right) return null;
       return previewTarget(slots, (event.clientX - bounds.left) / scale + container.scrollLeft,
         (event.clientY - bounds.top) / scale + container.scrollTop, Boolean(tile));
     };
+    let landingY = 0;
     const over = (event: DragEvent) => {
       if (committing.current || !event.dataTransfer?.types.includes(type) ||
           (event.target as Element).closest('[data-reorder-excluded]')) return;
       event.preventDefault(); event.stopPropagation(); event.dataTransfer.dropEffect = 'move';
-      const target = targetAt(event);
-      if (!target || (lastTarget?.id === target.id && lastTarget.after === target.after)) return;
+      const bounds = container.getBoundingClientRect();
+      const target = targetAt(event, bounds);
+      if (!target) return;
+      // Follow the pointer even inside one slot. Only the neighbours snap to slots.
+      if (moving && verticalGrab !== undefined) {
+        const top = (event.clientY - bounds.top) / scale - source.height * verticalGrab;
+        const y = Math.max(0, Math.min(top, bounds.height / scale - source.height));
+        moving.dataset.followY = 'true';
+        moving.style.transform = `translateY(${y + container.scrollTop - source.y}px)`;
+      }
+      if (lastTarget?.id === target.id && lastTarget.after === target.after) return;
       lastTarget = target;
       if (timer) clearTimeout(timer);
       container.dataset.reorderPreview = 'true';
@@ -92,7 +105,7 @@ export function useReorderPreview(options: Options) {
         let x = 0, y = 0;
         if (!live.current.windowRows) {
           const slot = positions.get(node.dataset.reorderKey!)!;
-          x = slot.x - slots[index].x;
+          if (!moving) x = slot.x - slots[index].x;
           y = slot.y - slots[index].y;
         } else if (index === sourceIndex && targetIndex !== sourceIndex) {
           y = destination.y - source.y + (target.after ? destination.height : 0)
@@ -100,7 +113,8 @@ export function useReorderPreview(options: Options) {
         } else if (index > sourceIndex && index < insertion) y = -source.height;
         else if (index < sourceIndex && index >= insertion) y = source.height;
         node.classList.add('reorder-motion-item');
-        node.style.transform = `translate(${x}px, ${y}px)`;
+        if (node === moving) landingY = y;
+        else node.style.transform = `translate(${x}px, ${y}px)`;
         node.dataset.reorderShift = String(Boolean(x || y));
       });
     };
@@ -115,6 +129,10 @@ export function useReorderPreview(options: Options) {
         restore(); live.current.onFinish(); return;
       }
       committing.current = true;
+      if (moving) {
+        moving.removeAttribute('data-follow-y');
+        moving.style.transform = `translateY(${landingY}px)`;
+      }
       const revision = generation.current;
       // Retain the placeholder until React commits the actual order (or the remote write fails).
       void Promise.resolve().then(() => live.current.onReorder(dragging, target.id, target.after)).finally(() => {

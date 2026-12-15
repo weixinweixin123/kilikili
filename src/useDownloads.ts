@@ -1,11 +1,14 @@
-import { useEffect, useRef, useState } from 'react';
+import type { DownloadFormat } from '../shared/download-format.mjs';
+import { createContext, useEffect, useRef, useState } from 'react';
 import { isWebVideoTrack } from '../shared/library.mjs';
 import type { VideoTrack } from '../shared/library.mjs';
 import type { AudioCacheStats, AudioDownloadProgress } from './types';
 
 const bridge = window.shengban;
 
-export function useDownloads(inform: (message: string) => void, fail: (error: unknown) => void) {
+export const RevealAudio = createContext<((track: VideoTrack) => void) | null>(null);
+
+export function useDownloads(format: DownloadFormat, inform: (message: string) => void, fail: (error: unknown) => void) {
   const [audioDownload, setAudioDownload] = useState<(AudioDownloadProgress & { title: string; canceling?: boolean; queue?: { index: number; total: number } }) | null>(null);
   const downloadId = useRef('');
   const downloadCanceled = useRef(false);
@@ -55,7 +58,7 @@ export function useDownloads(inform: (message: string) => void, fail: (error: un
       setAudioDownload({ id, title: track.title, phase: 'resolving', received: 0, total: 0,
         ...(pending.length > 1 ? { queue: { index: index + 1, total: pending.length } } : {}) });
       try {
-        const result = await bridge.downloadAudio({ id, url: track.url, title: track.title });
+        const result = await bridge.downloadAudio({ id, format, url: track.url, title: track.title });
         if (result.canceled) { canceled = true; break; }
         completed++;
         setDownloadedUrls(previous => new Set(previous).add(track.url));

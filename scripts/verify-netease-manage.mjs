@@ -252,13 +252,13 @@ try {
   await page.waitForFunction(() => !document.querySelector('[data-reorder-preview], [data-reorder-shift]'));
   assert.deepEqual((await firstIds()).slice(0, 3), [2, 3, 1], 'failed reorder preserves server order');
   await app.evaluate(() => { globalThis.cloudManageQA.failReorder = false; });
-  await button('网易云下一页').click(); await row(51).waitFor(); await waitReady();
+  await button('网易云歌曲下一页').click(); await row(51).waitFor(); await waitReady();
   await menu(51, '上移'); await waitReady();
   assert.equal((await app.evaluate(() => globalThis.cloudManageQA.tracks['99'])).length, 66);
   assert.equal((await app.evaluate(() => globalThis.cloudManageQA.tracks['99']))[49], 51);
   assert.equal(await row(50).count(), 1, 'cross-page move brings previous-page boundary song into this page');
   await capture('cross-page-order');
-  await button('网易云上一页').click(); await row(2).waitFor(); await waitReady();
+  await button('网易云歌曲上一页').click(); await row(2).waitFor(); await waitReady();
   await menu(2, '移动到网易云歌单');
   const target = dialog().getByRole('combobox', { name: '目标网易云歌单' });
   await target.locator('option[value="100"]').waitFor({ state: 'attached' });
@@ -359,7 +359,7 @@ try {
   await waitReady();
   await collectionButton('101').focus(); await page.keyboard.press('Shift+F10');
   await page.getByRole('menuitem', { name: '删除网易云歌单', exact: true }).click();
-  await dialog().getByText(/真正的网易云歌单/).waitFor();
+  await dialog().getByText('确认从你的网易云账号删除「侧栏改名」？').waitFor();
   await capture('delete-playlist');
   const deletes = await app.evaluate(() => globalThis.cloudManageQA.writes.filter(write => write.operation === 'delete').length);
   await dialog().getByRole('button', { name: '取消', exact: true }).click();
@@ -372,7 +372,10 @@ try {
   assert.equal(await button('删除歌单').count(), 0);
   assert.equal(await button('重命名歌单').count(), 0);
   await collectionButton('98').click({ button: 'right' });
-  assert.equal(await page.getByRole('menu', { name: '网易云歌单操作' }).count(), 0);
+  const systemMenu = page.getByRole('menu', { name: '网易云歌单操作' });
+  await systemMenu.getByRole('menuitem', { name: '上移歌单' }).waitFor();
+  assert.equal(await systemMenu.getByRole('menuitem', { name: /删除|重命名/ }).count(), 0);
+  await page.keyboard.press('Escape');
   await collectionButton('97').click(); await row(91).waitFor();
   assert.equal(await button('删除歌单').count(), 0);
   await button('歌曲操作：管理测试 91').click();
@@ -396,7 +399,10 @@ try {
   await button('删除歌单').click();
   await dialog().getByRole('button', { name: '确认删除', exact: true }).click();
   await dialog().waitFor({ state: 'hidden' }); await collectionButton('99').waitFor({ state: 'hidden' });
-  await page.waitForFunction(() => document.querySelector('.netease-tracks [data-track-url="kilikili-netease:90"], .netease-tracks [data-track-url="kilikili-netease:91"]'));
+  // The earlier drag placed 100 first. Deleting the active playlist should open that list.
+  await page.waitForFunction(() => document.querySelector('[data-collection-id="100"][aria-current="page"]'));
+  await row(2).waitFor();
+  assert.deepEqual(await firstIds(), await app.evaluate(() => globalThis.cloudManageQA.tracks['100']));
   assert.equal(await page.getByRole('heading', { name: '云端改名验证', exact: true }).count(), 0);
   const after = await media();
   assert.ok(after && !after.paused && after.time >= before.time && after.src === before.src);

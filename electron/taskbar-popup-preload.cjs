@@ -6,6 +6,7 @@ contextBridge.exposeInMainWorld('kilikiliTaskbar', {
   setDetached: value => ipcRenderer.invoke('taskbar-popup:detach', value),
   setWidget: value => ipcRenderer.invoke('taskbar-popup:widget', value),
   loadLyrics: (sourceKey, songId) => ipcRenderer.invoke('taskbar-popup:lyrics', sourceKey, songId),
+  publishLevels: (sourceKey, levels) => ipcRenderer.send('taskbar-popup:levels', sourceKey, levels),
   startSpectrum: (sourceKey, id) => ipcRenderer.invoke('taskbar-popup:spectrum', sourceKey, id),
   interacting: value => ipcRenderer.send('taskbar-popup:interacting', value === true),
   hide: () => ipcRenderer.send('taskbar-popup:hide'),
