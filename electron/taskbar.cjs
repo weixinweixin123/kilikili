@@ -38,6 +38,8 @@ function normalizeTaskbarState(input) {
     canNext: state.canNext === true,
     canCollect: state.canCollect === true,
     locked: state.locked === true,
+    ...(Number.isInteger(state.musicMotionStrength) && state.musicMotionStrength >= 0 && state.musicMotionStrength <= 250
+      ? { musicMotionStrength: state.musicMotionStrength } : {}),
     ...(state.progressSpectrum === true ? { progressSpectrum: true } : {}),
     ...(state.loading === true ? { loading: true } : {}),
     artist: typeof state.artist === 'string' ? state.artist.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 300) : '',

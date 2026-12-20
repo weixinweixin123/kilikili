@@ -3,6 +3,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import settingsIpc from '../electron/settings-ipc.cjs';
 import { normalizeCoverGlow } from '../shared/cover-glow.mjs';
+import { defaultLyricAppearance } from '../shared/lyric-appearance.mjs';
+import { defaultWallpaperTheme } from '../shared/wallpaper-theme.mjs';
+import { defaultPageShortcuts } from '../shared/page-shortcuts.mjs';
 
 test('desktop startup reads interface settings once and sends only the renderer preferences', async () => {
   const handlers = new Map();
@@ -14,7 +17,12 @@ test('desktop startup reads interface settings once and sends only the renderer 
     playlistIconButtons: true, neteaseFullPlaylist: true, shufflePlaylistTracks: true,
     trackIndicators: { source: false, download: true }, selectOnTrackLocate: true, reorderAnimation: false,
     trackHoverStyle: 'bounce', recentPlaylistsFirst: true, skipUnavailable: true, wheelControls: false,
-    shufflePrevious: 'random', vinylRotation: false, vinylEffect: 'wave', progressMotion: 'pulse', playlistScrollbar: 'auto', trackDividers: false, coverGlow: normalizeCoverGlow({ study: false }),
+    shufflePrevious: 'random', vinylRotation: false, vinylThickness: 32, musicMotionStrength: 175, vinylEffect: 'wave', progressMotion: 'pulse', playlistScrollbar: 'auto', trackDividers: false, coverGlow: normalizeCoverGlow({ study: false }),
+    studyVoices: { ja: 'warm', en: 'bright' },
+    lyricLayout: 'spotlight',
+    lyricAppearance: { ...defaultLyricAppearance, style: 'custom', blur: 11 },
+    wallpaperTheme: { ...defaultWallpaperTheme, enabled: true },
+    pageShortcuts: defaultPageShortcuts,
     neteaseQuality: 'hires', qqMusicQuality: 'exhigh',
     downloadFormat: 'mp3', coverPresentation: { lyrics: 'stage', video: 'screen' }, coverGlowStrength: 0, accent: 'qqmusic', inspiration: normalizeInspiration(null),
   };
@@ -24,7 +32,7 @@ test('desktop startup reads interface settings once and sends only the renderer 
     ui: {
       snapshot: async () => {
         reads++;
-        return { ...expectedUi, downloadsDirectory: 'C:\\local', taskbarHiddenPlaylists: ['favorites'] };
+        return { ...expectedUi, downloadsDirectory: 'C:\\local', taskbarHiddenPlaylists: ['favorites'], wallpaperEngineDirectory: 'D:\\SteamLibrary' };
       },
     },
     audio: {}, shortcuts: {}, runtime: { appearance: () => appearance },
@@ -35,7 +43,14 @@ test('desktop startup reads interface settings once and sends only the renderer 
   assert.equal(handlers.get('ui-settings:qqmusic-quality:save').options.syncSettings, true);
   assert.equal(handlers.get('ui-settings:cover-presentation:save').options.syncSettings, true);
   assert.equal(handlers.get('ui-settings:font-scale:save').options.syncSettings, true);
+  assert.equal(handlers.get('ui-settings:page-shortcuts:save').options.syncSettings, true);
   assert.equal(handlers.get('ui-settings:track-hover-style:save').options.syncSettings, true);
+  assert.equal(handlers.get('ui-settings:music-motion-strength:save').options.syncSettings, true);
+  assert.equal(handlers.get('ui-settings:lyric-layout:save').options.syncSettings, true);
+  assert.equal(handlers.get('ui-settings:lyric-appearance:save').options.syncSettings, true);
+  assert.equal(handlers.get('ui-settings:wallpaper-theme:save').options.syncSettings, true);
+  assert.equal(handlers.get('ui-settings:study-voices:save').options.syncSettings, true);
+  assert.equal(handlers.get('ui-settings:vinyl-thickness:save').options.syncSettings, true);
   assert.equal(handlers.get('ui-settings:vinyl-effect:save').options.syncSettings, true);
   assert.equal(handlers.get('ui-settings:vinyl-rotation:save').options.syncSettings, true);
   assert.equal(handlers.get('ui-settings:progress-motion:save').options.syncSettings, true);

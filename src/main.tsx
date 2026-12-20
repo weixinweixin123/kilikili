@@ -5,6 +5,7 @@ import { applyFonts } from './page-fonts';
 import { loadStartupSettings } from './startup-settings';
 import './styles.css';
 import './album.css';
+import './wallpaper.css';
 
 async function mount() {
   const root = ReactDOM.createRoot(document.getElementById('root')!);

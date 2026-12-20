@@ -80,8 +80,9 @@ try {
   const search = page.getByRole('searchbox', { name: '搜索设置', exact: true });
   const groups = page.locator('.settings-group:visible');
   const rows = page.locator('.settings-row:visible');
-  await page.getByRole('slider', { name: '悬浮窗出现延时', exact: true }).waitFor({ state: 'visible' });
-  await page.waitForFunction(() => !document.querySelector('[aria-label="悬浮窗出现延时"]').disabled);
+  const followWindows = page.getByRole('switch', { name: '悬停时机跟随 Windows', exact: true });
+  await page.waitForFunction(() => document.querySelector('[aria-label="悬停时机跟随 Windows"]')?.disabled === false);
+  assert.equal(await followWindows.getAttribute('aria-checked'), 'true');
   await page.waitForFunction(() => !document.querySelector('[aria-label="优先使用本地音乐"]').disabled);
   const initialRows = await rows.count();
   assert.equal(await groups.count(), 11);
@@ -259,11 +260,18 @@ try {
   });
   const showDelay = page.getByRole('slider', { name: '悬浮窗出现延时', exact: true });
   const hideDelay = page.getByRole('slider', { name: '悬浮窗移开后消失延时', exact: true });
+  assert.equal(await showDelay.count(), 0);
+  await followWindows.click();
   await showDelay.fill('400');
   await hideDelay.fill('1200');
-  await page.waitForFunction(async () => {
-    const timing = await window.shengban.loadPopupTiming();
-    return timing.showDelay === 400 && timing.hideDelay === 1200;
+  await page.evaluate(async () => {
+    const deadline = Date.now() + 5000;
+    while (Date.now() < deadline) {
+      const timing = await window.shengban.loadPopupTiming();
+      if (timing.followWindows === false && timing.showDelay === 400 && timing.hideDelay === 1200) return;
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    throw new Error('Custom taskbar popup delays were not saved');
   });
   const popupSwitch = page.getByRole('switch', { name: '启用任务栏悬浮窗', exact: true });
   assert.equal(await popupSwitch.getAttribute('aria-checked'), 'true');

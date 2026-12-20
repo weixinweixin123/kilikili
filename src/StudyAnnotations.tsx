@@ -1,13 +1,14 @@
-import { FieldSelect } from './FieldSelect';
 import { useState } from 'react';
 import { toHiragana, toRomaji } from 'wanakana';
-import { ChevronDown, ChevronUp, Minus, Plus, StickyNote, Wind, X } from 'lucide-react';
+import { ChevronDown, ChevronUp, Minus, StickyNote, Wind, X } from 'lucide-react';
+import { phraseMarkKind, phraseMarkPattern, stripPhraseMarks } from '../shared/study-phrasing.mjs';
 
 const noteKinds = { 换气: Wind, 重音: ChevronUp, 拖音: Minus, 笔记: StickyNote };
 type NoteKind = keyof typeof noteKinds;
 export type StudyNote = { kind: NoteKind; text: string };
 export type WordEdit = { hiragana?: string; romanized?: string; notes?: StudyNote[] };
 export type WordTarget = { key: string; text: string; kana?: string; romaji?: string };
+export type StudyEditMode = 'notes';
 
 export function savedNotes(notes: StudyNote[]) {
   return notes.map(note => ({ ...note, text: note.text.trim() }))
@@ -24,35 +25,24 @@ export function StudyNotes({ notes, onEdit, compact = false }: {
       const label = [kind, text].filter(Boolean).join(' · ');
       return <button key={index} className="study-note" data-kind={kind} title={label}
         aria-label={`编辑${label}`} onClick={onEdit}>
-        <Icon size={14} />{!compact && <span>{text || kind}</span>}
+        <Icon size={14} />{!compact && text && <span>{text}</span>}
       </button>;
     })}
   </span>;
 }
 
-export function StudyNoteFields({ notes, onChange }: { notes: StudyNote[]; onChange(notes: StudyNote[]): void }) {
+export function StudyNoteFields({ notes, onChange }: {
+  notes: StudyNote[]; onChange(notes: StudyNote[]): void;
+}) {
   function move(index: number, target: number) {
     const next = notes.slice();
     next.splice(target, 0, ...next.splice(index, 1));
     onChange(next);
   }
+  if (!notes.length) return null;
   return <section className="study-note-fields" aria-label="练唱注释">
-    <div className="study-note-tools">
-      {(Object.keys(noteKinds) as NoteKind[]).map(kind => {
-        const Icon = noteKinds[kind];
-        return <button key={kind} type="button" data-kind={kind} className="study-note"
-          onClick={() => onChange([...notes, { kind, text: '' }])} aria-label={`添加${kind}`}>
-          <Icon size={15} />{kind}<Plus size={11} />
-        </button>;
-      })}
-    </div>
     {notes.map((note, index) => <div key={index} className="study-note-row" data-kind={note.kind}>
-      <FieldSelect aria-label={`注释类型 ${index + 1}`} value={note.kind} onChange={event => {
-        const kind = event.target.value as NoteKind;
-        onChange(notes.map((item, position) => position === index ? { ...item, kind } : item));
-      }}>
-        {Object.keys(noteKinds).map(kind => <option key={kind}>{kind}</option>)}
-      </FieldSelect>
+      {note.kind !== '笔记' && <span className="study-note-kind">{note.kind}</span>}
       <label>
         <textarea aria-label={`${note.kind}注释 ${index + 1}`} rows={note.kind === '笔记' ? 2 : 1}
           placeholder={note.kind === '笔记' ? '写下自己的提示' : '可补充位置、拍数等'} maxLength={6000}
@@ -77,18 +67,21 @@ export function StudyWordForm({ target, initial, onSave, onClose }: {
   const originalKana = target.kana ?? '';
   const [kana, setKana] = useState(initial?.hiragana ?? originalKana);
   const [romaji, setRomaji] = useState(initial?.romanized ?? target.romaji ?? '');
-  const [notes, setNotes] = useState(initial?.notes ?? []);
+  const [notes, setNotes] = useState<StudyNote[]>(() =>
+    initial?.notes?.length ? initial.notes : [{ kind: '笔记', text: '' }]);
   const [error, setError] = useState('');
   function updateKana(value: string) {
     setError('');
     setKana(value);
-    setRomaji(value === target.kana ? target.romaji || '' : value.split('｜').map(part => toRomaji(part)).join('｜'));
+    setRomaji(value === target.kana ? target.romaji || '' :
+      value.split(phraseMarkPattern).map(part => phraseMarkKind(part) ? part : toRomaji(part)).join(''));
   }
   function save() {
     const next: WordEdit = {};
     if (target.kana !== undefined && kana.trim() !== originalKana) {
       const reading = toHiragana(kana.trim(), { passRomaji: true });
-      if (!/^[\p{Script=Hiragana}ー｜]+$/u.test(reading) || !/\p{Script=Hiragana}/u.test(reading)) {
+      const plain = stripPhraseMarks(reading);
+      if (!/^[\p{Script=Hiragana}ー]+$/u.test(plain) || !/\p{Script=Hiragana}/u.test(plain)) {
         setError('请用假名填写唱法，可用「｜」标记停顿');
         return;
       }

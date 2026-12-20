@@ -238,6 +238,8 @@ export function checkedSyncDocument(value) {
     ...(value.playlistBindings === undefined ? {} : { playlistBindings: checkedBindingRecords(value.playlistBindings, value.clock) }),
     ...(value.settings === undefined ? {} : { settings: checkedSettingsRecords(value.settings, value.clock, uuid) }),
     ...(value.extraSettings === undefined ? {} : { extraSettings: checkedSettingsRecords(value.extraSettings, value.clock, uuid, 'extraSettings') }),
+    ...(value.popupHoverSettings === undefined ? {} : { popupHoverSettings: checkedSettingsRecords(value.popupHoverSettings, value.clock, uuid, 'popupHoverSettings') }),
+    ...(value.pageShortcutSettings === undefined ? {} : { pageShortcutSettings: checkedSettingsRecords(value.pageShortcutSettings, value.clock, uuid, 'pageShortcutSettings') }),
     ...(value.playbackSettings === undefined ? {} : { playbackSettings: checkedSettingsRecords(value.playbackSettings, value.clock, uuid, 'playbackSettings') }),
     ...(value.onlinePlaylistSettings === undefined ? {} : { onlinePlaylistSettings: checkedSettingsRecords(value.onlinePlaylistSettings, value.clock, uuid, 'onlinePlaylistSettings') }),
     ...(value.audioSettings === undefined ? {} : { audioSettings: checkedSettingsRecords(value.audioSettings, value.clock, uuid, 'audioSettings') }),
@@ -245,6 +247,12 @@ export function checkedSyncDocument(value) {
     ...(value.trackListSettings === undefined ? {} : { trackListSettings: checkedSettingsRecords(value.trackListSettings, value.clock, uuid, 'trackListSettings') }),
     ...(value.coverGlowSettings === undefined ? {} : { coverGlowSettings: checkedSettingsRecords(value.coverGlowSettings, value.clock, uuid, 'coverGlowSettings') }),
     ...(value.glowStrengthSettings === undefined ? {} : { glowStrengthSettings: checkedSettingsRecords(value.glowStrengthSettings, value.clock, uuid, 'glowStrengthSettings') }),
+    ...(value.musicMotionSettings === undefined ? {} : { musicMotionSettings: checkedSettingsRecords(value.musicMotionSettings, value.clock, uuid, 'musicMotionSettings') }),
+    ...(value.lyricLayoutSettings === undefined ? {} : { lyricLayoutSettings: checkedSettingsRecords(value.lyricLayoutSettings, value.clock, uuid, 'lyricLayoutSettings') }),
+    ...(value.lyricAppearanceSettings === undefined ? {} : { lyricAppearanceSettings: checkedSettingsRecords(value.lyricAppearanceSettings, value.clock, uuid, 'lyricAppearanceSettings') }),
+    ...(value.wallpaperThemeSettings === undefined ? {} : { wallpaperThemeSettings: checkedSettingsRecords(value.wallpaperThemeSettings, value.clock, uuid, 'wallpaperThemeSettings') }),
+    ...(value.studyVoiceSettings === undefined ? {} : { studyVoiceSettings: checkedSettingsRecords(value.studyVoiceSettings, value.clock, uuid, 'studyVoiceSettings') }),
+    ...(value.vinylThicknessSettings === undefined ? {} : { vinylThicknessSettings: checkedSettingsRecords(value.vinylThicknessSettings, value.clock, uuid, 'vinylThicknessSettings') }),
     ...(value.vinylEffectSettings === undefined ? {} : { vinylEffectSettings: checkedSettingsRecords(value.vinylEffectSettings, value.clock, uuid, 'vinylEffectSettings') }),
     ...(value.vinylSettings === undefined ? {} : { vinylSettings: checkedSettingsRecords(value.vinylSettings, value.clock, uuid, 'vinylSettings') }),
     ...(value.progressMotionSettings === undefined ? {} : { progressMotionSettings: checkedSettingsRecords(value.progressMotionSettings, value.clock, uuid, 'progressMotionSettings') }),
@@ -354,9 +362,9 @@ export function mergeSyncDocuments(local, documents) {
     ...(trackEdits.size ? { trackEdits: [...trackEdits.entries()].sort(([a], [b]) => a.localeCompare(b, 'en')).map(([, record]) => record) } : {}),
     ...(trackLists.size ? { qqMusicTrackLists: [...trackLists.values()].sort((a, b) => a.id.localeCompare(b.id, 'en')) } : {}),
     ...(peers.some(document => document.playlistBindings) ? { playlistBindings: mergeBindingRecords(...peers.map(document => document.playlistBindings ?? [])) } : {}),
-    ...(peers.some(document => document.settings || document.extraSettings || document.playbackSettings || document.onlinePlaylistSettings ||
-      document.audioSettings || document.appearanceSettings || document.trackListSettings || document.coverGlowSettings ||
-      document.vinylEffectSettings || document.vinylSettings || document.progressMotionSettings || document.musicQualitySettings || document.downloadFormatSettings || document.coverPresentationSettings || document.inspirationSettings || document.accentSettings || document.glowStrengthSettings || document.typographySettings || document.playlistSectionSettings) ? mergeSettingsRecords(peers) : {}),
+    ...(peers.some(document => document.settings || document.extraSettings || document.pageShortcutSettings || document.playbackSettings || document.onlinePlaylistSettings ||
+      document.audioSettings || document.appearanceSettings || document.trackListSettings || document.coverGlowSettings || document.lyricLayoutSettings || document.lyricAppearanceSettings || document.wallpaperThemeSettings ||
+      document.musicMotionSettings || document.studyVoiceSettings || document.vinylThicknessSettings || document.vinylEffectSettings || document.vinylSettings || document.progressMotionSettings || document.musicQualitySettings || document.downloadFormatSettings || document.coverPresentationSettings || document.inspirationSettings || document.accentSettings || document.glowStrengthSettings || document.typographySettings || document.playlistSectionSettings || document.popupHoverSettings) ? mergeSettingsRecords(peers) : {}),
     ...(playbackSession ? { playbackSession } : {}),
     ...(peers.some(document => document.neteaseOrder) ? { neteaseOrder: mergeVisibilityRecords(peers, 'neteaseOrder') } : {}),
     ...(peers.some(document => document.neteaseVisibility) ? { neteaseVisibility: mergeVisibilityRecords(peers) } : {}),

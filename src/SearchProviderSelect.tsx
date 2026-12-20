@@ -1,7 +1,8 @@
 import { Clapperboard, Headphones, Music2, TvMinimal } from 'lucide-react';
 import { OptionSelect } from './OptionSelect';
+import type { SearchSuggestionProvider } from '../shared/search-suggestions.mjs';
 
-export type SearchProvider = 'bilibili' | 'douyin' | 'netease' | 'qqmusic';
+export type SearchProvider = SearchSuggestionProvider;
 export const isMusicProvider = (provider: SearchProvider) => provider === 'netease' || provider === 'qqmusic';
 export const searchProviders = [
   { value: 'bilibili', label: 'B站', icon: TvMinimal },

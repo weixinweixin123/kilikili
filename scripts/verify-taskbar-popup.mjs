@@ -68,7 +68,7 @@ try {
     }
     assert.fail(`popup visibility did not become ${visible}`);
   };
-  await page.evaluate(() => window.shengban.savePopupTiming({ showDelay: 400, hideDelay: 800 }));
+  await page.evaluate(() => window.shengban.savePopupTiming({ followWindows: false, showDelay: 400, hideDelay: 800 }));
   const nativeHover = await app.evaluate(({ app, BrowserWindow, screen }) => {
     const require = process.mainModule.require('node:module').createRequire(`${app.getAppPath()}/electron/main.cjs`);
     const probe = require(`${app.getAppPath()}/electron/taskbar-hover-native.cjs`).createTaskbarHoverProbe();

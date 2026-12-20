@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { createContext, runInContext } from 'node:vm';
-import { phraseCharacters, studyLineRange, togglePhraseMark } from '../shared/study-phrasing.mjs';
+import { phraseCharacters, phraseTools, stripPhraseMarks, studyLineRange, togglePhraseMark } from '../shared/study-phrasing.mjs';
 
 const { readMedia, controlMedia, configureSongTrim } = createRequire(import.meta.url)('../electron/media.cjs');
 
@@ -45,6 +45,21 @@ test('word-internal markers are reversible, including graphemes containing combi
   assert.equal(togglePhraseMark(togglePhraseMark(phrase, 1), 2), phrase);
   assert.equal(togglePhraseMark(togglePhraseMark(phrase, 6), 6), phrase);
   assert.equal(togglePhraseMark('a'.repeat(6000), 1).length, 6000);
+});
+
+test('a sustain and a break at the same grapheme boundary can be toggled independently', () => {
+  const lyric = 'か\u3099ー🎧光—~';
+  const boundary = phraseCharacters(lyric)[1].index;
+  const sustain = phraseTools.sustain.mark;
+  const held = togglePhraseMark(lyric, boundary, 'sustain');
+  const separated = togglePhraseMark(lyric, boundary);
+  const both = togglePhraseMark(held, boundary, 'break');
+  assert.equal(held, `か\u3099${sustain}ー🎧光—~`);
+  assert.equal(both, `か\u3099${sustain}｜ー🎧光—~`);
+  assert.equal(togglePhraseMark(separated, boundary + 1, 'sustain'), both);
+  assert.equal(togglePhraseMark(both, boundary + 2, 'sustain'), separated);
+  assert.equal(togglePhraseMark(both, boundary, 'break'), held);
+  assert.equal(stripPhraseMarks(both), lyric);
 });
 
 test('line preview starts from pause, waits through buffering, adapts to speed and stops near the end', async () => {

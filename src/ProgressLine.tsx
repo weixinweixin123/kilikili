@@ -1,3 +1,4 @@
+import { useEventCallback } from './useEventCallback';
 import { useEffect, useId, useRef, type CSSProperties } from 'react';
 import { createProgressResponse } from '../shared/progress-motion.mjs';
 import type { ProgressMotion } from '../shared/progress-motion.mjs';
@@ -7,9 +8,10 @@ export const motionLabels: Record<ProgressMotion, string> = {
   off: '静态', shine: '流光', pulse: '呼吸', wave: '波浪', aurora: '极光',
 };
 
-export function ProgressLine({ motion, progress, spectrumKey }: {
-  motion: ProgressMotion; progress: number; spectrumKey?: string;
+export function ProgressLine({ motion, progress, spectrumKey, strength }: {
+  strength?: number; motion: ProgressMotion; progress: number; spectrumKey?: string;
 }) {
+  const readStrength = useEventCallback(() => strength);
   const fill = useRef<HTMLSpanElement>(null);
   const patternId = useId();
   const live = Boolean(spectrumKey) && (motion === 'wave' || motion === 'aurora');
@@ -21,7 +23,7 @@ export function ProgressLine({ motion, progress, spectrumKey }: {
     const pattern = bar.querySelector('pattern');
     let last = 0;
     const paint = (levels: number[]) => {
-      const frame = response(levels, performance.now());
+      const frame = response(levels, performance.now(), readStrength());
       if (path && pattern) {
         const a = frame.amplitude, b = frame.detail;
         const points = [];
@@ -51,7 +53,7 @@ export function ProgressLine({ motion, progress, spectrumKey }: {
       }
     }, 250);
     return () => { off?.(); window.clearInterval(timer); };
-  }, [live, motion, spectrumKey]);
+  }, [live, motion, spectrumKey, readStrength]);
   return <span className="progress-line" data-motion={motion} data-reactive={live || undefined} aria-hidden="true"
     style={{ '--progress': progress + '%' } as CSSProperties}>
     <span ref={fill} key={motion}>

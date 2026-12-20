@@ -4,6 +4,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
 import * as links from '../shared/qqmusic.mjs';
+import { streamQualityTier } from '../shared/music-quality.mjs';
 import { createUiSettingsStore } from '../electron/ui-settings-store.cjs';
 import { createNeteaseService } from '../electron/netease.cjs';
 import { createQQMusic } from '../electron/qqmusic.cjs';
@@ -13,6 +14,10 @@ import { emptySyncDocument, mergeSyncDocuments } from '../shared/library-sync.mj
 import { filterSyncDocument, normalizeSyncCategories } from '../shared/sync-categories.mjs';
 
 const netTrack = { kind: 'netease', url: 'kilikili-netease:123' };
+test('player icons follow the actual stream even when a higher tier fell back', () => {
+  assert.deepEqual(['320 kbps', '极高', '128 kbps', '192 kbps', '超清母带', 'Hi-Res', '无损', 'FLAC', 'AAC', '标准', undefined].map(streamQualityTier),
+    ['exhigh', 'exhigh', 'standard', 'standard', 'jymaster', 'hires', 'lossless', 'lossless', 'auto', 'standard', 'auto']);
+});
 const mid = '004dPfPq4VgCmz', media = '004dPfPq4VgCmy';
 const qqTrack = { kind: 'qqmusic', url: links.qqMusicSongUrl(mid) };
 const play = (track, quality, providers) => openMusicStream({ track, quality, localLibrary: { find: async () => null },

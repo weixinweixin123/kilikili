@@ -11,6 +11,9 @@ import { portablePlayback } from '../shared/playback-sync.mjs';
 import { normalizeInspiration } from '../shared/inspiration.mjs';
 import { filterSyncDocument, normalizeSyncCategories } from '../shared/sync-categories.mjs';
 import { normalizeCoverGlow } from '../shared/cover-glow.mjs';
+import { defaultLyricAppearance } from '../shared/lyric-appearance.mjs';
+import { defaultWallpaperTheme } from '../shared/wallpaper-theme.mjs';
+import { defaultPageShortcuts } from '../shared/page-shortcuts.mjs';
 const require = createRequire(import.meta.url);
 const { createSettingsSyncStore } = require('../electron/settings-sync-store.cjs');
 const { createUiSettingsStore } = require('../electron/ui-settings-store.cjs');
@@ -21,6 +24,7 @@ const { createLibrarySync, FOLDER } = require('../electron/library-sync.cjs');
 const { createNeteaseVisibilityStore } = require('../electron/netease-visibility-store.cjs');
 const { createNeteaseOrderStore } = require('../electron/netease-order-store.cjs');
 const A = 'aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa', B = 'bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb';
+const lyricImage = 'data:image/webp;base64,UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEAAUAmJaQAA3AA/v89WAAAAA==';
 
 test('preference allowlist excludes paths, accounts, volume, microphone and playback state', () => {
   const values = portableSettings({ theme: 'dark', volumeLeveling: true, volume: .1, muted: true,
@@ -57,6 +61,11 @@ for (const [key, group, initial, saved] of [
   ['trackDividers', 'trackListSettings', true, false],
   ['coverGlow.popup', 'coverGlowSettings', true, false],
   ['coverGlowStrength', 'glowStrengthSettings', 100, 0],
+  ['musicMotionStrength', 'musicMotionSettings', 100, 0],
+  ['lyricLayout', 'lyricLayoutSettings', 'standard', 'parallel'],
+  ['studyVoices.ja', 'studyVoiceSettings', 'natural', 'warm'],
+  ['studyVoices.en', 'studyVoiceSettings', 'natural', 'system:en-US:Microsoft Zira'],
+  ['vinylThickness', 'vinylThicknessSettings', 52, 32],
   ['vinylEffect', 'vinylEffectSettings', 'off', 'orbit'],
   ['vinylRotation', 'vinylSettings', true, false],
   ['progressMotion', 'progressMotionSettings', 'shine', 'wave'],
@@ -85,6 +94,59 @@ for (const [key, group, initial, saved] of [
     assert.equal(materializeSettings(mergeSyncDocuments(peer, [local]), current)[key], initial);
   });
 }
+
+test('lyric images and adjustments sync independently and are excluded when settings sync is disabled', () => {
+  const baseline = { theme: 'light' };
+  const defaults = portableSettings({ lyricAppearance: defaultLyricAppearance, ...baseline });
+  const image = captureSettingsEdits(emptySyncDocument(A), defaults,
+    { ...defaults, 'lyricAppearance.style': 'custom', 'lyricAppearance.image': lyricImage }, 100);
+  let local = captureSettingsEdits(emptySyncDocument(B), baseline, defaults, 200);
+  assert.equal(local.lyricAppearanceSettings, undefined);
+  local = captureSettingsEdits(local, defaults, { ...defaults, 'lyricAppearance.blur': 15, 'lyricAppearance.shade': 80 }, 200);
+  const merged = checkedSyncDocument(mergeSyncDocuments(local, [image]));
+  assert.deepEqual(materializeSettings(merged, defaults), { ...defaults, 'lyricAppearance.style': 'custom',
+    'lyricAppearance.image': lyricImage, 'lyricAppearance.blur': 15, 'lyricAppearance.shade': 80 });
+  assert.equal(filterSyncDocument(merged, normalizeSyncCategories({ settings: false })).lyricAppearanceSettings, undefined);
+  assert.throws(() => checkedSettings({ 'lyricAppearance.image': 'file:///C:/photo.webp' }));
+  assert.throws(() => checkedSettings({ 'lyricAppearance.blur': 37 }));
+});
+
+test('Wallpaper sync follows the appearance preferences while the connected installation stays local', () => {
+  const baseline = portableSettings({ wallpaperTheme: defaultWallpaperTheme });
+  const edited = portableSettings({ wallpaperTheme: { ...defaultWallpaperTheme, enabled: true, blur: 9 },
+    wallpaperEngineDirectory: 'D:\\SteamLibrary', wallpaperMedia: { url: 'kilikili-wallpaper://media/example' } });
+  assert.deepEqual(edited, { ...baseline, 'wallpaperTheme.enabled': true, 'wallpaperTheme.blur': 9 });
+  const local = captureSettingsEdits(emptySyncDocument(A), baseline, edited, 100);
+  const other = captureSettingsEdits(emptySyncDocument(B), baseline, { ...baseline, 'wallpaperTheme.shade': 84 }, 200);
+  const merged = checkedSyncDocument(mergeSyncDocuments(local, [other]));
+  assert.deepEqual(materializeSettings(merged, baseline), { ...edited, 'wallpaperTheme.shade': 84 });
+  assert.equal(filterSyncDocument(merged, normalizeSyncCategories({ settings: false })).wallpaperThemeSettings, undefined);
+});
+
+test('page shortcut pairs sync as one setting and default bindings on upgrade preserve cloud edits', () => {
+  const baseline = { theme: 'light' };
+  const defaults = { ...baseline, pageShortcuts: defaultPageShortcuts };
+  const saved = { zoomIn: 'Alt+Up', zoomOut: '' };
+  const cloud = captureSettingsEdits(emptySyncDocument(A), null, { pageShortcuts: saved }, 100, true);
+  const upgraded = captureSettingsEdits(emptySyncDocument(B), baseline, defaults, 200);
+  assert.equal(upgraded.pageShortcutSettings, undefined);
+  const merged = checkedSyncDocument(mergeSyncDocuments(upgraded, [cloud]));
+  assert.deepEqual(materializeSettings(merged, defaults).pageShortcuts, saved);
+  assert.equal(filterSyncDocument(merged, normalizeSyncCategories({ settings: false })).pageShortcutSettings, undefined);
+  const reset = captureSettingsEdits(merged, { ...baseline, pageShortcuts: saved }, defaults, 300);
+  assert.deepEqual(materializeSettings(mergeSyncDocuments(cloud, [reset]), {}).pageShortcuts, defaultPageShortcuts);
+  assert.throws(() => checkedSettings({ pageShortcuts: { zoomIn: 'Alt+Up', zoomOut: 'Alt+Up' } }));
+});
+
+test('study voice choices merge per language and follow the app settings sync switch', () => {
+  const base = { 'studyVoices.ja': 'natural', 'studyVoices.en': 'natural' };
+  const japanese = captureSettingsEdits(emptySyncDocument(A), base, { ...base, 'studyVoices.ja': 'warm' }, 10);
+  const english = captureSettingsEdits(emptySyncDocument(B), base, { ...base, 'studyVoices.en': 'system:en-US:Microsoft Zira' }, 11);
+  const merged = checkedSyncDocument(mergeSyncDocuments(japanese, [english]));
+  assert.deepEqual(materializeSettings(merged, base), { 'studyVoices.ja': 'warm', 'studyVoices.en': 'system:en-US:Microsoft Zira' });
+  assert.equal(filterSyncDocument(merged, normalizeSyncCategories({ settings: false })).studyVoiceSettings, undefined);
+  assert.throws(() => checkedSettings({ 'studyVoices.ja': 'system:en-US:Microsoft Zira' }));
+});
 
 test('typography changes in separate pages merge and resetting one leaves the other intact', () => {
   const base = portableSettings({ fontWeight: 400, pageFonts: { study: {}, lyrics: {} } });
@@ -180,13 +242,16 @@ test('reset applies first-run preferences once, syncs them and preserves local d
   const { devices: [a, b] } = await fixture(t, true);
   await a.configure();
   const defaults = await a.settings.snapshot();
+  defaults.popupTiming = { ...defaults.popupTiming, followWindows: true };
   await a.ui.saveDownloadsDirectory(a.profile);
   await a.sync.saveSettings(async () => {
     await a.ui.saveTrackDividers(false);
+    await a.ui.saveLyricLayout('compact');
     await a.ui.saveTaskbarPopupTheme('dark');
     await a.ui.savePlaylistSections({ netease: false, qqmusic: true, first: 'qqmusic' });
     await a.ui.savePageScale(1.25);
     await a.ui.saveWheelControls(false);
+    await a.ui.savePopupTiming({ ...defaults.popupTiming, showDelay: 300, followWindows: false });
     await a.ui.saveFontWeight(600);
     await a.appearance.save('dark');
     await a.audio.save({ volume: .23, muted: true, volumeLeveling: true, pauseOnLeaveVideo: true,
@@ -196,6 +261,8 @@ test('reset applies first-run preferences once, syncs them and preserves local d
   await b.configure();
   await b.sync.sync();
   assert.equal((await b.settings.snapshot()).trackDividers, false);
+  assert.equal((await b.settings.snapshot()).lyricLayout, 'compact');
+  assert.equal((await b.ui.loadPopupTiming()).followWindows, false);
   assert.deepEqual((await b.settings.snapshot()).playlistSections, { netease: false, qqmusic: true, first: 'qqmusic' });
   const before = a.events.length;
   await a.sync.saveSettings(() => a.settings.reset());
@@ -229,6 +296,12 @@ test('additional preferences, NetEase order and paused playback converge across 
   await a.sync.saveSettings(() => a.ui.saveTrackHoverStyle('bounce'));
   await a.sync.saveSettings(() => a.ui.saveVinylRotation(false));
   await a.sync.saveSettings(() => a.ui.saveVinylEffect('bars'));
+  await a.sync.saveSettings(() => a.ui.saveVinylThickness(32));
+  await a.sync.saveSettings(() => a.ui.saveMusicMotionStrength(175));
+  await a.sync.saveSettings(() => a.ui.saveLyricLayout('depth'));
+  await assert.rejects(a.ui.saveLyricLayout('unknown'));
+  await assert.rejects(a.ui.saveMusicMotionStrength(251));
+  await assert.rejects(a.ui.saveVinylThickness(81));
   await assert.rejects(a.ui.saveVinylEffect('unknown'));
   await a.sync.saveSettings(() => a.ui.saveProgressMotion('aurora'));
   await a.sync.saveSettings(() => a.ui.savePlaylistScrollbar('hidden'));
@@ -248,6 +321,10 @@ test('additional preferences, NetEase order and paused playback converge across 
   assert.deepEqual(await b.order.load('42'), ['3', '1']);
   assert.equal(await b.ui.loadTrackHoverStyle(), 'bounce');
   assert.equal((await b.ui.snapshot()).vinylRotation, false);
+  assert.equal((await b.ui.snapshot()).musicMotionStrength, 175);
+  assert.equal((await b.ui.snapshot()).lyricLayout, 'depth');
+  assert.equal(b.events.at(-1).lyricLayout, 'depth');
+  assert.equal((await b.ui.snapshot()).vinylThickness, 32);
   assert.equal((await b.ui.snapshot()).vinylEffect, 'bars');
   assert.equal((await b.ui.snapshot()).progressMotion, 'aurora');
   assert.equal((await b.ui.snapshot()).playlistScrollbar, 'hidden');
@@ -273,6 +350,8 @@ test('additional preferences, NetEase order and paused playback converge across 
   await b.sync.saveSettings(() => b.ui.saveTrackDividers(true));
   await b.sync.saveSettings(() => b.ui.saveCoverGlow(normalizeCoverGlow(null)));
   await b.sync.saveSettings(() => b.ui.saveCoverGlowStrength(0));
+  await b.sync.saveSettings(() => b.ui.saveLyricLayout('spotlight'));
+  await a.sync.saveSettings(() => a.ui.saveLyricLayout('parallel'));
   await a.sync.saveSettings(() => a.ui.saveCoverGlowStrength(200));
   a.player.value = portablePlayback({ ...a.player.value, playback: { track: song, time: 64 } });
   await a.sync.saveNeteaseOrder('42', ['1', '3']);
@@ -287,6 +366,8 @@ test('additional preferences, NetEase order and paused playback converge across 
   assert.equal((await b.ui.snapshot()).coverGlow.popup, true);
   assert.equal((await a.ui.snapshot()).coverGlowStrength, 200);
   assert.equal((await b.ui.snapshot()).coverGlowStrength, 0);
+  assert.equal((await a.ui.snapshot()).lyricLayout, 'parallel');
+  assert.equal((await b.ui.snapshot()).lyricLayout, 'spotlight');
   b.player.active = true;
   await b.sync.setCategory('playback', true); await b.sync.sync();
   assert.equal(b.player.value.playback.time, 42, 'incoming playback does not interrupt the local player');
@@ -401,6 +482,10 @@ for (const mode of ['folder', 'baidu transport']) test(`${mode}: new devices ado
   await b.sync.saveSettings(() => b.ui.savePopupTiming({ enabled: true, showDelay: 200, hideDelay: 260 }));
   await a.sync.sync(); await b.sync.sync(); await a.sync.sync();
   assert.deepEqual(await a.ui.loadPopupTiming(), { enabled: false, showDelay: 200, hideDelay: 260 });
+  const popupTiming = { ...await b.ui.loadPopupTiming(), followWindows: true };
+  await b.sync.saveSettings(() => b.ui.savePopupTiming(popupTiming));
+  await b.sync.sync(); await a.sync.sync();
+  assert.deepEqual(await a.ui.loadPopupTiming(), popupTiming);
   assert.deepEqual(await a.settings.load(), await b.settings.load());
   const before = JSON.parse(await fs.readFile(a.options.filePath, 'utf8')).document;
   await a.sync.sync();

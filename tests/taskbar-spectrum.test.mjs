@@ -27,6 +27,24 @@ test('progress uses bass transients for height and treble for colour and speed, 
   assert.equal(rest.distance, bright.distance);
 });
 
+test('global strength scales the popup, wave and aurora without changing the source signal', () => {
+  const spectrum = bins();
+  spectrum.fill(75, 5, 650);
+  const motion = strength => createSpectrumMotion(10)(spectrum, 0, true, strength);
+  assert.equal(motion(0), null);
+  for (const band of [0, 1, 2]) {
+    assert.ok(amplitude(motion(50)[band]) < amplitude(motion(100)[band]));
+    assert.ok(amplitude(motion(100)[band]) < amplitude(motion(250)[band]));
+  }
+  const levels = [.2, .3, .15];
+  const frame = strength => createProgressResponse()(levels, 0, strength);
+  for (const key of ['amplitude', 'distance', 'detail', 'cyan', 'violet', 'light']) {
+    assert.equal(frame(0)[key], 0);
+    assert.ok(frame(50)[key] < frame(100)[key] && frame(100)[key] < frame(250)[key]);
+  }
+  assert.deepEqual(levels, [.2, .3, .15]);
+});
+
 test('only the live frequency bands drive the dominant curves', () => {
   for (const [index, frequency] of [100, 1000, 5000].entries()) {
     const spectrum = bins();

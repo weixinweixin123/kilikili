@@ -41,8 +41,8 @@ export function filterSyncDocument(document, categories, existing) {
     retain('playlistEdits');
   }
   if (!categories.settings) {
-    for (const field of ['settings', 'extraSettings', 'playbackSettings', 'onlinePlaylistSettings', 'audioSettings',
-      'appearanceSettings', 'vinylSettings', 'vinylEffectSettings', 'progressMotionSettings', 'musicQualitySettings', 'downloadFormatSettings', 'coverPresentationSettings', 'inspirationSettings', 'accentSettings', 'trackListSettings', 'coverGlowSettings', 'glowStrengthSettings', 'typographySettings', 'playlistSectionSettings']) retain(field);
+    for (const field of ['settings', 'extraSettings', 'pageShortcutSettings', 'playbackSettings', 'onlinePlaylistSettings', 'audioSettings', 'lyricLayoutSettings', 'lyricAppearanceSettings', 'wallpaperThemeSettings',
+      'appearanceSettings', 'vinylSettings', 'vinylEffectSettings', 'vinylThicknessSettings', 'musicMotionSettings', 'studyVoiceSettings', 'progressMotionSettings', 'musicQualitySettings', 'downloadFormatSettings', 'coverPresentationSettings', 'inspirationSettings', 'accentSettings', 'trackListSettings', 'coverGlowSettings', 'glowStrengthSettings', 'typographySettings', 'playlistSectionSettings']) retain(field);
   }
   if (!categories.netease) {
     for (const field of ['neteaseVisibility', 'neteaseOrder', 'qqMusicVisibility', 'qqMusicOrder']) retain(field);

@@ -92,6 +92,7 @@ export function QQMusicPage({
     playlist={qqDisplayedPlaylist ?? { id, name: title, tracks: [] }}
     playlistHeader={<>
       <PlaylistSummary title={title} editKey={remoteId ? 'qqmusic:' + remoteId : undefined} cover={qqAccountEntry?.cover || qqDisplayedPlaylist?.tracks.find(track => track.cover)?.cover}
+        searchProvider={qqKeywordSearch ? 'qqmusic' : undefined}
         plays={remoteId && playlistPlayCounts ? playlistPlayCounts.get(id) ?? 0 : undefined}
         count={total} countHint={countHint || undefined}
         pending={qqLoading && count === undefined} />

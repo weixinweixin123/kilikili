@@ -177,7 +177,7 @@ export interface PlaylistDisplay { local: PlaylistDisplayMode; netease: Playlist
 export interface TrackIndicators { source: boolean; download: boolean; }
 export type TrackHoverStyle = 'highlight' | 'glide' | 'sweep' | 'bounce' | 'off';
 export type PlaylistScrollbar = 'always' | 'auto' | 'hidden';
-export interface PopupTiming { enabled: boolean; showDelay: number; hideDelay: number; }
+export interface PopupTiming { enabled: boolean; showDelay: number; hideDelay: number; followWindows?: boolean; }
 export type TaskbarAction = 'previous' | 'toggle' | 'next';
 export type GlobalShortcutAction = TaskbarAction | 'volumeUp' | 'volumeDown' | 'mute';
 export interface GlobalShortcutSettings { enabled: boolean; bindings: Record<GlobalShortcutAction, string>; }
@@ -192,10 +192,14 @@ export interface SyncedSettings {
   qqMusicQuality: QQMusicQuality;
   downloadFormat: DownloadFormat;
   coverPresentation: import('../shared/cover-presentation.mjs').CoverPresentation;
+  lyricLayout: import('../shared/lyric-display.mjs').LyricLayout;
+  lyricAppearance: import('../shared/lyric-appearance.mjs').LyricAppearance;
+  wallpaperTheme: import('../shared/wallpaper-theme.mjs').WallpaperTheme;
   inspiration: InspirationSettings;
   accent: Accent;
   playlistSections: import('../shared/playlist-sections.mjs').PlaylistSections;
   theme: Theme; fontScale: number; fontFamily: string; pageScale: number; webTheme: WebTheme;
+  pageShortcuts: import('../shared/page-shortcuts.mjs').PageShortcutBindings;
   fontWeight: number; pageFonts: import('../shared/fonts.mjs').PageFonts;
   popupTiming: PopupTiming; playlistDisplay: PlaylistDisplay; trackIndicators: TrackIndicators;
   selectOnTrackLocate: boolean; reorderAnimation: boolean; neteaseRefreshMinutes: number; qqMusicRefreshMinutes: number;
@@ -204,6 +208,9 @@ export interface SyncedSettings {
   playlistIconButtons: boolean; neteaseFullPlaylist: boolean; shufflePlaylistTracks: boolean;
   trackHoverStyle: TrackHoverStyle; recentPlaylistsFirst: boolean; skipUnavailable: boolean; wheelControls: boolean;
   vinylRotation: boolean;
+  musicMotionStrength: number;
+  studyVoices: import('../shared/study-voices.mjs').StudyVoices;
+  vinylThickness: number;
   vinylEffect: import('../shared/vinyl-effects.mjs').VinylEffect;
   progressMotion: import('../shared/progress-motion.mjs').ProgressMotion;
   playlistScrollbar: PlaylistScrollbar; trackDividers: boolean; coverGlow: CoverGlow; coverGlowStrength: number;
@@ -211,11 +218,11 @@ export interface SyncedSettings {
   taskbarPopupTheme: TaskbarPopupTheme; taskbarHiddenPlaylists: string[];
 }
 export type StartupSettings = Pick<SyncedSettings,
-  'playlistSections' | 'accent' | 'neteaseQuality' | 'qqMusicQuality' | 'downloadFormat' | 'inspiration' | 'coverPresentation' |
-  'theme' | 'fontScale' | 'fontFamily' | 'fontWeight' | 'pageFonts' | 'pageScale' | 'webTheme' | 'coverGlow' | 'coverGlowStrength' |
-  'playlistDisplay' | 'vinylRotation' | 'vinylEffect' | 'progressMotion' | 'playlistScrollbar' | 'trackDividers' | 'trackIndicators' | 'selectOnTrackLocate' | 'reorderAnimation' |
+  'playlistSections' | 'accent' | 'neteaseQuality' | 'qqMusicQuality' | 'downloadFormat' | 'inspiration' | 'coverPresentation' | 'lyricLayout' | 'lyricAppearance' | 'wallpaperTheme' |
+  'theme' | 'fontScale' | 'fontFamily' | 'fontWeight' | 'pageFonts' | 'pageScale' | 'pageShortcuts' | 'webTheme' | 'coverGlow' | 'coverGlowStrength' |
+  'playlistDisplay' | 'vinylRotation' | 'musicMotionStrength' | 'vinylThickness' | 'vinylEffect' | 'progressMotion' | 'playlistScrollbar' | 'trackDividers' | 'trackIndicators' | 'selectOnTrackLocate' | 'reorderAnimation' |
   'playlistIconButtons' | 'neteaseFullPlaylist' | 'shufflePlaylistTracks' | 'trackHoverStyle' |
-  'recentPlaylistsFirst' | 'skipUnavailable' | 'shufflePrevious' | 'wheelControls'>;
+  'recentPlaylistsFirst' | 'skipUnavailable' | 'shufflePrevious' | 'wheelControls' | 'studyVoices'>;
 export interface TaskbarRequest {
   id: string;
   action: TaskbarAction | 'seek' | 'volume' | 'mute' | 'collect' | 'playMode' | 'playlist';
@@ -224,6 +231,7 @@ export interface TaskbarRequest {
 }
 export interface TaskbarPlaylist { id: string; name: string; count?: number; }
 export interface TaskbarState {
+  musicMotionStrength?: number;
   progressSpectrum?: boolean;
   lyricTimeOffset?: number;
   title: string;
@@ -249,8 +257,6 @@ export interface TaskbarState {
 }
 export type TaskbarPopupWidget = 'visualizer' | 'playlists' | 'lyrics' | 'none';
 export interface TaskbarPopupState extends TaskbarState {
-  motionEdge?: 'top' | 'bottom' | 'left' | 'right';
-  fadingOut?: boolean;
   coverGlow: boolean;
   accent: Accent;
   coverGlowStrength: number;
@@ -281,6 +287,16 @@ export interface AppUpdateStatus {
   progress: number;
   error: string;
 }
+
+export interface WallpaperMedia {
+  kind: 'image' | 'video' | 'preview';
+  title: string;
+  url: string;
+  preview?: string;
+}
+export type WallpaperState = { status: 'ready'; media: WallpaperMedia } | {
+  status: 'unsupported' | 'missing' | 'stopped' | 'empty' | 'no-preview' | 'unavailable';
+};
 
 export interface DesktopBridge {
   loadStartupSettings(): Promise<StartupSettings>;
@@ -320,6 +336,14 @@ export interface DesktopBridge {
   saveReorderAnimation(value: boolean): Promise<boolean>;
   loadTrackHoverStyle(): Promise<TrackHoverStyle>;
   saveTrackHoverStyle(value: TrackHoverStyle): Promise<TrackHoverStyle>;
+  saveMusicMotionStrength(value: number): Promise<number>;
+  saveLyricLayout(value: SyncedSettings['lyricLayout']): Promise<SyncedSettings['lyricLayout']>;
+  saveLyricAppearance(value: SyncedSettings['lyricAppearance'], base: SyncedSettings['lyricAppearance']): Promise<SyncedSettings['lyricAppearance']>;
+  saveWallpaperTheme(value: SyncedSettings['wallpaperTheme'], base: SyncedSettings['wallpaperTheme']): Promise<SyncedSettings['wallpaperTheme']>;
+  currentWallpaper(refresh?: boolean): Promise<WallpaperState>;
+  locateWallpaperEngine(): Promise<WallpaperState | null>;
+  saveStudyVoices(value: StartupSettings['studyVoices'], base: StartupSettings['studyVoices']): Promise<StartupSettings['studyVoices']>;
+  saveVinylThickness(value: number): Promise<number>;
   saveVinylEffect(value: StartupSettings['vinylEffect']): Promise<StartupSettings['vinylEffect']>;
   saveVinylRotation(value: boolean): Promise<boolean>;
   saveProgressMotion(value: SyncedSettings['progressMotion']): Promise<SyncedSettings['progressMotion']>;
@@ -347,6 +371,8 @@ export interface DesktopBridge {
   saveTrackIndicators(value: TrackIndicators, base?: TrackIndicators): Promise<TrackIndicators>;
   loadPageScale(): Promise<number>;
   savePageScale(value: number): Promise<number>;
+  savePageShortcuts(value: SyncedSettings['pageShortcuts']): Promise<SyncedSettings['pageShortcuts']>;
+  onPageShortcutAction(callback: (action: import('../shared/page-shortcuts.mjs').PageShortcutAction) => void): () => void;
   loadWebTheme(): Promise<WebTheme>;
   saveWebTheme(value: WebTheme): Promise<WebTheme>;
   loadPopupTiming(): Promise<PopupTiming>;
@@ -361,8 +387,8 @@ export interface DesktopBridge {
   onGlobalShortcutAction(callback: (action: GlobalShortcutAction) => void): () => void;
   open(query: string, accompaniment: boolean, requestId?: string, provider?: 'bilibili' | 'douyin'): Promise<boolean>;
   openListening(track: VideoTrack, requestId: string, showVideo: boolean, origin?: PlaylistOrigin | null): Promise<TrackOpenResult>;
-  openNetease(track: VideoTrack, requestId: string, origin?: PlaylistOrigin | null): Promise<TrackOpenResult>;
-  openQQMusic(track: VideoTrack, requestId: string, origin?: PlaylistOrigin | null): Promise<TrackOpenResult>;
+  openNetease(track: VideoTrack, requestId: string, origin?: PlaylistOrigin | null, previousRequest?: string): Promise<TrackOpenResult>;
+  openQQMusic(track: VideoTrack, requestId: string, origin?: PlaylistOrigin | null, previousRequest?: string): Promise<TrackOpenResult>;
   resolveQQMusicLink(input: string): Promise<string>;
   qqMusicLookup(query: string, page?: number, playlistAction?: boolean | 'refresh'): Promise<Playlist & {
     partial?: boolean; page?: number; hasMore?: boolean; followedPlaylist?: boolean;
@@ -418,6 +444,8 @@ export interface DesktopBridge {
   removeNeteaseLocalDirectory(directory: string): Promise<NeteaseLocalStatus>;
   openNeteaseLocalDirectory(directory: string): Promise<void>;
   neteaseSearch(query: string, page?: number): Promise<NeteaseSongs>;
+  suggestSearch(provider: import('../shared/search-suggestions.mjs').SearchSuggestionProvider,
+    query: string): Promise<import('../shared/search-suggestions.mjs').SearchSuggestion[]>;
   beginRecognition(mode: 'system' | 'microphone'): Promise<string>;
   cancelRecognition(id: string): Promise<void>;
   recognizeSong(id: string, samples: ArrayBuffer): Promise<VideoTrack[]>;
@@ -433,7 +461,8 @@ export interface DesktopBridge {
   saveStudyEdits(edits: unknown[], importing?: boolean): Promise<void>;
   onStudyChanged(callback: (songs: string[]) => void): () => void;
   lookupStudyWord(word: string, language: 'ja' | 'en'): Promise<import('./StudyWordLookup').WordDefinition>;
-  readStudyWord(word: string, language: 'ja' | 'en'): Promise<ArrayBuffer>;
+  listSystemStudyVoices(): Promise<import('../shared/study-voices.mjs').SystemStudyVoice[]>;
+  readStudyWord(word: string, language: 'ja' | 'en', voice?: import('../shared/study-voices.mjs').StudyVoice): Promise<ArrayBuffer>;
   copyLyrics(text: string): Promise<void>;
   neteaseComments(input: VideoCommentsRequest): Promise<VideoCommentsPage>;
   ensureVideo(): Promise<boolean>;

@@ -1,0 +1,68 @@
+.app:has(> .listen-backdrop[data-wallpaper="true"]) { isolation: isolate; }
+.listen-backdrop[data-wallpaper="true"] { grid-row: 1 / -1; }
+.wallpaper-backdrop { position: absolute; inset: 0; overflow: hidden; background: var(--surface); }
+.wallpaper-backdrop > :is(img, video) {
+  --wallpaper-bleed: calc(var(--wallpaper-blur) * 2.5);
+  position: absolute;
+  inset: calc(-1 * var(--wallpaper-bleed));
+  width: calc(100% + 2 * var(--wallpaper-bleed));
+  height: calc(100% + 2 * var(--wallpaper-bleed));
+  object-fit: cover;
+  filter: blur(var(--wallpaper-blur));
+}
+.wallpaper-backdrop::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background:
+    linear-gradient(to bottom, color-mix(in srgb, var(--surface) 38%, transparent), transparent 27%, transparent 58%, var(--surface)),
+    color-mix(in srgb, var(--surface) var(--wallpaper-shade), transparent);
+}
+.app:has(> .listen-backdrop[data-wallpaper="true"]) > :is(.workspace-toolbar, .listen-workspace, .settings-workspace) {
+  background: transparent;
+  border-color: transparent;
+}
+.app:has(> .listen-backdrop[data-wallpaper="true"]) > :is(.sidebar, .listen-sidebar, .comments-panel, .queue-panel) {
+  background: color-mix(in srgb, var(--surface) 25%, transparent);
+  border-color: transparent;
+}
+.app:has(> .listen-backdrop[data-wallpaper="true"]) > .transport {
+  background: color-mix(in srgb, var(--surface) 72%, transparent);
+}
+.app:has(> .listen-backdrop[data-wallpaper="true"]) > :is(.workspace-toolbar, .listen-sidebar, .settings-workspace, .comments-panel, .queue-panel),
+.listen-backdrop[data-wallpaper="true"] ~ .listen-workspace .playlist-page {
+  --text-secondary: color-mix(in srgb, var(--text) 92%, var(--surface));
+  --muted: color-mix(in srgb, var(--text) 90%, var(--surface));
+  --line: color-mix(in srgb, var(--text) 17%, transparent);
+}
+.listen-backdrop[data-wallpaper="true"] ~ .listen-workspace .lyrics-reader { isolation: isolate; }
+.listen-backdrop[data-wallpaper="true"] ~ .listen-workspace .lyrics-reader::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  inset: -8px -16px;
+  pointer-events: none;
+  background: color-mix(in srgb, var(--surface) 28%, transparent);
+  mask-image: linear-gradient(90deg, transparent, #000 14%, #000 86%, transparent),
+    linear-gradient(transparent, #000 14%, #000 86%, transparent);
+  mask-composite: intersect;
+}
+
+.wallpaper-settings:not([hidden]) { display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; gap: 10px; }
+.wallpaper-settings-heading, .wallpaper-connection, .wallpaper-connection-actions { display: flex; align-items: center; gap: 10px; }
+.wallpaper-settings-heading, .wallpaper-connection { justify-content: space-between; }
+.wallpaper-settings-heading > .toggle { flex-shrink: 0; }
+.wallpaper-settings-body { padding: 4px 0 4px 12px; border-left: 1px solid var(--line); }
+.wallpaper-connection-actions { flex-shrink: 0; gap: 4px; }
+.wallpaper-connection p, .wallpaper-settings-error { margin: 0; color: var(--text-secondary); font-size: .76rem; }
+.wallpaper-connection p { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wallpaper-connection-actions .command { font-size: .75rem; }
+.wallpaper-settings-error { margin-top: 8px; color: var(--danger); }
+.wallpaper-adjustments { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 20px; margin-top: 8px; }
+.wallpaper-adjustments label { display: grid; grid-template-columns: auto minmax(40px, 1fr) 3.5em; align-items: center; gap: 8px; color: var(--text-secondary); font-size: .75rem; }
+.wallpaper-adjustments label input { width: 100%; }
+.wallpaper-adjustments output { text-align: end; font-variant-numeric: tabular-nums; }
+@container (max-width: 620px) {
+  .wallpaper-adjustments { grid-template-columns: minmax(0, 1fr); }
+  .wallpaper-connection { flex-wrap: wrap; gap: 6px; }
+}

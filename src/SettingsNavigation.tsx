@@ -9,7 +9,7 @@ const categories = [
   { label: '播放', id: 'settings-playback-title' },
   { label: '歌单与歌曲', id: 'settings-playlist-display-title' },
   { label: '任务栏悬浮窗', id: 'settings-taskbar-popup-title' },
-  { label: '快捷键', id: 'settings-global-shortcuts-title' },
+  { label: '快捷键', id: 'settings-page-shortcuts-title' },
   { label: '跨设备同步', id: 'settings-library-sync-title' },
   { label: '下载与缓存', id: 'settings-download-title' },
   { label: '应用更新', id: 'settings-app-update-title' },

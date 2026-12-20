@@ -134,7 +134,11 @@ verification: try {
   const lyrics = page.getByRole('region', { name: '网易云歌词', exact: true });
   const comments = page.getByRole('complementary', { name: '网易云评论', exact: true });
   const options = page.getByRole('dialog', { name: '歌词选项', exact: true });
-  const openOptions = async () => { if (!await options.isVisible()) await button('歌词选项').click(); };
+  const openOptions = async () => {
+    if (await options.isVisible()) return;
+    await button('更多操作').click();
+    await page.getByRole('menuitem', { name: '歌词选项', exact: true }).click();
+  };
   const lyricOption = async name => { await openOptions(); await button(name).click(); };
   const nativeFullscreen = () => app.evaluate(({ BrowserWindow }) =>
     BrowserWindow.getAllWindows().find(win => !win.webContents.getURL().endsWith('#taskbar-popup')).isFullScreen());
@@ -301,8 +305,13 @@ verification: try {
       assert.equal(await lyrics.getAttribute('data-style'), 'immersive', 'style survives song changes');
       if (id === 2) {
         await page.waitForFunction(() => document.querySelector('.lyrics-ambient img[data-visible="true"]')?.getAttribute('src')?.includes('qa-alt.png'));
+        assert.equal(await lyrics.locator('.lyrics-album-image .background-wordmark').count(), 0);
       } else {
-        await page.waitForFunction(() => document.querySelector('.lyrics-ambient img[data-visible="true"]')?.src.endsWith('/assets/afterglow.webp'));
+        await page.waitForFunction(() => {
+          const logo = document.querySelector('.lyrics-album-image .background-wordmark');
+          return logo && !document.querySelector('.lyrics-ambient img') &&
+            getComputedStyle(logo).maskImage.includes('kilikili-wordmark.svg');
+        });
       }
       await capture(`style-cover-state-${id}`);
       await button('关闭歌词').click();
@@ -458,8 +467,11 @@ verification: try {
   await lyricOption('搜索歌词');
   await page.keyboard.press('Escape');
   assert.equal(await nativeFullscreen(), true, 'search Escape also takes priority over fullscreen');
-  await button('当前歌曲更多操作').click();
-  await page.getByRole('menuitem', { name: '加入其他歌单', exact: true }).click();
+  await button('更多操作').click();
+  assert.deepEqual(await page.getByRole('menu', { name: '更多操作', exact: true }).getByRole('menuitem').allTextContents(),
+    ['歌词选项', '学唱模式', '裁剪歌曲', '打开文件位置']);
+  await page.keyboard.press('Escape');
+  await button('加入歌单').click();
   await page.getByRole('dialog', { name: '加入歌单', exact: true }).waitFor();
   await page.keyboard.press('Escape');
   assert.equal(await nativeFullscreen(), true, 'collection Escape preserves fullscreen');

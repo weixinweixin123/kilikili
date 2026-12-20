@@ -1,14 +1,19 @@
-import { normalizeVinylEffect } from '../shared/vinyl-effects.mjs';
-import { defaultProgressMotion, normalizeProgressMotion } from '../shared/progress-motion.mjs';
+import { defaultVinylThickness, normalizeVinylEffect, normalizeVinylThickness } from '../shared/vinyl-effects.mjs';
+import { defaultMusicMotionStrength, normalizeMusicMotionStrength, defaultProgressMotion, normalizeProgressMotion } from '../shared/progress-motion.mjs';
 import { neteaseQuality, qqMusicQuality } from '../shared/music-quality.mjs';
 import { normalizeDownloadFormat } from '../shared/download-format.mjs';
 import { normalizeCoverPresentation } from '../shared/cover-presentation.mjs';
+import { defaultLyricLayout, normalizeLyricLayout } from '../shared/lyric-display.mjs';
+import { defaultLyricAppearance, normalizeLyricAppearance } from '../shared/lyric-appearance.mjs';
+import { defaultWallpaperTheme, normalizeWallpaperTheme } from '../shared/wallpaper-theme.mjs';
 import { normalizeInspiration } from '../shared/inspiration.mjs';
 import { normalizeAccent } from '../shared/accent.mjs';
 import { normalizeFontFamily, normalizeFontWeight, normalizePageFonts } from '../shared/fonts.mjs';
+import { defaultPageShortcuts, normalizePageShortcuts, pageScaleMin, pageScaleMax } from '../shared/page-shortcuts.mjs';
 import { defaultGlowStrength, normalizeCoverGlow, normalizeGlowStrength } from '../shared/cover-glow.mjs';
 import { normalizeShufflePrevious } from '../shared/listening.mjs';
 import { defaultPlaylistSections, normalizePlaylistSections } from '../shared/playlist-sections.mjs';
+import { defaultStudyVoices, normalizeStudyVoices } from '../shared/study-voices.mjs';
 import type { StartupSettings } from './types';
 
 export function defaultPreferences(): StartupSettings {
@@ -16,14 +21,20 @@ export function defaultPreferences(): StartupSettings {
     neteaseQuality: neteaseQuality(null), qqMusicQuality: qqMusicQuality(null),
     downloadFormat: 'm4a',
     coverPresentation: normalizeCoverPresentation(null),
+    lyricLayout: defaultLyricLayout,
+    lyricAppearance: { ...defaultLyricAppearance },
+    wallpaperTheme: { ...defaultWallpaperTheme },
     inspiration: normalizeInspiration(null), accent: 'bilibili',
     theme: document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light',
     fontScale: 1, fontFamily: '', fontWeight: 400, pageFonts: normalizePageFonts(null), pageScale: 1, webTheme: 'app',
+    pageShortcuts: { ...defaultPageShortcuts },
     playlistDisplay: { local: 'list', netease: 'tile' }, trackIndicators: { source: true, download: true },
     playlistSections: { ...defaultPlaylistSections },
     selectOnTrackLocate: false, reorderAnimation: true, playlistIconButtons: false, neteaseFullPlaylist: false,
     shufflePlaylistTracks: false, trackHoverStyle: 'highlight', recentPlaylistsFirst: false, skipUnavailable: false,
-    vinylRotation: true, vinylEffect: 'off', progressMotion: defaultProgressMotion,
+    musicMotionStrength: defaultMusicMotionStrength,
+    studyVoices: { ...defaultStudyVoices },
+    vinylRotation: true, vinylThickness: defaultVinylThickness, vinylEffect: 'off', progressMotion: defaultProgressMotion,
     wheelControls: true, shufflePrevious: 'history', playlistScrollbar: 'always', trackDividers: true,
     coverGlow: normalizeCoverGlow(null), coverGlowStrength: defaultGlowStrength,
   };
@@ -40,6 +51,9 @@ function browserSettings(settings: StartupSettings) {
     settings.qqMusicQuality = qqMusicQuality(preference('qq-music-quality'));
     settings.downloadFormat = normalizeDownloadFormat(preference('download-format'));
     settings.coverPresentation = normalizeCoverPresentation(jsonPreference('cover-presentation'));
+    settings.lyricLayout = normalizeLyricLayout(preference('lyric-layout'));
+    settings.lyricAppearance = normalizeLyricAppearance(jsonPreference('lyric-appearance'));
+    settings.wallpaperTheme = normalizeWallpaperTheme(jsonPreference('wallpaper-theme'));
     settings.inspiration = normalizeInspiration(jsonPreference('inspiration'));
     settings.accent = normalizeAccent(preference('accent'));
     const fontScale = Number(preference('font-scale'));
@@ -48,7 +62,8 @@ function browserSettings(settings: StartupSettings) {
     settings.fontWeight = normalizeFontWeight(Number(preference('font-weight')));
     settings.pageFonts = normalizePageFonts(jsonPreference('page-fonts'));
     const pageScale = Number(preference('page-scale'));
-    if (pageScale >= 0.75 && pageScale <= 1.5) settings.pageScale = pageScale;
+    if (pageScale >= pageScaleMin && pageScale <= pageScaleMax) settings.pageScale = pageScale;
+    settings.pageShortcuts = normalizePageShortcuts(jsonPreference('page-shortcuts'));
     const webTheme = preference('web-theme');
     if (webTheme === 'light' || webTheme === 'dark') settings.webTheme = webTheme;
     const display = jsonPreference('playlist-display');
@@ -68,6 +83,9 @@ function browserSettings(settings: StartupSettings) {
     settings.coverGlow = normalizeCoverGlow(jsonPreference('cover-glow'));
     settings.coverGlowStrength = normalizeGlowStrength(jsonPreference('cover-glow-strength'));
     const hover = preference('track-hover-style');
+    settings.musicMotionStrength = normalizeMusicMotionStrength(jsonPreference('music-motion-strength'));
+    settings.studyVoices = normalizeStudyVoices(jsonPreference('study-voices'));
+    settings.vinylThickness = normalizeVinylThickness(Number(preference('vinyl-thickness')));
     settings.vinylEffect = normalizeVinylEffect(preference('vinyl-effect'));
     settings.vinylRotation = preference('vinyl-rotation') !== 'false';
     settings.progressMotion = normalizeProgressMotion(preference('progress-motion'));

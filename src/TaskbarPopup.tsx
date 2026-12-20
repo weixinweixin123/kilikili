@@ -177,8 +177,7 @@ export function TaskbarPopup() {
       <div className="taskbar-popup-ambient" aria-hidden="true" style={glowStyle(state.coverGlowStrength)}>
       <CoverWash cover={state.cover} />
     </div>}
-    <div className="taskbar-popup-content" data-edge={state.visible && !state.detached ? state.motionEdge : undefined}
-      data-leaving={state.fadingOut}>
+    <div className="taskbar-popup-content">
     <header className="taskbar-popup-heading">
       <span className="taskbar-popup-brand">{state.detached && <GripHorizontal size={14} aria-hidden="true" />}<span className="taskbar-popup-wordmark" role="img" aria-label="kilikili" /></span>
       <div className="taskbar-popup-heading-actions">
@@ -207,7 +206,7 @@ export function TaskbarPopup() {
       <button className="icon-button taskbar-popup-collect" aria-label="加入歌单" title="加入歌单"
         disabled={!state.canCollect || state.locked} onClick={() => void request('collect')}><ListPlus size={17} /></button>
     </section>
-    {(widget === 'visualizer' || state.progressSpectrum) && <TaskbarSpectrum start={bridge.startSpectrum}
+    {(widget === 'visualizer' || state.progressSpectrum) && <TaskbarSpectrum start={bridge.startSpectrum} strength={state.musicMotionStrength}
       sourceKey={state.spectrumSourceKey} visible={state.visible && widget === 'visualizer'}
       widget={widget === 'visualizer'} publish={state.progressSpectrum ? bridge.publishLevels : undefined} />}
     {widget === 'lyrics' && (state.loading ? <div className="taskbar-popup-widget" />

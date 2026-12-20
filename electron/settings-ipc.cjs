@@ -10,11 +10,11 @@ function registerSettingsIpc({ handle, ui, audio, appearance, shortcuts, popup, 
 
   handle('settings:startup', async () => {
     const { fontScale, fontFamily, fontWeight, pageFonts, playlistDisplay, playlistSections, playlistIconButtons, neteaseFullPlaylist, shufflePlaylistTracks,
-      trackIndicators, selectOnTrackLocate, reorderAnimation, trackHoverStyle, recentPlaylistsFirst, skipUnavailable,
-      wheelControls, shufflePrevious, vinylRotation, vinylEffect, progressMotion, playlistScrollbar, trackDividers, coverGlow, coverGlowStrength, accent, inspiration, coverPresentation, downloadFormat, neteaseQuality, qqMusicQuality } = await ui.snapshot();
+      trackIndicators, selectOnTrackLocate, reorderAnimation, trackHoverStyle, recentPlaylistsFirst, skipUnavailable, lyricLayout, lyricAppearance, wallpaperTheme, pageShortcuts,
+      wheelControls, shufflePrevious, studyVoices, musicMotionStrength, vinylRotation, vinylThickness, vinylEffect, progressMotion, playlistScrollbar, trackDividers, coverGlow, coverGlowStrength, accent, inspiration, coverPresentation, downloadFormat, neteaseQuality, qqMusicQuality } = await ui.snapshot();
     return { ...runtime.appearance(), fontScale, fontFamily, fontWeight, pageFonts, playlistDisplay, playlistSections, playlistIconButtons, neteaseFullPlaylist,
-      shufflePlaylistTracks, trackIndicators, selectOnTrackLocate, reorderAnimation, trackHoverStyle,
-      recentPlaylistsFirst, skipUnavailable, wheelControls, shufflePrevious, vinylRotation, vinylEffect, progressMotion, playlistScrollbar, trackDividers, coverGlow, coverGlowStrength, accent, inspiration, coverPresentation, downloadFormat, neteaseQuality, qqMusicQuality };
+      shufflePlaylistTracks, trackIndicators, selectOnTrackLocate, reorderAnimation, trackHoverStyle, lyricLayout, lyricAppearance, wallpaperTheme, pageShortcuts,
+      recentPlaylistsFirst, skipUnavailable, wheelControls, shufflePrevious, studyVoices, musicMotionStrength, vinylRotation, vinylThickness, vinylEffect, progressMotion, playlistScrollbar, trackDividers, coverGlow, coverGlowStrength, accent, inspiration, coverPresentation, downloadFormat, neteaseQuality, qqMusicQuality };
   });
 
   handle('audio-settings:load', audio.load);
@@ -75,6 +75,11 @@ function registerSettingsIpc({ handle, ui, audio, appearance, shortcuts, popup, 
     runtime.setPageScale(saved);
     return saved;
   });
+  synced('ui-settings:page-shortcuts:save', async value => {
+    const saved = await ui.savePageShortcuts(value);
+    runtime.setPageShortcuts(saved);
+    return saved;
+  });
   handle('ui-settings:web-theme:load', () => runtime.appearance().webTheme);
   synced('ui-settings:web-theme:save', async value => {
     const saved = await ui.saveWebTheme(value);
@@ -83,7 +88,8 @@ function registerSettingsIpc({ handle, ui, audio, appearance, shortcuts, popup, 
   });
   handle('ui-settings:popup-timing:load', ui.loadPopupTiming);
   synced('ui-settings:popup-timing:save', async (value, base) => {
-    const saved = await ui.savePopupTiming(mergePreference(value, base, await ui.loadPopupTiming()));
+    const current = { followWindows: undefined, ...await ui.loadPopupTiming() };
+    const saved = await ui.savePopupTiming(mergePreference(value, base, current));
     popup.setTiming(saved);
     return saved;
   });
@@ -111,6 +117,12 @@ function registerSettingsIpc({ handle, ui, audio, appearance, shortcuts, popup, 
   synced('ui-settings:shuffle-playlist-tracks:save', ui.saveShufflePlaylistTracks);
   handle('ui-settings:track-hover-style:load', ui.loadTrackHoverStyle);
   synced('ui-settings:track-hover-style:save', ui.saveTrackHoverStyle);
+  synced('ui-settings:music-motion-strength:save', ui.saveMusicMotionStrength);
+  synced('ui-settings:lyric-layout:save', ui.saveLyricLayout);
+  synced('ui-settings:lyric-appearance:save', ui.saveLyricAppearance);
+  synced('ui-settings:wallpaper-theme:save', ui.saveWallpaperTheme);
+  synced('ui-settings:study-voices:save', ui.saveStudyVoices);
+  synced('ui-settings:vinyl-thickness:save', ui.saveVinylThickness);
   synced('ui-settings:vinyl-effect:save', ui.saveVinylEffect);
   synced('ui-settings:vinyl-rotation:save', ui.saveVinylRotation);
   synced('ui-settings:progress-motion:save', ui.saveProgressMotion);

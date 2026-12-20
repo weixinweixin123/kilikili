@@ -5,6 +5,7 @@ import { defaultPreferences } from './startup-settings';
 import { applyTheme } from './theme';
 import { applyFonts } from './page-fonts';
 import { normalizeShufflePrevious } from '../shared/listening.mjs';
+import { defaultPageShortcuts, pageShortcutAction, shortcutFromKey, stepPageScale, type PageShortcutAction } from '../shared/page-shortcuts.mjs';
 
 type Desktop = NonNullable<typeof window.shengban>;
 type Key = keyof StartupSettings;
@@ -14,6 +15,9 @@ type Writers = {
 
 const writers: Writers = {
   coverPresentation: (desktop, value, previous) => desktop.saveCoverPresentation(value, previous),
+  lyricLayout: (desktop, value) => desktop.saveLyricLayout(value),
+  lyricAppearance: (desktop, value, previous) => desktop.saveLyricAppearance(value, previous),
+  wallpaperTheme: (desktop, value, previous) => desktop.saveWallpaperTheme(value, previous),
   inspiration: (desktop, value, previous) => desktop.saveInspiration(value, previous),
   neteaseQuality: (desktop, value) => desktop.saveNeteaseQuality(value),
   qqMusicQuality: (desktop, value) => desktop.saveQQMusicQuality(value),
@@ -25,6 +29,7 @@ const writers: Writers = {
   fontWeight: (desktop, value) => desktop.saveFontWeight(value),
   pageFonts: (desktop, value, previous) => desktop.savePageFonts(value, previous),
   pageScale: (desktop, value) => desktop.savePageScale(value),
+  pageShortcuts: (desktop, value) => desktop.savePageShortcuts(value),
   webTheme: (desktop, value) => desktop.saveWebTheme(value),
   playlistDisplay: (desktop, value, previous) => desktop.savePlaylistDisplay(value, previous),
   playlistSections: (desktop, value, previous) => desktop.savePlaylistSections(value, previous),
@@ -34,6 +39,9 @@ const writers: Writers = {
   shufflePlaylistTracks: (desktop, value) => desktop.saveShufflePlaylistTracks(value),
   selectOnTrackLocate: (desktop, value) => desktop.saveTrackLocateSelection(value),
   reorderAnimation: (desktop, value) => desktop.saveReorderAnimation(value),
+  musicMotionStrength: (desktop, value) => desktop.saveMusicMotionStrength(value),
+  studyVoices: (desktop, value, previous) => desktop.saveStudyVoices(value, previous),
+  vinylThickness: (desktop, value) => desktop.saveVinylThickness(value),
   vinylEffect: (desktop, value) => desktop.saveVinylEffect(value),
   vinylRotation: (desktop, value) => desktop.saveVinylRotation(value),
   progressMotion: (desktop, value) => desktop.saveProgressMotion(value),
@@ -81,6 +89,19 @@ export function usePreferences(initial: StartupSettings, fail: (error: unknown) 
   const { fontFamily, fontScale, fontWeight, pageFonts } = values;
   useLayoutEffect(() => applyFonts({ fontFamily, fontScale, fontWeight, pageFonts }),
     [fontFamily, fontScale, fontWeight, pageFonts]);
+  useEffect(() => {
+    const adjust = (action: PageShortcutAction) => void change('pageScale', stepPageScale(latest.current.pageScale, action));
+    if (window.shengban) return window.shengban.onPageShortcutAction(adjust);
+    function onKey(event: KeyboardEvent) {
+      if (event.defaultPrevented || event.isComposing || event.getModifierState('AltGraph')) return;
+      const accelerator = shortcutFromKey(event, true);
+      const action = pageShortcutAction(latest.current.pageShortcuts, accelerator);
+      if (action || pageShortcutAction(defaultPageShortcuts, accelerator)) event.preventDefault();
+      if (action) adjust(action);
+    }
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
   useEffect(() => {
     if (playlistScrollbar !== 'auto') return;
     const timers = new Map<HTMLElement, number>();
@@ -171,6 +192,15 @@ export function usePreferences(initial: StartupSettings, fail: (error: unknown) 
     update({ ...defaultPreferences(), theme: matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light' });
   }
 
-  return { values, saving, change, acceptSynced, reset };
+  async function changeQuality(key: 'neteaseQuality' | 'qqMusicQuality', value: StartupSettings[typeof key]) {
+    await change(key, value);
+    return latest.current[key] === value;
+  }
+
+  function changeLyricAppearance(patch: Partial<StartupSettings['lyricAppearance']>) {
+    return change('lyricAppearance', { ...latest.current.lyricAppearance, ...patch });
+  }
+
+  return { values, saving, change, changeQuality, changeLyricAppearance, acceptSynced, reset };
 }
 export type Preferences = ReturnType<typeof usePreferences>;

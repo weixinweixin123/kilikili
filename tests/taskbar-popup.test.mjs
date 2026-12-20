@@ -44,12 +44,15 @@ test('collect requires a ready library, available unlocked song and matching sou
 test('popup positions inside work area across bottom, top, side taskbars and negative-origin monitors', () => {
   const thumbnail = { x: 500, y: 650, width: 300, height: 200 };
   const bottom = popupBounds(thumbnail, { x: 0, y: 850, width: 1600, height: 50 }, { x: 0, y: 0, width: 1600, height: 850 });
-  assert.equal(bottom.y, 618);
+  assert.equal(bottom.y, 636);
   assert.equal(bottom.width, 360);
   const top = popupBounds(thumbnail, { x: 0, y: 0, width: 1600, height: 50 }, { x: 0, y: 50, width: 1600, height: 850 });
   assert.equal(top.y, 58);
   const left = popupBounds(thumbnail, { x: -1600, y: 0, width: 50, height: 900 }, { x: -1550, y: 0, width: 1550, height: 900 });
   assert.ok(left.x >= -1550 && left.x + left.width <= 0);
+  assert.equal(left.y, 647, 'side taskbar preview is centered on its target');
+  assert.equal(popupBounds(thumbnail, { x: 0, y: 0, width: 1600, height: 50 },
+    { x: 0, y: 0, width: 1600, height: 900 }).y, 58, 'auto-hidden top taskbar still opens downward');
   const tiny = popupBounds(thumbnail, { x: 0, y: 180, width: 320, height: 40 }, { x: 0, y: 0, width: 320, height: 180 });
   assert.deepEqual(tiny, { x: 0, y: 0, width: 320, height: 180 });
 });
@@ -96,12 +99,14 @@ function fixture(t, options = {}) {
   }
   const probe = {
     snapshot: () => { snapshots++; if (failure) throw failure; return desktop; },
+    getHoverDelay: () => options.windowsDelay,
     pause: () => { pauses++; },
     reset: () => { resets++; },
   };
   const controller = createTaskbarPopup({
     host, BrowserWindow: Window, url: 'file:///app#taskbar-popup', preload: '/preload',
-    timing: options.timing, motionEnabled: options.motionEnabled, layout: options.layout, hiddenPlaylists: options.hiddenPlaylists, coverGlow: options.coverGlow,
+    timing: { followWindows: false, ...options.timing }, motionEnabled: options.motionEnabled ?? (() => false),
+    layout: options.layout, hiddenPlaylists: options.hiddenPlaylists, coverGlow: options.coverGlow,
     coverGlowStrength: options.coverGlowStrength,
     getAudioFrame: options.getAudioFrame, loadLyrics: options.loadLyrics, platform: options.platform || 'win32',
     saveLayout: async value => { layouts.push(value); },
@@ -111,6 +116,11 @@ function fixture(t, options = {}) {
     } } : { probe }),
     preview: { invalidate: () => { invalidations++; } },
     order: { protectFromPeek: () => {}, occlusion: () => blockers, unwatchFlyouts: () => {},
+      movePopupBy: (_handle, dx, dy) => {
+        const window = windows.at(-1);
+        window.bounds = { ...window.bounds, x: window.bounds.x + dx, y: window.bounds.y + dy };
+        return true;
+      },
       watchTaskbarFlyout: (handle, button) => { if (handle && button) dismissedFlyouts.push(handle); }, dismissPreviews: previews => {
       const handles = [...previews].map(preview => preview.handle);
       dismissed.push(handles);
@@ -133,28 +143,28 @@ function fixture(t, options = {}) {
     ready() { controller.prepare(); windows.at(-1).webContents.emit('did-finish-load'); } };
 }
 
-test('popup fades in once at the taskbar edge, reverses departure and leaves the hit area fixed', t => {
-  const f = fixture(t, { timing: { showDelay: 0, hideDelay: 280 } });
+test('whole popup slides and fades once, reversing smoothly when the pointer returns', t => {
+  const f = fixture(t, { timing: { showDelay: 0, hideDelay: 280 }, motionEnabled: () => true });
   f.desktop.button = { x: 680, y: 850, width: 44, height: 50 };
   f.ready(); f.advance(40);
   const window = f.windows[0];
-  const bounds = { ...window.bounds };
   assert.equal(window.showOpacity, 0);
-  assert.equal(f.controller.snapshot().motionEdge, 'bottom');
+  assert.equal(window.bounds.y, 642);
   f.advance(80);
   assert.ok(window.opacity > 0 && window.opacity < 1);
   f.controller.update({ ...state, sourceKey: 'song:2' });
   f.advance(120);
   assert.equal(window.opacity, 1);
+  assert.equal(window.bounds.y, 636);
+  const bounds = { ...window.bounds };
   assert.ok(window.samples.every((value, index) => !index || window.samples[index - 1] <= value));
   f.desktop.cursor = { x: 10, y: 10 };
-  f.advance(240);
-  assert.equal(f.controller.snapshot().fadingOut, true);
+  f.advance(280);
   const intermediate = window.opacity;
   assert.ok(intermediate > 0 && intermediate < 1);
+  assert.ok(window.bounds.y > bounds.y);
   f.desktop.cursor = { x: 700, y: 700 };
   f.advance(40);
-  assert.equal(f.controller.snapshot().fadingOut, false);
   assert.equal(window.visible, true);
   f.advance(160);
   assert.equal(window.opacity, 1);
@@ -163,7 +173,7 @@ test('popup fades in once at the taskbar edge, reverses departure and leaves the
   f.advance(320);
   assert.equal(window.visible, false);
   assert.equal(window.opacity, 1);
-  assert.equal(f.controller.snapshot().motionEdge, undefined);
+  assert.deepEqual(window.bounds, bounds);
 });
 
 test('explicit hide cancels pending fades, system reduced motion bypasses them on the next show', t => {
@@ -183,7 +193,7 @@ test('explicit hide cancels pending fades, system reduced motion bypasses them o
   assert.equal(window.visible, true);
   assert.equal(window.showOpacity, 1);
   assert.equal(window.samples.length, count);
-  assert.equal(f.controller.snapshot().motionEdge, undefined);
+  assert.equal(window.bounds.y, 636);
 });
 
 test('hover needs both this app native request and taskbar proximity; timeline changes never reopen it', t => {
@@ -322,9 +332,9 @@ test('changing widgets keeps the bottom taskbar anchor and restores each manuall
   assert.equal(popup.bounds.height, 172);
   const bottom = popup.bounds.y + popup.bounds.height;
   f.controller.setWidget('visualizer');
-  assert.equal(popup.bounds.height, 224);
+  assert.equal(popup.bounds.height, 206);
   assert.equal(popup.bounds.y + popup.bounds.height, bottom);
-  assert.equal(popup.minimumSize.height, 204);
+  assert.equal(popup.minimumSize.height, 180);
 
   popup.setBounds({ ...popup.bounds, y: bottom - 250, height: 250 });
   popup.emit('resized');
@@ -479,7 +489,7 @@ test('disabled startup never prepares a window, scans hover or accepts popup act
   assert.equal(f.snapshots(), 0);
   assert.equal(f.invalidations(), 0);
   assert.equal(await f.controller.request({ action: 'volume', value: .3 }), false);
-  f.controller.setTiming({ enabled: true, showDelay: 400, hideDelay: 800 });
+  f.controller.setTiming({ enabled: true, followWindows: false, showDelay: 400, hideDelay: 800 });
   assert.equal(f.windows.length, 1, 'enabling prewarms a popup');
   f.ready(); f.controller.thumbnailRequested(); f.advance(400);
   assert.equal(f.windows[0].visible, false, 'preserved dwell still applies');
@@ -504,7 +514,7 @@ test('disabling immediately hides popup, cancels pending actions and stops nativ
   assert.equal(f.windows[0].visible, false);
   assert.equal(await f.controller.request({ action: 'toggle', sourceKey: 'song:1' }), false);
   f.controller.update({ ...state, time: 45 });
-  f.controller.setTiming({ enabled: true, showDelay: 400, hideDelay: 800 });
+  f.controller.setTiming({ enabled: true, followWindows: false, showDelay: 400, hideDelay: 800 });
   f.advance(400); assert.equal(f.windows[0].visible, false);
   f.advance(40); assert.equal(f.windows[0].visible, true, 'old dismissal cannot prevent re-enabled hover');
   assert.equal(f.windows[0].messages.at(-1)[1].time, 45);
@@ -534,7 +544,7 @@ test('unsupported platforms remain inert, but temporary failures no longer perma
     assert.equal(f.pauses(), 1); assert.equal(f.resets(), 1);
     f.ready();
     f.desktop.button = { x: 680, y: 850, width: 44, height: 50 };
-    f.advance(120);
+    f.advance(440);
     assert.ok(f.snapshots() > 1);
     assert.equal(f.windows[0].visible, true);
   });
@@ -676,7 +686,10 @@ test('progress can share the analyser with any widget without showing or enablin
   assert.ok(!f.controller.acceptsProgress(event, 'stale', [0, 0, 0]));
   assert.ok(!f.controller.acceptsProgress({ ...event, senderFrame: {} }, state.sourceKey, [0, 0, 0]));
   for (const levels of [[0], [1, Infinity, 0], ['a', 0, 0], [0, 0, -1]]) assert.ok(!accepts(levels));
-  for (const change of [{ muted: true }, { volume: 0 }, { playing: false }, { progressSpectrum: false }]) {
+  f.controller.update({ ...playing, musicMotionStrength: 200 });
+  assert.equal(f.controller.snapshot().musicMotionStrength, 200);
+  assert.ok(accepts());
+  for (const change of [{ musicMotionStrength: 0 }, { muted: true }, { volume: 0 }, { playing: false }, { progressSpectrum: false }]) {
     f.controller.update({ ...playing, ...change });
     assert.ok(!accepts());
     assert.equal(f.controller.snapshot().spectrumSourceKey, '');
@@ -727,7 +740,7 @@ test('identified taskbar button opens after dwell without any DWM request or sys
   assert.equal(f.windows[0].visible, false, 'short passes do not open popup');
   f.advance(40);
   assert.equal(f.windows[0].visible, true);
-  assert.equal(f.windows[0].bounds.y, 618);
+  assert.equal(f.windows[0].bounds.y, 636);
   f.controller.hide();
   f.advance(1000);
   assert.equal(f.windows[0].visible, false, 'explicit dismissal lasts until pointer leaves button');
@@ -752,6 +765,34 @@ test('taskbar button dwell cancels on pointer leave or mouse press', t => {
   f.desktop.pressed = false;
   f.advance(120); f.advance(480);
   assert.equal(f.windows[0].visible, true);
+});
+
+test('the default hover follows Windows timing and yields to a taskbar button click', t => {
+  const f = fixture(t, { timing: { followWindows: undefined, showDelay: 100, hideDelay: 100 }, windowsDelay: 480 });
+  f.desktop.thumbnails = [];
+  f.desktop.button = { x: 680, y: 850, width: 44, height: 50 };
+  f.ready();
+  f.advance(480);
+  assert.equal(f.windows[0].visible, false);
+  f.advance(40);
+  assert.equal(f.windows[0].visible, true);
+  f.desktop.pressed = true;
+  f.advance(40);
+  assert.equal(f.windows[0].visible, false);
+  f.desktop.pressed = false;
+  f.advance(600);
+  assert.equal(f.windows[0].visible, false, 'one click dismisses this hover');
+});
+
+test('Windows mode uses the owned preview trigger without adding a second dwell', t => {
+  const f = fixture(t, { timing: { followWindows: true, showDelay: 1000 }, windowsDelay: 480 });
+  f.ready();
+  f.advance(40);
+  assert.equal(f.windows[0].visible, false);
+  f.controller.thumbnailRequested();
+  f.advance(40);
+  assert.equal(f.windows[0].visible, true);
+  assert.deepEqual(f.dismissed, [['1']]);
 });
 
 test('popup uses topmost controls and raises again when a late native preview covers it without taking focus', t => {
@@ -1026,7 +1067,7 @@ test('configured delays apply equally to native button and thumbnail hover, incl
   for (const button of [true, false]) await t.test(button ? 'button' : 'thumbnail', t => {
     const f = fixture(t);
     f.ready();
-    f.controller.setTiming({ showDelay: 400, hideDelay: 1000 });
+    f.controller.setTiming({ followWindows: false, showDelay: 400, hideDelay: 1000 });
     if (button) f.desktop.button = { x: 680, y: 850, width: 44, height: 50 };
     else f.controller.thumbnailRequested();
     f.advance(400);
@@ -1038,7 +1079,7 @@ test('configured delays apply equally to native button and thumbnail hover, incl
     assert.equal(f.windows[0].visible, true);
     f.advance(40);
     assert.equal(f.windows[0].visible, false);
-    f.controller.setTiming({ showDelay: 0, hideDelay: 0 });
+    f.controller.setTiming({ followWindows: false, showDelay: 0, hideDelay: 0 });
     f.advance(40);
     f.desktop.cursor = { x: 700, y: 880 };
     if (!button) {
@@ -1056,7 +1097,7 @@ test('configured delays apply equally to native button and thumbnail hover, incl
 test('long configured dwell is not bypassed or indefinitely reset by repeated DWM messages', t => {
   const f = fixture(t);
   f.ready();
-  f.controller.setTiming({ showDelay: 2000, hideDelay: 260 });
+  f.controller.setTiming({ followWindows: false, showDelay: 2000, hideDelay: 260 });
   for (let i = 0; i < 10; i++) { f.controller.thumbnailRequested(); f.advance(200); }
   assert.equal(f.windows[0].visible, false);
   f.advance(40);

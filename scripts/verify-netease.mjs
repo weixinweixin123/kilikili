@@ -575,9 +575,9 @@ try {
   await app.evaluate(() => { globalThis.neteaseQA.streamDelay = 0; });
   await button('当前歌曲更多操作').click();
   const menu = page.getByRole('menu');
-  assert.equal(await menu.getByRole('menuitem').count(), 3);
-  assert.equal(await menu.getByRole('menuitem', { name: '查看网易云评论', exact: true }).count(), 1);
+  assert.deepEqual(await menu.getByRole('menuitem').allTextContents(), ['裁剪歌曲', '打开文件位置']);
   await page.keyboard.press('Escape');
+  assert.equal(await button('网易云评论').isVisible(), true);
   assert.equal(await button('B站评论').count(), 0);
   assert.equal(await button('屏幕全屏').isDisabled(), true);
   await remoteRow(1035).hover();

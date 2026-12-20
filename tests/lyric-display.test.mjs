@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { findLyricMatches, lyricCopyText, lyricStyles, normalizeLyricDisplay } from '../shared/lyric-display.mjs';
+import { findLyricMatches, lyricCopyText, lyricLayouts, lyricStyles, normalizeLyricDisplay, normalizeLyricLayout } from '../shared/lyric-display.mjs';
 
 test('lyric display preferences validate saved data and clamp font size', () => {
   const defaults = { translation: true, romanized: false, size: 24, alignment: 'center', style: 'classic' };
@@ -12,8 +12,8 @@ test('lyric display preferences validate saved data and clamp font size', () => 
   assert.deepEqual(normalizeLyricDisplay({ translation: 'false', romanized: 1, size: '20', alignment: '<script>' }), defaults);
 });
 
-test('lyric styles migrate existing preferences and only accept named layouts', () => {
-  assert.deepEqual(lyricStyles.map(style => style.id), ['classic', 'immersive', 'vinyl', 'focus']);
+test('lyric styles migrate existing preferences and only accept named styles', () => {
+  assert.deepEqual(lyricStyles.map(style => style.id), ['classic', 'immersive', 'vinyl', 'focus', 'custom']);
   assert.deepEqual(normalizeLyricDisplay({ style: 'paper', size: 32, romanized: true }),
     { style: 'classic', size: 32, translation: true, romanized: true, alignment: 'center' });
   for (const { id: style } of lyricStyles) {
@@ -22,6 +22,15 @@ test('lyric styles migrate existing preferences and only accept named layouts', 
   }
   for (const style of [undefined, null, false, 'unknown', '<img>', {}, 1]) {
     assert.equal(normalizeLyricDisplay({ style }).style, 'classic');
+  }
+});
+
+test('lyric layouts accept each preset and default to standard for old or invalid settings', () => {
+  const layouts = ['standard', 'parallel', 'spotlight', 'compact', 'staggered', 'depth'];
+  assert.deepEqual(lyricLayouts.map(layout => layout.id), layouts);
+  for (const layout of layouts) assert.equal(normalizeLyricLayout(layout), layout);
+  for (const invalid of [undefined, null, 'focus', 'unknown', ['compact'], {}]) {
+    assert.equal(normalizeLyricLayout(invalid), 'standard');
   }
 });
 

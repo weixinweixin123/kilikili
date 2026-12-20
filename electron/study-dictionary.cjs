@@ -1,4 +1,5 @@
 const { japaneseForm, englishForm } = require('./study-word-forms.cjs');
+const { isStudyVoiceFor, isStudyVoicePreset } = require('../shared/study-voices.mjs');
 const origin = 'https://dict.youdao.com';
 const supportedWord = /^[\p{L}\p{M}][\p{L}\p{M}'’\-・ー]*$/u;
 const lookupCache = new Map();
@@ -109,17 +110,16 @@ async function fetchVoice(endpoint, parameters) {
   return bytes;
 }
 
-async function readStudyWord(input, language) {
+async function readStudyWord(input, language, voice = 'natural') {
   const { word, le } = dictionaryQuery(input, language);
-  return cached(voiceCache, `${le}:${word}`, 64, async () => {
-    try {
-      return await fetchVoice(origin + '/dictvoice', { audio: word, le, ...(language === 'en' && { type: '2' }) });
-    } catch {
-      return fetchVoice('https://fanyi.baidu.com/gettts', {
-        lan: language === 'ja' ? 'jp' : 'en', text: word, spd: '3', source: 'web',
-      });
-    }
-  });
+  if (!isStudyVoiceFor(voice, language)) throw new Error('无效的点读人声');
+  if (!isStudyVoicePreset(voice)) {
+    return cached(voiceCache, JSON.stringify([voice, word]), 64, () => require('./study-system-voices.cjs').readSystemStudyWord(word, voice));
+  }
+  // Use one synthesizer per language. Dictionary recordings can use a different speaker for each word.
+  return cached(voiceCache, `${le}:${word}`, 64, () => fetchVoice('https://fanyi.baidu.com/gettts', {
+    lan: language === 'ja' ? 'jp' : 'en', text: word, spd: '3', source: 'web',
+  }));
 }
 
 module.exports = { lookupStudyWord, readStudyWord };

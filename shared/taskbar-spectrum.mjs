@@ -1,3 +1,5 @@
+import { defaultMusicMotionStrength, scaleMotionLevel } from './progress-motion.mjs';
+
 // Frequency bands are in Hz. Curves share a 480 × 100 viewBox, with the resting line at y=50.
 const bands = [[45, 250], [250, 2000], [2000, 10000]];
 
@@ -36,12 +38,13 @@ export function createSpectrumMotion(binHz) {
   const phases = [0, 2, 4];
   let last = -Infinity;
   /** @param {Uint8Array} bins @param {number} now */
-  return function sample(bins, now, reducedMotion = false) {
-    const levels = measure(bins, now);
+  return function sample(bins, now, reducedMotion = false, strength = defaultMusicMotionStrength) {
+    const gain = strength / 100;
+    const levels = measure(bins, now).map(level => scaleMotionLevel(level, gain));
     const dt = Math.max(0, Math.min(80, now - last));
     last = now;
     if (!reducedMotion) levels.forEach((level, band) => {
-      phases[band] += dt * .001 * (1.2 + band * .36 + level * 2.4);
+      phases[band] += dt * Math.sqrt(gain) * .001 * (1.2 + band * .36 + level * 2.4);
     });
     if (Math.max(...levels) < .012) return null;
     return levels.map((level, band) => {

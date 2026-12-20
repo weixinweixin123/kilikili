@@ -621,6 +621,7 @@ export const NeteasePage = memo(function NeteasePage({ search, active, enabled, 
   </>;
   const heading = <>
     <PlaylistSummary editKey={editKey} title={title} cover={playlist?.cover || selectedCollection?.cover}
+      searchProvider={view?.kind === 'search' ? 'netease' : undefined}
       plays={headingPlaylistId && playCounts ? playCounts.get(`netease:${headingPlaylistId}`) ?? 0 : undefined}
       count={songs?.total} pending={!songs && busy} />
     {error && view && <div className="netease-error" role="alert"><span>{error}</span>

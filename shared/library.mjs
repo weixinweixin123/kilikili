@@ -2,6 +2,7 @@ import { canonicalDouyinUrl, douyinCover } from './douyin.mjs';
 import { isBilibiliUrl } from './bilibili.mjs';
 import { neteaseCover, neteaseSongId } from './netease.mjs';
 import { qqMusicCover, qqMusicPlaylistId, qqMusicSongId, qqMusicSongUrl } from './qqmusic.mjs';
+import { isWebpDataUrl } from './webp-image.mjs';
 
 export const MAX_PLAYLISTS = 100;
 export const MAX_PLAYLIST_TRACKS = 10000;
@@ -22,11 +23,7 @@ export function validPlaylistEdit(id, field, value) {
       !playlistEditFields.includes(field) || typeof value !== 'string') return false;
   if (value === '') return true; // Reset a single field.
   if (field === 'pinnedUrl') return canonicalTrackUrl(value) === value && (id.startsWith('local:') || !value.startsWith('kilikili-local:'));
-  const prefix = 'data:image/webp;base64,';
-  if (value.length > MAX_COVER_LENGTH || !value.startsWith(prefix)) return false;
-  const data = value.slice(prefix.length);
-  return data.length >= 32 && data.length % 4 === 0 && /^UklGR[A-Za-z0-9+/]+={0,2}$/.test(data) &&
-    atob(data.slice(0, 20)).slice(8) === 'WEBPVP8';
+  return isWebpDataUrl(value, MAX_COVER_LENGTH);
 }
 
 /** @param {MusicLibrary} library @param {string} id @param {PlaylistEdits} patch @returns {MusicLibrary} */

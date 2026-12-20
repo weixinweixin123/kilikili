@@ -12,6 +12,7 @@ interface Props {
   disabled: boolean;
   wheelEnabled: boolean;
   motion?: ProgressMotion;
+  strength?: number;
   spectrumKey?: string;
   onSeek(value: number): Promise<boolean>;
 }
@@ -25,7 +26,7 @@ export function PlaybackSeekBar({ clock, restoredTime, timeOffset = 0, ...props 
   return <SeekBar {...props} time={Math.max(0, (restoredTime ?? time) - timeOffset)} />;
 }
 
-export function SeekBar({ time, duration, displayDuration, disabled, wheelEnabled, motion = 'off', spectrumKey, onSeek }: Props) {
+export function SeekBar({ time, duration, displayDuration, disabled, wheelEnabled, motion = 'off', strength, spectrumKey, onSeek }: Props) {
   const [preview, setPreview] = useState<number | null>(null);
   const [submitted, setSubmitted] = useState<{ id: number; value: number; started: number; acknowledged: boolean } | null>(null);
   const submissionId = useRef(0);
@@ -104,7 +105,7 @@ export function SeekBar({ time, duration, displayDuration, disabled, wheelEnable
       onBlur={() => { if (interaction.current === 'keyboard') commit(); else cancel(); }}
     />
     {motion !== 'off' && !disabled && preview === null && !submitted && progress > 0 && progress < 100 &&
-      <ProgressLine motion={motion} progress={progress} spectrumKey={spectrumKey} />}
+      <ProgressLine strength={strength} motion={motion} progress={progress} spectrumKey={spectrumKey} />}
     <time>{formatTime(displayDuration)}</time>
   </div>;
 }

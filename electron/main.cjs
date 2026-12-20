@@ -19,6 +19,7 @@ const { createEqualizerDeviceStore } = require('./equalizer-device-store.cjs');
 const { createAppearanceStore } = require('./appearance-store.cjs');
 const { createUiSettingsStore } = require('./ui-settings-store.cjs');
 const { registerSettingsIpc } = require('./settings-ipc.cjs');
+const pageShortcutSchema = import('../shared/page-shortcuts.mjs');
 const { createLoginStartup } = require('./login-startup.cjs');
 const { createWebThemeController } = require('./web-theme.cjs');
 const { createLibraryStore } = require('./library-store.cjs');
@@ -26,6 +27,7 @@ const { createLibrarySync } = require('./library-sync.cjs');
 const { createSettingsSyncStore } = require('./settings-sync-store.cjs');
 const { createStudyStore } = require('./study-store.cjs');
 const { createAppUpdates } = require('./app-updates.cjs');
+const { SCHEME: wallpaperScheme, createWallpaperEngine } = require('./wallpaper-engine.cjs');
 const { createBaiduDrive } = require('./baidu-drive.cjs');
 const { getProfilePath } = require('./profile-path.cjs');
 const { createTaskbarPreview } = require('./taskbar-preview.cjs');
@@ -38,6 +40,7 @@ const { createWorkspaceStore, normalizeWindowState, fitWindowBounds } = require(
 const { createPlaybackWorkspace } = require('./playback-workspace.cjs');
 const { createListeningStats } = require('./listening-stats.cjs');
 const { createNeteaseService } = require('./netease.cjs');
+const { createSearchSuggestions } = require('./search-suggestions.cjs');
 const { createSongRecognition } = require('./song-recognition.cjs');
 const { createNeteaseRefresh } = require('./netease-refresh.cjs');
 const { createNeteaseAuthStore } = require('./netease-auth-store.cjs');
@@ -60,8 +63,11 @@ const { setupDouyin } = require('./douyin-integration.cjs');
 const { setupQQMusic } = require('./qqmusic-integration.cjs');
 const { setupPlaylistBindings } = require('./playlist-bindings-ipc.cjs');
 
-protocol.registerSchemesAsPrivileged([ncmScheme, qqMusicScheme, bilibiliAudioScheme].map(scheme => ({ scheme,
-  privileges: { standard: true, secure: true, stream: true, supportFetchAPI: true, corsEnabled: true } })));
+protocol.registerSchemesAsPrivileged([
+  ...[ncmScheme, qqMusicScheme, bilibiliAudioScheme].map(scheme => ({ scheme,
+    privileges: { standard: true, secure: true, stream: true, supportFetchAPI: true, corsEnabled: true } })),
+  { scheme: wallpaperScheme, privileges: { standard: true, secure: true, stream: true } },
+]);
 const ncmAudio = createNcmAudioSource();
 const bilibiliAudio = createBilibiliAudioSource((url, options) => session.defaultSession.fetch(url, options));
 
@@ -130,6 +136,9 @@ const audioSettingsStore = createAudioSettingsStore(path.join(appDataPath, 'audi
 const equalizerDeviceStore = createEqualizerDeviceStore(path.join(appDataPath, 'equalizer-devices.json'), readAudioOutputDevices);
 const appearanceStore = createAppearanceStore(path.join(appDataPath, 'appearance.json'));
 const uiSettingsStore = createUiSettingsStore(path.join(appDataPath, 'ui-settings.json'));
+const wallpaperEngine = createWallpaperEngine({
+  loadDirectory: async () => (await uiSettingsStore.snapshot()).wallpaperEngineDirectory,
+});
 const libraryStore = createLibraryStore(path.join(appDataPath, 'library.json'));
 let qqMusicRefresh;
 let applySyncedSettings = async () => {};
@@ -400,7 +409,8 @@ async function readSource() {
     if (track) playbackWorkspace.record(appMode, track, snapshot.time, snapshot.paused === true);
     if (!closing && appMode === 'listen' && sampleRevision === listeningSampleRevision) {
       const context = listeningContext?.requestId === requestId ? listeningContext : undefined;
-      listeningStats.observe(snapshot, context?.origin, context?.track, track);
+      listeningStats.observe(context?.statsToken ? { ...snapshot, requestId: context.statsToken } : snapshot,
+        context?.origin, context?.track, track);
     }
     if (revision === sourceRevision && requestId === sourceRequestId) send('source:state', snapshot);
   } catch {
@@ -446,6 +456,8 @@ async function createWindow() {
   const initialWebTheme = event => { event.returnValue = webTheme.initialTheme(event); };
   ipcMain.on('web-theme:initial', initialWebTheme);
   let currentPageScale = startupUi?.pageScale ?? 1;
+  const { defaultPageShortcuts, pageShortcutAction, shortcutFromKey } = await pageShortcutSchema;
+  let currentPageShortcuts = startupUi?.pageShortcuts ?? defaultPageShortcuts;
   nativeTheme.themeSource = currentTheme;
   mainWindow = new BrowserWindow({
     show: !(smoke && process.argv.includes('--hidden')),
@@ -494,6 +506,21 @@ async function createWindow() {
       if (mediaFrame && contents && !contents.isDestroyed() && playbackIdentity(contents.getURL())) return contents.mainFrame;
     },
   }));
+  function listenForPageShortcuts(contents) {
+    contents.on('before-input-event', (event, input) => {
+      const recording = shortcuts.isRecording();
+      contents.setIgnoreMenuShortcuts(recording);
+      if (recording || input.isComposing || input.modifiers?.includes('altGr')) return;
+      const accelerator = shortcutFromKey({ code: input.code, key: input.key, ctrlKey: input.control,
+        altKey: input.alt, shiftKey: input.shift, metaKey: input.meta }, true);
+      const action = pageShortcutAction(currentPageShortcuts, accelerator);
+      // Suppress Electron's own zoom even when the default app shortcut has been cleared.
+      if (!action && !pageShortcutAction(defaultPageShortcuts, accelerator)) return;
+      event.preventDefault();
+      if (action && input.type === 'keyDown') send('page-shortcuts:action', action);
+    });
+  }
+  listenForPageShortcuts(mainWindow.webContents);
   mainWindow.on('closed', () => {
     session.defaultSession.unregisterPreloadScript(themePreloadId);
     ipcMain.removeListener('web-theme:initial', initialWebTheme);
@@ -511,6 +538,7 @@ async function createWindow() {
       const view = new WebContentsView({ webPreferences: { session: session.defaultSession, contextIsolation: true, sandbox: true,
         nodeIntegration: false, backgroundThrottling: true, disableHtmlFullscreenWindowResize: true, zoomFactor: currentPageScale } });
       webTheme.attach(view);
+      listenForPageShortcuts(view.webContents);
       return view;
     },
     attach: view => mainWindow.contentView.addChildView(view),
@@ -623,7 +651,7 @@ async function createWindow() {
     if (sourceLayout.mode === 'screen') void restoreStage(true);
   });
   const exitOnEscape = (event, input) => {
-    if (input.type !== 'keyDown' || input.key !== 'Escape' || sourceLayout.mode === 'page') return;
+    if (input.type !== 'keyDown' || input.key !== 'Escape' || sourceLayout.mode === 'page' || shortcuts.isRecording()) return;
     event.preventDefault();
     if (input.isAutoRepeat) return;
     presentationRequest++;
@@ -642,6 +670,7 @@ async function createWindow() {
     mainWindow.contentView.addChildView(sourceView);
     sourceLayout.apply();
     const wc = sourceView.webContents;
+    listenForPageShortcuts(wc);
     let lastPage = wc.getURL();
     const updatePage = url => {
       if (!closing && appMode === 'karaoke' && douyin.leavesDouyinPage(lastPage, url)) refreshDouyinAccount(true);
@@ -784,6 +813,7 @@ async function createWindow() {
   });
   const resolveDouyin = input => douyin.resolveDouyinVideo(input, (url, options) => ses.fetch(url, options));
   handle('source:resolve-douyin', resolveDouyin);
+  handle('search:suggest', createSearchSuggestions());
   const sourceUrlFor = async (query, accompaniment, provider) => {
     if (typeof query !== 'string' || ![undefined, 'bilibili', 'douyin'].includes(provider)) throw new Error('无效的视频来源');
     const link = douyin.douyinShareUrl(query);
@@ -1132,12 +1162,16 @@ async function createWindow() {
     playlistBindings.retryFailedBindings();
     librarySync.retryAfterReconnect();
   });
-  const openRemoteAudio = kind => async (input, requestId, origin) => {
+  const openRemoteAudio = kind => async (input, requestId, origin, previousRequest) => {
     const track = libraryTools.normalizeTrack(input);
     const isQQMusic = kind === 'qqmusic';
     const provider = isQQMusic ? 'QQ 音乐' : '网易云';
     if (appMode !== 'listen' || track?.kind !== kind) throw new Error(`请选择有效的${provider}歌曲`);
-    listeningContext = { requestId, track, origin };
+    // Keep listening statistics on one play while giving stale controls a new request boundary.
+    if (previousRequest && (previousRequest !== sourceRequestId || previousRequest !== listeningContext?.requestId ||
+        listeningContext.track?.url !== track.url)) return false;
+    const statsToken = previousRequest ? listeningContext.statsToken || previousRequest : requestId;
+    listeningContext = { requestId, track, origin, statsToken };
     const openingSequence = beginListeningOpen(requestId);
     const isCurrent = () => openingSequence === sourceOpenSequence && appMode === 'listen' && !closing;
     const controller = new AbortController();
@@ -1313,6 +1347,7 @@ async function createWindow() {
     await applyWindowTheme(settings.theme);
     await applyWebTheme(settings.webTheme);
     applyPageScale(settings.pageScale);
+    currentPageShortcuts = settings.pageShortcuts;
     taskbarPopup?.setFontFamily(settings.fontFamily);
     taskbarPopup?.setTypography({ fontWeight: settings.fontWeight, fontScale: settings.fontScale, popupFont: settings.pageFonts?.popup });
     taskbarPopup?.setTiming(settings.popupTiming);
@@ -1351,6 +1386,17 @@ async function createWindow() {
   handle('audio-outputs:list', readAudioOutputDevices);
   handle('equalizer-devices:load', equalizerDeviceStore.load);
   handle('equalizer-devices:save', equalizerDeviceStore.save);
+  handle('wallpaper-engine:current', refresh => wallpaperEngine.current(refresh === true));
+  handle('wallpaper-engine:locate', async () => {
+    if (process.platform !== 'win32') return { status: 'unsupported' };
+    const { canceled, filePaths: [directory] } = await dialog.showOpenDialog(mainWindow, {
+      title: '选择 Wallpaper Engine 安装目录', properties: ['openDirectory'],
+    });
+    if (canceled || !directory) return null;
+    if (!await wallpaperEngine.acceptsDirectory(directory)) throw new Error('请选择包含 Wallpaper Engine 主程序的安装目录');
+    await uiSettingsStore.saveWallpaperEngineDirectory(directory);
+    return wallpaperEngine.current(true);
+  });
   registerSettingsIpc({
     handle, ui: uiSettingsStore, audio: audioSettingsStore, appearance: appearanceStore,
     shortcuts, popup: taskbarPopup,
@@ -1358,6 +1404,7 @@ async function createWindow() {
       appearance: () => ({ theme: currentTheme, pageScale: currentPageScale, webTheme: currentWebTheme }),
       setTheme: applyWindowTheme,
       setPageScale: applyPageScale,
+      setPageShortcuts: bindings => { currentPageShortcuts = bindings; },
       setWebTheme: applyWebTheme,
       setRefreshMinutes: applyRefreshMinutes,
       setQQMusicRefreshMinutes: qqMusicRefresh.setMinutes,
@@ -1500,6 +1547,7 @@ async function createWindow() {
 if (instanceLock) app.whenReady().then(async () => {
   session.defaultSession.protocol.handle(ncmScheme, request => ncmAudio.handle(request));
   session.defaultSession.protocol.handle(bilibiliAudioScheme, request => bilibiliAudio.handle(request));
+  session.defaultSession.protocol.handle(wallpaperScheme, wallpaperEngine.handle);
   tools = await import('../shared/bilibili.mjs');
   douyin = await import('../shared/douyin.mjs');
   libraryTools = await import('../shared/library.mjs');

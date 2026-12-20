@@ -10,9 +10,15 @@ const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { normalizeGlobalShortcuts } = require('./global-shortcuts.cjs');
 const { isTaskbarPlaylistId } = require('./taskbar.cjs');
+const { defaultPopupTiming } = require('../shared/taskbar-hover.mjs');
 const playlistSectionSchema = import('../shared/playlist-sections.mjs');
 const fontSchema = import('../shared/fonts.mjs');
 const coverGlowSchema = import('../shared/cover-glow.mjs');
+const studyVoiceSchema = import('../shared/study-voices.mjs');
+const lyricLayoutSchema = import('../shared/lyric-display.mjs');
+const lyricAppearanceSchema = import('../shared/lyric-appearance.mjs');
+const wallpaperThemeSchema = import('../shared/wallpaper-theme.mjs');
+const pageShortcutSchema = import('../shared/page-shortcuts.mjs');
 
 const taskbarPopupThemes = ['system', 'app', 'light', 'dark'];
 const trackHoverStyles = ['highlight', 'glide', 'sweep', 'bounce', 'off'];
@@ -32,16 +38,13 @@ function normalizeFontScale(value) {
   return Math.round(Math.max(0.8, Math.min(1.3, scale)) * 100) / 100;
 }
 
-function normalizePageScale(value) {
-  const scale = typeof value === 'number' && Number.isFinite(value) ? value : 1;
-  return Math.round(Math.max(0.75, Math.min(1.5, scale)) * 100) / 100;
-}
-
 function normalizePopupTiming(value) {
   const delay = (input, fallback, max) => typeof input === 'number' && Number.isFinite(input)
     ? Math.round(Math.max(0, Math.min(max, input))) : fallback;
   return { enabled: typeof value?.enabled === 'boolean' ? value.enabled : true,
-    showDelay: delay(value?.showDelay, 60, 2000), hideDelay: delay(value?.hideDelay, 260, 5000) };
+    showDelay: delay(value?.showDelay, defaultPopupTiming.showDelay, 2000),
+    hideDelay: delay(value?.hideDelay, defaultPopupTiming.hideDelay, 5000),
+    ...(typeof value?.followWindows === 'boolean' ? { followWindows: value.followWindows } : {}) };
 }
 
 function normalizePlaylistDisplay(value) {
@@ -67,12 +70,17 @@ function createUiSettingsStore(filePath) {
     playlistSections: { ...(await playlistSectionSchema).defaultPlaylistSections },
     downloadsDirectory: null, taskbarPopupTheme: 'system', taskbarHiddenPlaylists: [], playlistDisplay: normalizePlaylistDisplay(null), trackIndicators: normalizeTrackIndicators(null),
     playlistIconButtons: false, neteaseFullPlaylist: false, shufflePlaylistTracks: false, selectOnTrackLocate: false, reorderAnimation: true,
-    vinylRotation: true, vinylEffect: 'off', progressMotion: (await progressMotionSchema).defaultProgressMotion,
+    musicMotionStrength: (await progressMotionSchema).defaultMusicMotionStrength,
+    lyricLayout: (await lyricLayoutSchema).defaultLyricLayout,
+    lyricAppearance: { ...(await lyricAppearanceSchema).defaultLyricAppearance },
+    wallpaperTheme: { ...(await wallpaperThemeSchema).defaultWallpaperTheme }, wallpaperEngineDirectory: null,
+    studyVoices: { ...(await studyVoiceSchema).defaultStudyVoices },
+    vinylRotation: true, vinylThickness: (await vinylSchema).defaultVinylThickness, vinylEffect: 'off', progressMotion: (await progressMotionSchema).defaultProgressMotion,
     trackHoverStyle: 'highlight', trackDividers: true, playlistScrollbar: 'always', recentPlaylistsFirst: false, skipUnavailable: false, shufflePrevious: 'history',
     coverGlow: (await coverGlowSchema).normalizeCoverGlow(null),
     coverGlowStrength: (await coverGlowSchema).defaultGlowStrength,
     wheelControls: true, neteaseRefreshMinutes: 30, qqMusicRefreshMinutes: 30, qqMusicRefreshExplicit: false,
-    globalShortcuts: normalizeGlobalShortcuts(null) });
+    globalShortcuts: normalizeGlobalShortcuts(null), pageShortcuts: { ...(await pageShortcutSchema).defaultPageShortcuts } });
   async function read() {
     let contents;
     try { contents = await fs.readFile(filePath, 'utf8'); }
@@ -89,7 +97,8 @@ function createUiSettingsStore(filePath) {
         fontFamily: normalizeFontFamily(value?.fontFamily),
         fontWeight: (await fontSchema).normalizeFontWeight(value?.fontWeight),
         pageFonts: (await fontSchema).normalizePageFonts(value?.pageFonts),
-        pageScale: normalizePageScale(value?.pageScale),
+        pageScale: (await pageShortcutSchema).normalizePageScale(value?.pageScale),
+        pageShortcuts: (await pageShortcutSchema).normalizePageShortcuts(value?.pageShortcuts),
         webTheme: ['app', 'light', 'dark'].includes(value?.webTheme) ? value.webTheme : 'app',
         popupTiming: normalizePopupTiming(value?.popupTiming),
         taskbarPopupTheme: taskbarPopupThemes.includes(value?.taskbarPopupTheme) ? value.taskbarPopupTheme : 'system',
@@ -106,6 +115,14 @@ function createUiSettingsStore(filePath) {
         coverGlow: (await coverGlowSchema).normalizeCoverGlow(value?.coverGlow),
         coverGlowStrength: (await coverGlowSchema).normalizeGlowStrength(value?.coverGlowStrength),
         trackHoverStyle: trackHoverStyles.includes(value?.trackHoverStyle) ? value.trackHoverStyle : 'highlight',
+        musicMotionStrength: (await progressMotionSchema).normalizeMusicMotionStrength(value?.musicMotionStrength),
+        lyricLayout: (await lyricLayoutSchema).normalizeLyricLayout(value?.lyricLayout),
+        lyricAppearance: (await lyricAppearanceSchema).normalizeLyricAppearance(value?.lyricAppearance),
+        wallpaperTheme: (await wallpaperThemeSchema).normalizeWallpaperTheme(value?.wallpaperTheme),
+        wallpaperEngineDirectory: typeof value?.wallpaperEngineDirectory === 'string' && path.isAbsolute(value.wallpaperEngineDirectory)
+          ? value.wallpaperEngineDirectory : null,
+        studyVoices: (await studyVoiceSchema).normalizeStudyVoices(value?.studyVoices),
+        vinylThickness: (await vinylSchema).normalizeVinylThickness(value?.vinylThickness),
         vinylEffect: (await vinylSchema).normalizeVinylEffect(value?.vinylEffect),
         vinylRotation: value?.vinylRotation !== false,
         progressMotion: (await progressMotionSchema).normalizeProgressMotion(value?.progressMotion),
@@ -146,9 +163,9 @@ function createUiSettingsStore(filePath) {
     // Called only with the explicitly validated cross-device preference allowlist.
     saveSynced(patch) {
       const allowed = ['neteaseQuality', 'qqMusicQuality', 'downloadFormat', 'coverPresentation', 'inspiration', 'accent', 'fontScale', 'fontFamily', 'fontWeight', 'pageFonts', 'pageScale', 'webTheme', 'popupTiming', 'playlistDisplay', 'trackIndicators',
-        'selectOnTrackLocate', 'reorderAnimation', 'neteaseRefreshMinutes', 'qqMusicRefreshMinutes', 'globalShortcuts', 'playlistIconButtons',
-        'neteaseFullPlaylist', 'shufflePlaylistTracks', 'trackHoverStyle', 'recentPlaylistsFirst', 'skipUnavailable', 'wheelControls',
-        'taskbarPopupTheme', 'taskbarHiddenPlaylists', 'shufflePrevious', 'vinylRotation', 'vinylEffect', 'progressMotion', 'playlistScrollbar', 'trackDividers', 'coverGlow', 'coverGlowStrength', 'playlistSections'];
+        'selectOnTrackLocate', 'reorderAnimation', 'neteaseRefreshMinutes', 'qqMusicRefreshMinutes', 'globalShortcuts', 'pageShortcuts', 'playlistIconButtons',
+        'neteaseFullPlaylist', 'shufflePlaylistTracks', 'trackHoverStyle', 'recentPlaylistsFirst', 'skipUnavailable', 'wheelControls', 'lyricLayout', 'lyricAppearance', 'wallpaperTheme',
+        'taskbarPopupTheme', 'taskbarHiddenPlaylists', 'shufflePrevious', 'vinylRotation', 'musicMotionStrength', 'vinylThickness', 'vinylEffect', 'progressMotion', 'playlistScrollbar', 'trackDividers', 'coverGlow', 'coverGlowStrength', 'playlistSections', 'studyVoices'];
       return save(Object.fromEntries(allowed.filter(key => Object.hasOwn(patch, key)).map(key => [key, patch[key]])));
     },
     async loadGlobalShortcuts() {
@@ -204,8 +221,14 @@ function createUiSettingsStore(filePath) {
       await pending;
       return (await read()).pageScale;
     },
-    savePageScale(value) {
-      return save({ pageScale: normalizePageScale(value) }).then(settings => settings.pageScale);
+    async savePageScale(value) {
+      const pageScale = (await pageShortcutSchema).normalizePageScale(value);
+      return (await save({ pageScale })).pageScale;
+    },
+    async savePageShortcuts(value) {
+      const { isPageShortcuts, normalizePageShortcuts } = await pageShortcutSchema;
+      if (!isPageShortcuts(value)) throw new Error('无效的页面快捷键');
+      return (await save({ pageShortcuts: normalizePageShortcuts(value) })).pageShortcuts;
     },
     async loadWebTheme() {
       await pending;
@@ -367,8 +390,47 @@ function createUiSettingsStore(filePath) {
       if (typeof value !== 'boolean') return Promise.reject(new Error('无效的歌曲分隔线设置'));
       return save({ trackDividers: value }).then(settings => settings.trackDividers);
     },
+    async saveMusicMotionStrength(value) {
+      if (!(await progressMotionSchema).isMusicMotionStrength(value)) throw new Error('无效的音乐联动强度');
+      return (await save({ musicMotionStrength: value })).musicMotionStrength;
+    },
+    async saveLyricLayout(value) {
+      if (!(await lyricLayoutSchema).isLyricLayout(value)) throw new Error('无效的歌词排版');
+      return (await save({ lyricLayout: value })).lyricLayout;
+    },
+    async saveLyricAppearance(value, base) {
+      const { lyricAppearanceFields } = await lyricAppearanceSchema;
+      const fields = Object.keys(lyricAppearanceFields);
+      if (!value || typeof value !== 'object' || Array.isArray(value) ||
+          Object.keys(value).length !== fields.length || fields.some(field =>
+            !Object.hasOwn(value, field) || !lyricAppearanceFields[field](value[field]))) {
+        throw new Error('无效的歌词背景设置');
+      }
+      const changes = Object.fromEntries(fields.filter(field => value[field] !== base?.[field]).map(field => [field, value[field]]));
+      return (await save(current => ({ lyricAppearance: { ...current.lyricAppearance, ...changes } }))).lyricAppearance;
+    },
+    async saveWallpaperTheme(value, base) {
+      const { wallpaperThemeFields } = await wallpaperThemeSchema;
+      const fields = Object.keys(wallpaperThemeFields);
+      if (!value || fields.some(field => !wallpaperThemeFields[field](value[field]))) throw new Error('无效的 Wallpaper 主题设置');
+      const changes = Object.fromEntries(fields.filter(field => value[field] !== base?.[field]).map(field => [field, value[field]]));
+      return (await save(current => ({ wallpaperTheme: { ...current.wallpaperTheme, ...changes } }))).wallpaperTheme;
+    },
+    saveWallpaperEngineDirectory(wallpaperEngineDirectory) { return save({ wallpaperEngineDirectory }); },
+    async saveStudyVoices(value, base) {
+      const { isStudyVoiceFor } = await studyVoiceSchema;
+      if (!isStudyVoiceFor(value?.ja, 'ja') || !isStudyVoiceFor(value?.en, 'en')) throw new Error('无效的点读人声');
+      return (await save(({ studyVoices }) => ({ studyVoices: {
+        ja: value.ja === base?.ja ? studyVoices.ja : value.ja,
+        en: value.en === base?.en ? studyVoices.en : value.en,
+      } }))).studyVoices;
+    },
+    async saveVinylThickness(value) {
+      if (!(await vinylSchema).isVinylThickness(value)) throw new Error('无效的黑胶粗细');
+      return (await save({ vinylThickness: value })).vinylThickness;
+    },
     async saveVinylEffect(value) {
-      if (!(await vinylSchema).isVinylEffect(value)) throw new Error('无效的黑胶音波效果');
+      if (!(await vinylSchema).isVinylEffect(value)) throw new Error('无效的音乐律动效果');
       return (await save({ vinylEffect: value })).vinylEffect;
     },
     async saveVinylRotation(value) {
@@ -441,4 +503,4 @@ function createUiSettingsStore(filePath) {
   };
 }
 
-module.exports = { createUiSettingsStore, normalizeFontScale, normalizePageScale, normalizePopupTiming, normalizePlaylistDisplay, normalizeTrackIndicators, normalizeNeteaseRefreshMinutes };
+module.exports = { createUiSettingsStore, normalizeFontScale, normalizePopupTiming, normalizePlaylistDisplay, normalizeTrackIndicators, normalizeNeteaseRefreshMinutes };

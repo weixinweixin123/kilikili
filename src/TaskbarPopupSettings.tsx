@@ -2,6 +2,7 @@ import { WheelInput } from './WheelInput';
 import { useEffect, useRef, useState } from 'react';
 import { Clock3, Monitor, Moon, PanelTop, Sun } from 'lucide-react';
 import { qqMusicPlaylistId } from '../shared/qqmusic.mjs';
+import { defaultPopupTiming } from '../shared/taskbar-hover.mjs';
 import type { PopupTiming, TaskbarPlaylist, TaskbarPopupTheme } from './types';
 import { SettingsGroup, SettingsRow } from './SettingsSearch';
 
@@ -14,7 +15,7 @@ const popupThemes = [
 ] as const;
 
 export function TaskbarPopupSettings({ playlists }: { playlists: TaskbarPlaylist[] }) {
-  const [timing, setTiming] = useState<PopupTiming>({ enabled: true, showDelay: 60, hideDelay: 260 });
+  const [timing, setTiming] = useState<PopupTiming>(defaultPopupTiming);
   const [ready, setReady] = useState(false);
   const [error, setError] = useState('');
   const revision = useRef(0);
@@ -29,13 +30,13 @@ export function TaskbarPopupSettings({ playlists }: { playlists: TaskbarPlaylist
     }).catch(() => { if (mounted.current) setError('无法读取悬浮窗设置'); });
     const off = bridge?.onSyncedSettingsChanged?.(settings => {
       const next = { ...settings.popupTiming };
-      for (const key of Object.keys(next) as (keyof PopupTiming)[]) {
+      for (const key of Object.keys(draft.current) as (keyof PopupTiming)[]) {
         if (timer.current && draft.current[key] !== savedTiming.current[key]) Object.assign(next, { [key]: draft.current[key] });
       }
       revision.current++; savedTiming.current = settings.popupTiming;
       draft.current = next;
       setTiming(current => current.enabled === next.enabled && current.showDelay === next.showDelay &&
-        current.hideDelay === next.hideDelay ? current : next);
+        current.hideDelay === next.hideDelay && current.followWindows === next.followWindows ? current : next);
       setReady(true);
     });
     return () => {
@@ -55,8 +56,9 @@ export function TaskbarPopupSettings({ playlists }: { playlists: TaskbarPlaylist
       void bridge?.savePopupTiming(draft.current, savedTiming.current).then(saved => {
         if (mounted.current && request === revision.current) { savedTiming.current = saved; draft.current = saved; setTiming(saved); }
       }).catch(() => { if (mounted.current && id === revision.current) setError('悬浮窗设置保存失败'); });
-    }, key === 'enabled' ? 0 : 160);
+    }, key === 'showDelay' || key === 'hideDelay' ? 160 : 0);
   }
+  const followWindows = timing.followWindows !== false;
   return <SettingsGroup id="settings-taskbar-popup-title" title="任务栏悬浮窗" keywords="鼠标 悬停 时间 延迟">
     <SettingsRow searchText="启用任务栏悬浮窗 Windows 开启 关闭 开关 显示 播放控制">
       <div className="settings-label"><strong>启用任务栏悬浮窗</strong></div>
@@ -66,7 +68,13 @@ export function TaskbarPopupSettings({ playlists }: { playlists: TaskbarPlaylist
     <SettingsRow className="settings-popup-theme" searchText="悬浮窗主题 外观 颜色 跟随系统 跟随应用 浅色 深色 黑色 白色 夜间模式">
       <TaskbarThemeSetting />
     </SettingsRow>
+    <SettingsRow searchText="出现延时 悬停时机 跟随 Windows 自定义">
+      <div className="settings-label"><strong>悬停时机跟随 Windows</strong></div>
+      <button className={`toggle ${followWindows ? 'on' : ''}`} role="switch" aria-label="悬停时机跟随 Windows"
+        aria-checked={followWindows} disabled={!ready || !timing.enabled} onClick={() => change('followWindows', !followWindows)}><span /></button>
+    </SettingsRow>
     {([{ key: 'showDelay', label: '出现延时', max: 2000 }, { key: 'hideDelay', label: '移开后消失延时', max: 5000 }] as const)
+      .filter(({ key }) => key !== 'showDelay' || !followWindows)
       .map(({ key, label, max }) => <SettingsRow searchText={label} key={key}>
         <div className="settings-label"><strong>{label}</strong></div>
         <div className="settings-font-size settings-popup-delay">

@@ -4,8 +4,25 @@ import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs/promises';
 import { createRequire } from 'node:module';
+import { defaultLyricAppearance } from '../shared/lyric-appearance.mjs';
 
-const { createUiSettingsStore, normalizeFontScale, normalizePageScale, normalizePopupTiming, normalizePlaylistDisplay, normalizeTrackIndicators } = createRequire(import.meta.url)('../electron/ui-settings-store.cjs');
+import { defaultPageShortcuts, normalizePageScale } from '../shared/page-shortcuts.mjs';
+const { createUiSettingsStore, normalizeFontScale, normalizePopupTiming, normalizePlaylistDisplay, normalizeTrackIndicators } = createRequire(import.meta.url)('../electron/ui-settings-store.cjs');
+
+test('lyric appearance persists the imported photo and merges independent changes', () => fixture(async file => {
+  const store = createUiSettingsStore(file);
+  const { lyricAppearance } = await store.snapshot();
+  const image = 'data:image/webp;base64,UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEAAUAmJaQAA3AA/v89WAAAAA==';
+  assert.deepEqual(lyricAppearance, defaultLyricAppearance);
+  await Promise.all([store.saveLyricAppearance({ ...lyricAppearance, image, style: 'custom' }, lyricAppearance),
+    store.saveLyricAppearance({ ...lyricAppearance, blur: 19 }, lyricAppearance)]);
+  const saved = (await createUiSettingsStore(file).snapshot()).lyricAppearance;
+  assert.deepEqual(saved, { ...lyricAppearance, image, style: 'custom', blur: 19 });
+  await assert.rejects(store.saveLyricAppearance({ ...saved, image: 'data:image/png;base64,abc' }, saved));
+  await assert.rejects(store.saveLyricAppearance({ ...saved, brightness: '110' }, saved));
+  await store.saveLyricAppearance({ ...saved, image: '' }, saved);
+  assert.deepEqual((await store.snapshot()).lyricAppearance, { ...saved, image: '' });
+}));
 
 test('platform accent survives reopening and rejects invalid preferences', () => fixture(async file => {
   const ui = createUiSettingsStore(file);
@@ -53,6 +70,19 @@ test('track dividers default on, persist across restarts and accept only a boole
   assert.equal(await reopened.loadFontScale(), 1.2);
   await reopened.saveSynced({ trackDividers: true });
   assert.equal((await store.snapshot()).trackDividers, true);
+}));
+
+test('study voice choices persist per language and concurrent edits keep both choices', () => fixture(async file => {
+  const store = createUiSettingsStore(file);
+  const { studyVoices } = await store.snapshot();
+  assert.deepEqual(studyVoices, { ja: 'natural', en: 'natural' });
+  const english = 'system:en-US:Microsoft Zira Desktop';
+  await Promise.all([store.saveStudyVoices({ ...studyVoices, ja: 'warm' }, studyVoices),
+    store.saveStudyVoices({ ...studyVoices, en: english }, studyVoices)]);
+  assert.deepEqual((await createUiSettingsStore(file).snapshot()).studyVoices, { ja: 'warm', en: english });
+  await assert.rejects(store.saveStudyVoices({ ja: english, en: english }));
+  await fs.writeFile(file, JSON.stringify({ studyVoices: { ja: 'invalid', en: english } }));
+  assert.deepEqual((await store.snapshot()).studyVoices, { ja: 'natural', en: english });
 }));
 
 test('cover glow defaults on for every page, recovers invalid fields and persists individual changes', () => fixture(async file => {
@@ -170,8 +200,10 @@ test('global shortcuts migrate defaults, persist disabled and unassigned keys, a
   assert.equal(defaults.bindings.toggle, 'Ctrl+Alt+Space');
   await fs.writeFile(file, JSON.stringify({ fontFamily: 'SimSun', popupTiming: { enabled: false } }));
   assert.deepEqual(await store.loadGlobalShortcuts(), defaults);
+  assert.deepEqual((await store.snapshot()).pageShortcuts, defaultPageShortcuts);
   const next = { enabled: false, bindings: { ...defaults.bindings, toggle: 'Ctrl+Shift+F8', mute: '' } };
-  await Promise.all([store.saveGlobalShortcuts(next), store.savePageScale(1.2), store.saveFontScale(1.1)]);
+  const pageShortcuts = { zoomIn: 'Ctrl+Shift+F9', zoomOut: '' };
+  await Promise.all([store.saveGlobalShortcuts(next), store.savePageScale(1.2), store.saveFontScale(1.1), store.savePageShortcuts(pageShortcuts)]);
   const reopened = createUiSettingsStore(file);
   assert.deepEqual(await reopened.loadGlobalShortcuts(), next);
   assert.equal(await reopened.loadFontFamily(), 'SimSun');
@@ -179,6 +211,8 @@ test('global shortcuts migrate defaults, persist disabled and unassigned keys, a
   assert.equal((await reopened.loadPopupTiming()).enabled, false);
   await assert.rejects(store.saveGlobalShortcuts({ ...next, bindings: { ...next.bindings, next: next.bindings.previous } }), /重复/);
   assert.deepEqual(await reopened.loadGlobalShortcuts(), next);
+  await assert.rejects(store.savePageShortcuts({ ...pageShortcuts, zoomOut: pageShortcuts.zoomIn }), /无效/);
+  assert.deepEqual((await reopened.snapshot()).pageShortcuts, pageShortcuts);
 }));
 
 test('NetEase refresh interval defaults to 30 minutes, supports disabling, clamps and preserves other preferences', () => fixture(async file => {

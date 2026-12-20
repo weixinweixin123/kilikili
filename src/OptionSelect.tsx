@@ -1,7 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { Check, ChevronDown, type LucideIcon } from 'lucide-react';
 
-export function OptionSelect<Value extends string>({ label, value, options, className, disabled, showIcon, iconOnly, onChange, onOpenChange }: {
+export function OptionSelect<Value extends string>({ label, value, options, className, disabled, showIcon, iconOnly, triggerIcon, description, onChange, onOpenChange }: {
   label: string;
   value: Value;
   options: readonly { value: Value; label: string; icon: LucideIcon }[];
@@ -9,6 +9,8 @@ export function OptionSelect<Value extends string>({ label, value, options, clas
   disabled?: boolean;
   showIcon?: boolean;
   iconOnly?: boolean;
+  triggerIcon?: LucideIcon;
+  description?: string;
   onChange(value: Value): void;
   onOpenChange?(open: boolean): void;
 }) {
@@ -19,7 +21,8 @@ export function OptionSelect<Value extends string>({ label, value, options, clas
   const [active, setActive] = useState(0);
   const open = expanded && !disabled;
   const selected = options.findIndex(item => item.value === value);
-  const { icon: SelectedIcon, label: selectedLabel } = options[selected];
+  const { icon, label: selectedLabel } = options[selected];
+  const SelectedIcon = triggerIcon ?? icon;
   useLayoutEffect(() => {
     const list = menu.current, trigger = root.current;
     if (!open || !list || !trigger) return;
@@ -67,8 +70,8 @@ export function OptionSelect<Value extends string>({ label, value, options, clas
   return <div className={`option-select ${className}`} ref={root} onBlur={event => {
     if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false);
   }}>
-    <button type="button" role="combobox" aria-label={label} aria-description={selectedLabel}
-      title={`${label}：${selectedLabel}`} aria-haspopup="listbox" aria-expanded={open}
+    <button type="button" role="combobox" aria-label={label} aria-description={description ?? selectedLabel}
+      title={description ?? `${label}：${selectedLabel}`} aria-haspopup="listbox" aria-expanded={open}
       aria-controls={open ? id : undefined} aria-activedescendant={open ? `${id}-${active}` : undefined}
       className="option-select-trigger" disabled={disabled} onClick={() => { setActive(selected); setOpen(!open); }}
       onKeyDown={event => {

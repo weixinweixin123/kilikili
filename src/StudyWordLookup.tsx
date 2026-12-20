@@ -1,7 +1,11 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import { PhraseText } from './PhraseText';
+import { MarkedText, PhraseText } from './PhraseText';
 import { Pencil, Volume2, X } from 'lucide-react';
-import { StudyNotes, type WordEdit, type WordTarget } from './StudyAnnotations';
+import { phraseMarkKind, stripPhraseMarks, type PhraseTool } from '../shared/study-phrasing.mjs';
+import { StudyNotes, type StudyEditMode, type WordEdit, type WordTarget } from './StudyAnnotations';
+import { isStudyVoicePreset, type StudyVoice } from '../shared/study-voices.mjs';
+import { StudyVoiceSelect, useSystemStudyVoices } from './StudyVoiceSelect';
+import { useStudyPronunciation } from './useStudyPronunciation';
 
 export type StudyWord = { text: string; language: 'ja' | 'en'; reading?: string; pronunciation?: string; edit(): void };
 export type StudyWordSelection = { word: StudyWord; anchor: HTMLButtonElement };
@@ -50,16 +54,16 @@ export function StudyWordButton({ term, reading, pronunciation, isJapanese, onSe
     onClick={event => onSelect({ word: { text: term, language, reading, pronunciation, edit: onEdit }, anchor: event.currentTarget })}>{children}</button>;
 }
 
-export function StudyWordText({ value, isJapanese, words, edits, onSelect, onEdit, renderMarks, onBreak }: {
-  onBreak?(position: number): void;
+export function StudyWordText({ value, isJapanese, words, edits, onSelect, onEdit, phrasing }: {
+  phrasing?: { tool: PhraseTool; toggle(position: number): void };
   value: string; isJapanese: boolean; words?: JapaneseWord[];
-  edits?: Record<string, WordEdit>; onEdit(target: WordTarget): void;
-  onSelect(selection: StudyWordSelection): void; renderMarks(value: string): ReactNode;
+  edits?: Record<string, WordEdit>; onEdit(target: WordTarget, mode?: StudyEditMode): void;
+  onSelect(selection: StudyWordSelection): void;
 }) {
-  const text = value.replaceAll('｜', '');
+  const text = stripPhraseMarks(value);
   const end = [0];
   for (let index = 0; index < value.length; index++) {
-    if (value[index] !== '｜') end.push(index + 1);
+    if (!phraseMarkKind(value[index])) end.push(index + 1);
   }
   let offset = 0;
   return <>{studyWordSegments(text, isJapanese, words).map(({ text: term, reading }) => {
@@ -67,20 +71,24 @@ export function StudyWordText({ value, isJapanese, words, edits, onSelect, onEdi
     offset += term.length;
     const part = value.slice(end[start], offset === text.length ? value.length : end[offset]);
     const key = `${start}:${term}`;
-    const edit = () => onEdit({ key, text: term });
-    return <span key={key} data-study-word={key}>{onBreak ? <PhraseText value={part} onToggle={pos => onBreak(end[start] + pos)} /> :
-      <StudyWordButton term={term} reading={reading} isJapanese={isJapanese}
-      onEdit={edit} onSelect={onSelect}>{renderMarks(part)}</StudyWordButton>}
-      <StudyNotes compact notes={edits?.[key]?.notes} onEdit={edit} /></span>;
-  })}{!text && renderMarks(value)}</>;
+    const target = { key, text: term };
+    const edit = () => onEdit(target);
+    return <span key={key} data-study-word={key}>{phrasing ? <PhraseText value={part} tool={phrasing.tool} onToggle={pos => phrasing.toggle(end[start] + pos)} /> :
+        <StudyWordButton term={term} reading={reading} isJapanese={isJapanese}
+          onEdit={edit} onSelect={onSelect}><MarkedText value={part} /></StudyWordButton>}
+      <StudyNotes compact notes={edits?.[key]?.notes} onEdit={() => onEdit(target, 'notes')} /></span>;
+  })}{!text && <MarkedText value={value} />}</>;
 }
 
-export function StudyWordLookup({ word, anchor, onClose }: StudyWordSelection & { onClose(restoreFocus?: boolean): void }) {
+export function StudyWordLookup({ word, anchor, voice, onVoiceChange, onClose }: StudyWordSelection & {
+  voice: StudyVoice; onVoiceChange(value: StudyVoice): void; onClose(restoreFocus?: boolean): void;
+}) {
   const panel = useRef<HTMLDivElement>(null);
-  const audio = useRef<{ player: HTMLAudioElement; url: string } | null>(null);
   const [meaning, setMeaning] = useState<WordDefinition>();
   const [lookupStatus, setLookupStatus] = useState<'loading' | 'failed' | 'done'>('loading');
-  const [voiceStatus, setVoiceStatus] = useState<'loading' | 'failed' | 'ready' | 'play'>('loading');
+  const voices = useSystemStudyVoices();
+  const available = isStudyVoicePreset(voice) || voices?.some(({ id }) => id === voice);
+  const { status: voiceStatus, play } = useStudyPronunciation(word.pronunciation || word.text, word.language, voice, available);
 
   useLayoutEffect(() => {
     const element = panel.current!;
@@ -105,7 +113,7 @@ export function StudyWordLookup({ word, anchor, onClose }: StudyWordSelection & 
       if (!element.contains(target) && !target.closest('.study-word')) onClose();
     };
     const escape = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return;
+      if (event.key !== 'Escape' || element.querySelector('select:open')) return;
       event.preventDefault();
       onClose(true);
     };
@@ -121,47 +129,24 @@ export function StudyWordLookup({ word, anchor, onClose }: StudyWordSelection & 
     };
   }, [anchor, onClose]);
 
-  function playAudio(player: HTMLAudioElement) {
-    player.currentTime = 0;
-    void player.play().then(() => setVoiceStatus('ready')).catch(() => setVoiceStatus('play'));
-  }
-
   useEffect(() => {
     let active = true;
     const lookup = window.shengban?.lookupStudyWord;
-    const read = window.shengban?.readStudyWord;
     if (lookup) {
       void lookup(word.text, word.language).then(result => {
         if (active) { setMeaning(result); setLookupStatus('done'); }
       }).catch(() => { if (active) setLookupStatus('failed'); });
     } else setLookupStatus('failed');
-    if (read) {
-      void read(word.pronunciation || word.text, word.language).then(bytes => {
-        if (!active) return;
-        const url = URL.createObjectURL(new Blob([bytes], { type: 'audio/mpeg' }));
-        const player = new Audio(url);
-        audio.current = { player, url };
-        playAudio(player);
-      }).catch(() => { if (active) setVoiceStatus('failed'); });
-    } else setVoiceStatus('failed');
-    return () => {
-      active = false;
-      const playing = audio.current;
-      if (playing) {
-        playing.player.pause();
-        URL.revokeObjectURL(playing.url);
-        audio.current = null;
-      }
-    };
-  }, [word.text, word.language, word.pronunciation]);
+    return () => { active = false; };
+  }, [word.text, word.language]);
 
   const reading = word.pronunciation || (word.language === 'ja' && word.reading && word.reading !== word.text ? word.reading : meaning?.reading);
   const headword = meaning?.headword !== word.text ? meaning?.headword : undefined;
   return <div className="study-word-popup" popover="manual" role="dialog" aria-label={`${word.text}的词义`} tabIndex={-1} ref={panel}>
     <div className="study-word-popup-heading">
       <strong lang={word.language}>{word.text}</strong>
-      <button className="icon-button" disabled={!audio.current || voiceStatus === 'loading'} aria-label="再读一次"
-        title="再读一次" onClick={() => { if (audio.current) playAudio(audio.current.player); }}><Volume2 size={17} /></button>
+      <button className="icon-button" disabled={voiceStatus === 'loading' || voiceStatus === 'unavailable'} aria-label="再读一次"
+        title="再读一次" onClick={() => void play()}><Volume2 size={17} /></button>
       <button className="icon-button" aria-label="关闭词义" onClick={() => onClose(true)}><X size={17} /></button>
     </div>
     {(reading || headword) && <p className="study-word-reading">
@@ -171,9 +156,14 @@ export function StudyWordLookup({ word, anchor, onClose }: StudyWordSelection & 
     {meaning?.meanings.length ? <ul>{meaning.meanings.map(value => <li key={value}>{value}</li>)}</ul>
       : <p role="status">{lookupStatus === 'loading' ? '正在查询词义' : lookupStatus === 'failed' ? '词典连接失败，重新点击单词可再试' : '暂未收录中文释义'}</p>}
     {meaning?.explanation && <p className="study-word-explanation">{meaning.explanation}</p>}
-    {voiceStatus === 'failed' && <p className="study-word-status" role="status">朗读暂不可用</p>}
+    {voiceStatus === 'failed' && <p className="study-word-status" role="status">朗读暂不可用，点击扬声器重试</p>}
+    {voiceStatus === 'unavailable' && <p className="study-word-status" role="status">当前设备没有安装这个人声</p>}
     {voiceStatus === 'play' && <p className="study-word-status" role="status">点击扬声器播放读音</p>}
-    <button type="button" className="study-edit-word" onClick={word.edit}><Pencil size={13} />
-      {word.language === 'ja' ? '修改唱法与注释' : '编辑词语注释'}</button>
+    <div className="study-word-actions">
+      <button type="button" className="study-edit-word" onClick={word.edit}><Pencil size={13} />
+        {word.language === 'ja' ? '修改唱法与注释' : '编辑词语注释'}</button>
+      <label><span>人声</span><StudyVoiceSelect label="点读人声" language={word.language} value={voice}
+        systemVoices={voices} onChange={onVoiceChange} /></label>
+    </div>
   </div>;
 }

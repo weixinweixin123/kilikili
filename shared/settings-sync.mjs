@@ -1,5 +1,5 @@
-import { isVinylEffect } from './vinyl-effects.mjs';
-import { isProgressMotion, defaultProgressMotion } from './progress-motion.mjs';
+import { defaultVinylThickness, isVinylEffect, isVinylThickness } from './vinyl-effects.mjs';
+import { defaultMusicMotionStrength, isMusicMotionStrength, isProgressMotion, defaultProgressMotion } from './progress-motion.mjs';
 import { isNeteaseQuality, isQQMusicQuality } from './music-quality.mjs';
 import { isDownloadFormat } from './download-format.mjs';
 import { defaultCoverPresentation, isPresentation } from './cover-presentation.mjs';
@@ -9,6 +9,11 @@ import { isEqualizerSettings } from './equalizer.mjs';
 import { defaultPlaylistSections } from './playlist-sections.mjs';
 import { fontPages, isFontWeight, isPageFont } from './fonts.mjs';
 import { coverGlowPages, defaultGlowStrength, isGlowStrength } from './cover-glow.mjs';
+import { defaultStudyVoices, isStudyVoiceFor } from './study-voices.mjs';
+import { defaultLyricLayout, isLyricLayout } from './lyric-display.mjs';
+import { defaultLyricAppearance, lyricAppearanceFields } from './lyric-appearance.mjs';
+import { defaultWallpaperTheme, wallpaperThemeFields } from './wallpaper-theme.mjs';
+import { defaultPageShortcuts, isPageShortcuts } from './page-shortcuts.mjs';
 
 // Only these preferences may leave the device. Paths, sessions and playback state are excluded.
 const bool = value => typeof value === 'boolean';
@@ -52,9 +57,17 @@ const appearanceFields = { playlistScrollbar: value => ['always', 'auto', 'hidde
 const trackListFields = { trackDividers: bool };
 const coverGlowFields = Object.fromEntries(coverGlowPages.map(page => [`coverGlow.${page}`, bool]));
 const recordFields = { settings: legacyFields, extraSettings: extraFields, playbackSettings: playbackFields,
+  popupHoverSettings: { 'popupTiming.followWindows': bool },
+  pageShortcutSettings: { pageShortcuts: isPageShortcuts },
   onlinePlaylistSettings: onlinePlaylistFields, audioSettings: audioFields, appearanceSettings: appearanceFields,
   trackListSettings: trackListFields, coverGlowSettings: coverGlowFields,
   vinylSettings: { vinylRotation: bool },
+  musicMotionSettings: { musicMotionStrength: isMusicMotionStrength },
+  lyricLayoutSettings: { lyricLayout: isLyricLayout },
+  lyricAppearanceSettings: Object.fromEntries(Object.entries(lyricAppearanceFields).map(([field, validate]) => [`lyricAppearance.${field}`, validate])),
+  wallpaperThemeSettings: Object.fromEntries(Object.entries(wallpaperThemeFields).map(([field, validate]) => [`wallpaperTheme.${field}`, validate])),
+  studyVoiceSettings: { 'studyVoices.ja': value => isStudyVoiceFor(value, 'ja'), 'studyVoices.en': value => isStudyVoiceFor(value, 'en') },
+  vinylThicknessSettings: { vinylThickness: isVinylThickness },
   vinylEffectSettings: { vinylEffect: isVinylEffect },
   progressMotionSettings: { progressMotion: isProgressMotion },
   musicQualitySettings: { neteaseQuality: isNeteaseQuality, qqMusicQuality: isQQMusicQuality },
@@ -112,6 +125,13 @@ export function captureSettingsEdits(document, baseline, current, now = Date.now
     const flatEqualizer = key === 'equalizer' && !value.enabled && value.gains.every(gain => gain === 0);
     const implicitDefault = !Object.hasOwn(baseline ?? {}, key) &&
       (key === 'shufflePrevious' && value === 'history' || (key === 'trackDividers' || Object.hasOwn(coverGlowFields, key)) && value === true ||
+        key === 'musicMotionStrength' && value === defaultMusicMotionStrength ||
+        key === 'lyricLayout' && value === defaultLyricLayout ||
+        key === 'pageShortcuts' && value.zoomIn === defaultPageShortcuts.zoomIn && value.zoomOut === defaultPageShortcuts.zoomOut ||
+        key.startsWith('lyricAppearance.') && value === defaultLyricAppearance[key.split('.')[1]] ||
+        key.startsWith('wallpaperTheme.') && value === defaultWallpaperTheme[key.split('.')[1]] ||
+        key.startsWith('studyVoices.') && value === defaultStudyVoices[key.split('.')[1]] ||
+        key === 'vinylThickness' && value === defaultVinylThickness ||
         key === 'vinylRotation' && value === true || key === 'vinylEffect' && value === 'off' ||
         key === 'progressMotion' && value === defaultProgressMotion ||
         key === 'neteaseQuality' && value === 'standard' || key === 'qqMusicQuality' && value === 'auto' ||

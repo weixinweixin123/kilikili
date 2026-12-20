@@ -1,35 +1,41 @@
 import { WheelInput } from './WheelInput';
-import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react';
+import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore,
+  type ComponentProps, type CSSProperties, type RefObject } from 'react';
 import type { PlaybackClock } from '../shared/playback-clock';
-import { AlignCenter, AlignLeft, ArrowLeft, CaseSensitive, Check, ChevronDown, ChevronUp, Copy, Heart, Languages,
-  Image, ListPlus, LoaderCircle, LocateFixed, MessageCircle, MoreHorizontal, Music2, PanelLeft, Disc3, BookOpen, Type, Play, RefreshCcw, Search, X } from 'lucide-react';
+import { AlignCenter, AlignLeft, ArrowLeft, CaseSensitive, Check, ChevronDown, ChevronUp, Copy, Eye, EyeOff, Heart, Languages,
+  Image, ImagePlus, ListPlus, LoaderCircle, LocateFixed, MessageCircle, Music2, PanelLeft, Disc3, BookOpen, Type, Play, RefreshCcw, Search, SlidersHorizontal, X } from 'lucide-react';
 import type { VideoTrack } from '../shared/library.mjs';
 import { trackIdentity } from '../shared/library.mjs';
-import type { StudyTool } from './InkToolbar';
-import { studyLineRange } from '../shared/study-phrasing.mjs';
+import { isInkTool, type StudyTool } from './InkToolbar';
+import { stripPhraseMarks, studyLineRange } from '../shared/study-phrasing.mjs';
 import type { NeteaseLyrics, Presentation, StudyRange } from './types';
 import { activeLyricIndex, prepareLyrics } from '../shared/lyrics.mjs';
-import { findLyricMatches, lyricCopyText, lyricStyles, normalizeLyricDisplay } from '../shared/lyric-display.mjs';
+import { findLyricMatches, lyricCopyText, lyricLayouts, lyricStyles, normalizeLyricDisplay, type LyricLayout, type LyricStyle } from '../shared/lyric-display.mjs';
+import type { LyricAppearance } from '../shared/lyric-appearance.mjs';
 import { formatTime } from '../shared/bilibili.mjs';
 import { useEventCallback } from './useEventCallback';
 import './lyrics.css';
 import { VinylPicker, VinylWaves } from './VinylEffects';
-import type { VinylEffect } from '../shared/vinyl-effects.mjs';
+import { minVinylThickness, maxVinylThickness, type VinylEffect } from '../shared/vinyl-effects.mjs';
 import { LyricStudyEditor, LyricStudyLines, type JapaneseReading, type StudyEntries, type StudyLine } from './LyricStudy';
 import { useStudyPage } from './useStudyPage';
 import { studyPrefix } from '../shared/study-sync.mjs';
+import type { StudyLanguage, StudyVoice, StudyVoices } from '../shared/study-voices.mjs';
 import { StudyWordLookup, type StudyWordSelection } from './StudyWordLookup';
-import type { WordTarget } from './StudyAnnotations';
+import type { StudyEditMode, WordTarget } from './StudyAnnotations';
 import { StudyPaper } from './StudyPaper';
-import { StudyNotebook } from './StudyNotebook';
+import { ActionMenu } from './ActionMenu';
+import { LyricBackdrop } from './PlaylistPresentation';
+import { LyricBackgroundControls } from './LyricBackgroundControls';
 
 function readDisplay() {
   try { return normalizeLyricDisplay(JSON.parse(localStorage.getItem('kilikili:lyric-display') || 'null')); }
   catch { return normalizeLyricDisplay(null); }
 }
 
-const styleIcons = [PanelLeft, Image, Disc3, Type];
+const styleIcons = { classic: PanelLeft, immersive: Image, vinyl: Disc3, focus: Type, custom: ImagePlus };
 const kana = /[\p{Script=Hiragana}\p{Script=Katakana}]/u;
+type BackgroundAdjustments = Pick<LyricAppearance, 'blur' | 'brightness' | 'shade'>;
 
 interface LyricDisplayProps {
   canSeek: boolean;
@@ -42,13 +48,19 @@ const LyricLine = memo(function LyricLine({ line, index, active, matched, select
   line: ReturnType<typeof prepareLyrics>['lines'][number]; index: number;
   active: boolean; matched: boolean; selected: boolean;
 }) {
+  const reading = romanized && line.romanized !== line.text ? line.romanized : '';
+  const translated = translation && line.translation !== line.text ? line.translation : '';
   return <button className={`lyric-line ${active ? 'current' : ''} ${matched ? 'search-match' : ''} ${selected ? 'selected-match' : ''}`}
       data-lyric-index={index} aria-current={active ? 'true' : undefined}
       aria-label={`跳转到 ${formatTime(line.time)}：${line.text || '间奏'}`} disabled={!canSeek}
       onClick={() => onSeek(line.time)}>
-      <span>{line.text || '· · ·'}</span>
-      {romanized && line.romanized && line.romanized !== line.text && <small className="lyric-romanized">{line.romanized}</small>}
-      {translation && line.translation && line.translation !== line.text && <small>{line.translation}</small>}
+      <span className="lyric-text">
+        <span className="lyric-original">{line.text || '· · ·'}</span>
+        {(reading || translated) && <span className="lyric-secondary">
+          {reading && <small className="lyric-romanized">{reading}</small>}
+          {translated && <small>{translated}</small>}
+        </span>}
+      </span>
       {canSeek && <span className="lyric-line-timeline" aria-hidden="true"><span className="lyric-line-rule" />
         <span className="lyric-line-time"><Play size={11} fill="currentColor" />{formatTime(line.time)}</span></span>}
     </button>;
@@ -63,8 +75,16 @@ const LyricLines = memo(function LyricLines({ lines, current, matchSet, selected
 });
 
 export function LyricsPage({ track, clock, isCurrent, playing, vinylRotation, onVinylRotationChange,
-  vinylEffect, onVinylEffectChange, spectrumKey, onVinylSpectrum, canSeek, onSeek, onClose, onComments, favorite, actionsDisabled,
+  musicMotionStrength, playerMenu, playerMenuButton, lyricLayout, onLyricLayoutChange, lyricAppearance, onLyricAppearanceChange, studyVoices, onStudyVoiceChange,
+  vinylThickness, onVinylThicknessChange, vinylEffect, onVinylEffectChange, spectrumKey, onVinylSpectrum, canSeek, onSeek, onClose, onComments, favorite, actionsDisabled,
   onFavorite, onCollect, presentation, onPresentationChange, study, onStudyChange, onPlayLine, onStopLine, playingLine }: {
+  musicMotionStrength: number;
+  lyricLayout: LyricLayout; onLyricLayoutChange(value: LyricLayout): void;
+  lyricAppearance: LyricAppearance; onLyricAppearanceChange(patch: Partial<LyricAppearance>): void;
+  studyVoices: StudyVoices; onStudyVoiceChange(language: StudyLanguage, value: StudyVoice): void;
+  playerMenu: ComponentProps<typeof ActionMenu> | null;
+  playerMenuButton: RefObject<HTMLButtonElement | null>;
+  vinylThickness: number; onVinylThicknessChange(thickness: number): void;
   vinylEffect: VinylEffect; onVinylEffectChange(effect: VinylEffect): void;
   spectrumKey: string; onVinylSpectrum(active: boolean): void;
   playing: boolean; vinylRotation: boolean; onVinylRotationChange(enabled: boolean): void;
@@ -79,6 +99,40 @@ export function LyricsPage({ track, clock, isCurrent, playing, vinylRotation, on
   const [loading, setLoading] = useState(true);
   const [revision, setRevision] = useState(0);
   const [display, setDisplay] = useState(readDisplay);
+  const [backgroundDraft, setBackgroundDraft] = useState<Partial<BackgroundAdjustments> | null>(null);
+  const pendingBackground = useRef<Partial<BackgroundAdjustments> | null>(null);
+  const setLyricBackdrop = useContext(LyricBackdrop);
+  const lyricStyle = lyricAppearance.style ?? display.style;
+  const activeStyle = lyricStyle === 'vinyl' && vinylEffect !== 'off' ? 'waves' : lyricStyle;
+  const background = useMemo(() => ({ ...lyricAppearance, ...backgroundDraft }), [lyricAppearance, backgroundDraft]);
+  useLayoutEffect(() => {
+    if (activeStyle !== 'custom' || !setLyricBackdrop) return;
+    setLyricBackdrop(background);
+    return () => setLyricBackdrop(null);
+  }, [activeStyle, background, setLyricBackdrop]);
+  const changeAppearance = useEventCallback((patch: Partial<LyricAppearance>) => {
+    const next = { ...pendingBackground.current, ...patch };
+    if (pendingBackground.current) {
+      pendingBackground.current = null;
+      setBackgroundDraft(null);
+    }
+    onLyricAppearanceChange(next);
+  });
+  const commitBackground = useEventCallback(() => { if (pendingBackground.current) changeAppearance({}); });
+  useEffect(() => {
+    if (!backgroundDraft) return;
+    const timer = setTimeout(commitBackground, 260);
+    return () => clearTimeout(timer);
+  }, [backgroundDraft, commitBackground]);
+  useEffect(() => () => commitBackground(), [commitBackground]);
+  function adjustBackground(key: keyof BackgroundAdjustments, value: number) {
+    pendingBackground.current = { ...pendingBackground.current, [key]: value };
+    setBackgroundDraft(pendingBackground.current);
+  }
+  function selectStyle(style: LyricStyle) {
+    if (style === 'vinyl') onVinylEffectChange('off');
+    changeAppearance({ style });
+  }
   const [following, setFollowing] = useState(true);
   const [seeking, setSeeking] = useState(false);
   const [seekError, setSeekError] = useState('');
@@ -90,14 +144,14 @@ export function LyricsPage({ track, clock, isCurrent, playing, vinylRotation, on
   const [failedCover, setFailedCover] = useState('');
   const studyKey = studyPrefix + (trackIdentity(track) || track.url);
   const [tool, setTool] = useState<StudyTool>('read');
-  const drawing = tool !== 'read' && tool !== 'break';
+  const drawing = isInkTool(tool);
   const lineSequence = useRef(0);
   const [inkHidden, setInkHidden] = useState(false);
   const inkTools = useRef<HTMLDivElement>(null);
   const studyPage = useStudyPage(studyKey);
   const studyEntries = studyPage.entries;
   const studyReady = studyPage.status === 'ready' || studyPage.status === 'saveError';
-  const [editing, setEditing] = useState<{ index: number; target?: WordTarget } | null>(null);
+  const [editing, setEditing] = useState<{ index: number; target?: WordTarget; mode?: StudyEditMode } | null>(null);
   const [readingRequested, setReadingRequested] = useState(false);
   const [readings, setReadings] = useState<JapaneseReading[]>([]);
   const lastReadingSource = useRef<string[]>([]);
@@ -107,10 +161,14 @@ export function LyricsPage({ track, clock, isCurrent, playing, vinylRotation, on
   const panel = useRef<HTMLElement>(null);
   const list = useRef<HTMLDivElement>(null);
   const options = useRef<HTMLDivElement>(null);
-  const optionsTrigger = useRef<HTMLButtonElement>(null);
   const searchInput = useRef<HTMLInputElement>(null);
   const followingRef = useRef(following);
   followingRef.current = following;
+  const closeOptions = useCallback(() => {
+    commitBackground();
+    setOptionsOpen(false);
+    playerMenuButton.current?.focus({ preventScroll: true });
+  }, [commitBackground, playerMenuButton]);
   const interaction = useRef({ presentation, onPresentationChange, searchOpen, optionsOpen, tool, editing });
   interaction.current = { presentation, onPresentationChange, searchOpen, optionsOpen, tool, editing };
   const parsed = useMemo(() => prepareLyrics(lyrics || { original: '', translation: '', romanized: '' }), [lyrics]);
@@ -128,7 +186,7 @@ export function LyricsPage({ track, clock, isCurrent, playing, vinylRotation, on
   }, [parsed, study]);
   const canStudy = useMemo(() => parsed.lines.length ? parsed.lines.some(line => line.text) : Boolean(parsed.plain.trim()), [parsed]);
   const readingSource = useMemo(() => studyLines.map(line =>
-    (studyEntries[line.id]?.original ?? line.text).replaceAll('｜', '')), [studyEntries, studyLines]);
+    stripPhraseMarks(studyEntries[line.id]?.original ?? line.text)), [studyEntries, studyLines]);
   const hasKana = useMemo(() => readingSource.some(text => kana.test(text)), [readingSource]);
   const studyIsJapanese = readingRequested || hasKana;
   const editedLine = editing && studyLines[editing.index];
@@ -188,13 +246,13 @@ export function LyricsPage({ track, clock, isCurrent, playing, vinylRotation, on
     if (next !== 'read') setInkHidden(false);
     setTool(next);
   }
-  const editLine = useEventCallback((index: number, target?: WordTarget) => {
+  const editLine = useEventCallback((index: number, target?: WordTarget, mode?: StudyEditMode) => {
     if (!studyReady || !finishEdit()) return;
-    if (editing?.index === index && editing.target?.key === target?.key) return;
+    if (editing?.index === index && editing.target?.key === target?.key && editing.mode === mode) return;
     browse();
     setTool('read');
     setWordSelection(null);
-    setEditing({ index, target });
+    setEditing({ index, target, mode });
   });
   const selectWord = useEventCallback((selection: StudyWordSelection) => {
     browse();
@@ -254,7 +312,7 @@ export function LyricsPage({ track, clock, isCurrent, playing, vinylRotation, on
       if (event.key !== 'Escape' || event.defaultPrevented || document.querySelector('.comments-panel, .action-menu, .modal')) return;
       event.preventDefault();
       const state = interaction.current;
-      if (state.optionsOpen) { setOptionsOpen(false); optionsTrigger.current?.focus(); }
+      if (state.optionsOpen) closeOptions();
       else if (state.searchOpen) { setSearchOpen(false); setQuery(''); }
       else if (state.editing) setEditing(null);
       else if (state.tool !== 'read') setTool('read');
@@ -266,7 +324,7 @@ export function LyricsPage({ track, clock, isCurrent, playing, vinylRotation, on
       cancelAnimationFrame(frame); window.removeEventListener('keydown', escape);
       if (previous?.isConnected) previous.focus({ preventScroll: true });
     };
-  }, [onClose]);
+  }, [onClose, closeOptions]);
   useEffect(() => {
     let active = true;
     setLoading(true); setError('');
@@ -284,11 +342,11 @@ export function LyricsPage({ track, clock, isCurrent, playing, vinylRotation, on
     if (!optionsOpen) return;
     options.current?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus({ preventScroll: true });
     const dismiss = (event: PointerEvent) => {
-      if (!options.current?.contains(event.target as Node) && !optionsTrigger.current?.contains(event.target as Node)) setOptionsOpen(false);
+      if (!options.current?.contains(event.target as Node)) { commitBackground(); setOptionsOpen(false); }
     };
     window.addEventListener('pointerdown', dismiss);
     return () => window.removeEventListener('pointerdown', dismiss);
-  }, [optionsOpen]);
+  }, [optionsOpen, commitBackground]);
   useEffect(() => { if (searchOpen) searchInput.current?.focus({ preventScroll: true }); }, [searchOpen]);
   useEffect(() => {
     if (copyState === 'idle' || copyState === 'busy') return;
@@ -298,33 +356,25 @@ export function LyricsPage({ track, clock, isCurrent, playing, vinylRotation, on
   function scrollToLine(index: number) {
     const container = list.current, row = container?.querySelector<HTMLElement>(`[data-lyric-index="${index}"]`);
     if (!container || !row) return;
-    container.scrollTo({ top: container.scrollTop + row.getBoundingClientRect().top - container.getBoundingClientRect().top
-      - Math.max(0, (container.clientHeight - row.offsetHeight) / 2), behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' });
-    return row;
+    // Scroll in layout coordinates so the 3D projection does not change the target position.
+    const rowTop = row.offsetParent === container ? row.offsetTop
+      : container.scrollTop + row.getBoundingClientRect().top - container.getBoundingClientRect().top;
+    const anchor = container.dataset.layout === 'depth' ? .42 : .5;
+    container.scrollTo({ top: rowTop - Math.max(0, (container.clientHeight - row.offsetHeight) * anchor),
+      behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' });
   }
-  function openNotebook() {
-    browse();
+  function openOptions() {
+    setOptionsOpen(true);
     setWordSelection(null);
-    setOptionsOpen(false);
     setSearchOpen(false);
     setQuery('');
   }
-  function jumpToNote(index: number) {
-    browse();
-    setInkHidden(false);
-    const line = scrollToLine(index);
-    if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-    line?.animate([
-      { backgroundColor: 'var(--pink-soft)', offset: .65 },
-      { backgroundColor: 'transparent' },
-    ], 1800);
-  }
   useEffect(() => {
     if (following && current >= 0 && !loading) scrollToLine(current);
-  }, [current, following, loading, display, presentation, study, readings]);
+  }, [current, following, loading, display, activeStyle, lyricLayout, presentation, study, readings]);
   useEffect(() => {
     if (searchOpen && query.trim() && selectedMatch >= 0) scrollToLine(selectedMatch);
-  }, [selectedMatch, query, searchOpen]);
+  }, [selectedMatch, query, searchOpen, lyricLayout]);
   const recenter = useEventCallback(() => {
     if (following && current >= 0) scrollToLine(current);
   });
@@ -347,10 +397,11 @@ export function LyricsPage({ track, clock, isCurrent, playing, vinylRotation, on
   }
   const hasCover = Boolean(track.cover && failedCover !== track.cover);
   const hasTimedLyrics = Boolean(parsed.lines.length && !lyrics?.instrumental && !loading && !error);
+  const canToggleInk = study && studyReady && !loading && !error && !lyrics?.instrumental && studyLines.length > 0 && studyPage.marks.length > 0;
   const vinylPlaying = playing && isCurrent && canSeek && !study;
   const artwork = hasCover
     ? <img src={track.cover} alt={`${track.title} 封面`} draggable={false} referrerPolicy="no-referrer" onError={() => setFailedCover(track.cover || '')} />
-    : <Music2 size={64} strokeWidth={1} />;
+    : <span className="background-wordmark" aria-hidden="true" />;
   const songActions = <div className="lyrics-song-actions" role="group" aria-label={`歌曲操作：${track.title}`}>
     <button className={`icon-button ${favorite ? 'active' : ''}`} aria-label={favorite ? '歌词页取消喜欢' : '歌词页喜欢歌曲'}
       aria-pressed={favorite} disabled={actionsDisabled} onClick={onFavorite} title={favorite ? '取消喜欢' : '喜欢歌曲'}>
@@ -364,59 +415,83 @@ export function LyricsPage({ track, clock, isCurrent, playing, vinylRotation, on
       onClick={() => { setOptionsOpen(false); onComments(track); }}><MessageCircle size={18} /></button>}
   </div>;
   const lyricsLabel = track.kind === 'qqmusic' ? 'QQ 音乐歌词' : '网易云歌词';
-  return <section className="lyrics-page" data-style={display.style} data-presentation={presentation} data-study={study} data-ink-hidden={inkHidden} aria-label={lyricsLabel} ref={panel}
-    style={{ '--lyric-size': `calc(${display.size}px * var(--font-scale, 1))` } as CSSProperties}>
+  return <section className="lyrics-page" data-style={activeStyle} data-presentation={presentation} data-study={study} data-ink-hidden={inkHidden}
+    data-background-image={activeStyle === 'custom' && background.image ? true : undefined} aria-label={lyricsLabel} ref={panel}
+    style={{ '--lyric-size': `calc(${display.size}px * var(--font-scale, 1))`, '--lyric-background-shade': background.shade / 100 } as CSSProperties}>
     <header className="lyrics-heading">
       <button className="icon-button" title="返回歌曲列表" aria-label="关闭歌词" onClick={() => { if (finishEdit()) onClose(); }}><ArrowLeft size={18} /></button>
       <div className="lyrics-title"><h1 title={track.title}>{track.title}</h1><p title={track.artist}>{track.artist || '网易云音乐'}</p></div>
-      {study && songActions}
-      <div className="lyrics-actions">
-        {study && !loading && !error && !lyrics?.instrumental && studyLines.length > 0 && <>
-          {studyReady && <StudyNotebook lines={studyLines} entries={studyEntries} marks={studyPage.marks}
-            hidden={inkHidden} onVisibility={() => { setTool('read'); setInkHidden(!inkHidden); }}
-            onOpen={openNotebook} onJump={jumpToNote} />}
-        </>}
-        <button className="study-mode-button" title="学唱模式" aria-label="学唱模式" aria-pressed={study}
-          disabled={!study && (loading || Boolean(error) || lyrics?.instrumental || !canStudy)}
-          onClick={toggleStudy}><BookOpen size={17} /><span>学唱模式</span></button>
-        <button ref={optionsTrigger} className={`icon-button ${optionsOpen ? 'active' : ''}`} title="歌词选项"
-          aria-label="歌词选项" aria-expanded={optionsOpen} aria-controls="lyric-display-options" aria-haspopup="dialog"
-          onClick={() => { setOptionsOpen(value => !value); setWordSelection(null); setSearchOpen(false); setQuery(''); }}><MoreHorizontal size={20} /></button>
-      </div>
     </header>
-    {optionsOpen && <div ref={options} className="lyrics-display-options" id="lyric-display-options" role="dialog" aria-label="歌词选项"
+    {playerMenu && <ActionMenu {...playerMenu} label="更多操作" actions={[
+      { label: '歌词选项', icon: SlidersHorizontal, run: openOptions },
+      { label: study ? '退出学唱模式' : '学唱模式', icon: BookOpen, run: toggleStudy,
+        disabled: !study && (loading || Boolean(error) || lyrics?.instrumental || !canStudy) },
+      ...(canToggleInk ? [{
+        label: inkHidden ? '显示自由批注' : '隐藏自由批注', icon: inkHidden ? Eye : EyeOff,
+        run: () => { setTool('read'); setInkHidden(hidden => !hidden); },
+      }] : []),
+      ...playerMenu.actions,
+    ]} />}
+    {optionsOpen && <div ref={options} className="lyrics-display-options" role="dialog" aria-label="歌词选项"
       onKeyDown={event => {
         if (event.key !== 'Tab') return;
         const controls = [...options.current!.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled)')];
         const next = controls.indexOf(document.activeElement as HTMLElement) + (event.shiftKey ? -1 : 1);
-        if (next < 0 || next >= controls.length) { event.preventDefault(); setOptionsOpen(false); optionsTrigger.current?.focus(); }
+        if (next < 0 || next >= controls.length) { event.preventDefault(); closeOptions(); }
       }}>
       <div className="lyrics-options-heading"><strong>歌词选项</strong>
         {/* The transport targets the playing song, even while previewing another song's lyrics. */}
-        {!study && !isCurrent && songActions}
-        <button className="icon-button" aria-label="关闭歌词选项" title="关闭" onClick={() => { setOptionsOpen(false); optionsTrigger.current?.focus(); }}><X size={16} /></button>
+        {!isCurrent && songActions}
+        <button className="icon-button" aria-label="关闭歌词选项" title="关闭" onClick={closeOptions}><X size={16} /></button>
       </div>
+      {!study && <div className="lyrics-layout-control">
+        <span id="lyrics-layout-label">歌词排版</span>
+        <div className="lyrics-layout-grid" role="group" aria-labelledby="lyrics-layout-label">
+          {lyricLayouts.map(layout => <button type="button" key={layout.id} className="lyrics-layout-card" data-layout={layout.id}
+            title={layout.detail} aria-pressed={lyricLayout === layout.id} onClick={() => onLyricLayoutChange(layout.id)}>
+            <span className="lyrics-layout-preview" aria-hidden="true">
+              <span className="lyrics-layout-strokes"><span /><span /><span /><span /></span>
+            </span>
+            <span>{layout.name}</span>
+          </button>)}
+        </div>
+      </div>}
       <div className="lyrics-style-control">
         <span>选择风格</span>
         <div className="lyrics-style-grid" role="group" aria-label="歌词风格">
-          {lyricStyles.map((style, index) => {
-            const Icon = styleIcons[index];
-            return <button key={style.id} className={`lyrics-style-card ${display.style === style.id ? 'active' : ''}`}
+          {lyricStyles.map(style => {
+            const Icon = styleIcons[style.id];
+            return <button key={style.id} className={`lyrics-style-card ${activeStyle === style.id ? 'active' : ''}`}
               data-swatch={style.id} aria-label={`${style.name}歌词风格`} title={style.detail}
-              aria-pressed={display.style === style.id} onClick={() => setDisplay(value => ({ ...value, style: style.id }))}>
-              <span className="lyrics-style-swatch"><Icon size={20} />{display.style === style.id && <Check size={12} />}</span>
+              aria-pressed={activeStyle === style.id} onClick={() => selectStyle(style.id)}>
+              <span className="lyrics-style-swatch">
+                {style.id === 'custom' && background.image ? <img src={background.image} alt="" draggable={false} /> : <Icon size={20} />}
+                {activeStyle === style.id && <Check size={12} className="lyrics-style-check" />}
+              </span>
               <span>{style.name}</span>
             </button>;
           })}
         </div>
-        {display.style === 'vinyl' && <div className="lyrics-vinyl-control">
-          <span>黑胶旋转</span>
-          <button type="button" className="toggle" role="switch" aria-label="黑胶旋转" aria-checked={vinylRotation}
-            onClick={() => onVinylRotationChange(!vinylRotation)}><span /></button>
-        </div>}
-        {display.style === 'vinyl' && !study && <>
-          <span className="vinyl-label">音波</span>
-          <VinylPicker effect={vinylEffect} onChange={onVinylEffectChange} cover={hasCover ? track.cover : undefined} />
+        {activeStyle === 'custom' && <LyricBackgroundControls value={background}
+          onChange={changeAppearance} onAdjust={adjustBackground} onCommit={commitBackground} />}
+        {!study && activeStyle !== 'custom' && <>
+          <span className="vinyl-label">音乐律动</span>
+          <VinylPicker effect={activeStyle === 'waves' ? vinylEffect : 'off'} onChange={effect => {
+            onVinylEffectChange(effect);
+            changeAppearance({ style: 'vinyl' });
+          }} cover={hasCover ? track.cover : undefined} />
+        </>}
+        {activeStyle === 'vinyl' && !study && <>
+          <div className="lyrics-vinyl-control">
+            <span>黑胶旋转</span>
+            <button type="button" className="toggle" role="switch" aria-label="黑胶旋转" aria-checked={vinylRotation}
+              onClick={() => onVinylRotationChange(!vinylRotation)}><span /></button>
+          </div>
+          <label className="lyrics-size-control vinyl-thickness"><span>黑胶粗细</span>
+            <WheelInput type="range" aria-label="黑胶粗细" min={minVinylThickness} max={maxVinylThickness}
+              step="1" wheelStep={2} value={vinylThickness} aria-valuetext={vinylThickness + '%'} onValueChange={onVinylThicknessChange} />
+            <output>{vinylThickness}%</output>
+          </label>
         </>}
       </div>
       <div className="lyrics-language-controls" role="group" aria-label="歌词语言">
@@ -450,16 +525,24 @@ export function LyricsPage({ track, clock, isCurrent, playing, vinylRotation, on
       </div>
     </div>}
     <div className="lyrics-body">
-      <aside className="lyrics-artwork" aria-label="歌曲封面">
-        {display.style === 'vinyl' ? <div className="vinyl-stage" data-waves={vinylEffect !== 'off'}>
-          {vinylEffect !== 'off' && !study && <VinylWaves effect={vinylEffect}
-            sourceKey={vinylPlaying ? spectrumKey : undefined} onActive={onVinylSpectrum} />}
-          <div className="lyrics-album-image">
-            <div className="lyrics-record" data-rotate={vinylRotation} data-playing={vinylPlaying}>{artwork}</div>
+      {activeStyle !== 'custom' && <aside className="lyrics-artwork" aria-label="歌曲封面">
+        {activeStyle === 'waves' ? <div className="vinyl-stage" data-waves="true">
+          <VinylWaves effect={vinylEffect} strength={musicMotionStrength}
+            sourceKey={vinylPlaying && musicMotionStrength > 0 ? spectrumKey : undefined} onActive={onVinylSpectrum} />
+          <div className="lyrics-album-image wave-cover">{artwork}</div>
+        </div> : activeStyle === 'vinyl' ? <div className="vinyl-stage" data-playing={vinylPlaying}>
+          <div className="lyrics-album-image vinyl-platter">
+            <div className="lyrics-record" data-rotate={vinylRotation} data-playing={vinylPlaying}>
+              <div className="vinyl-label-art" style={{ width: (100 - vinylThickness) + '%' }}>{artwork}</div>
+            </div>
+          </div>
+          <div className="vinyl-tonearm" aria-hidden="true">
+            <span className="vinyl-arm-tube" />
+            <span className="vinyl-arm-head" />
           </div>
         </div> : <div className="lyrics-album-image">{artwork}</div>}
         <div className="lyrics-artwork-caption"><strong>{track.title}</strong><p>{track.artist || '网易云音乐'}</p></div>
-      </aside>
+      </aside>}
       <div className="lyrics-reader">
         <div ref={inkTools} className="study-ink-tools" />
         {study && (studyPage.status === 'loadError' || studyPage.status === 'saveError') &&
@@ -467,7 +550,7 @@ export function LyricsPage({ track, clock, isCurrent, playing, vinylRotation, on
             {studyPage.status === 'loadError' ? '批注读取失败，点击重试' : '批注保存失败，点击重试'}</button>}
         {study && readingStatus !== 'idle' &&
           <div className="study-reading-status" role="status">
-            {readingStatus === 'loading' ? '正在生成日语读音' : '日语读音生成失败，可逐句填写'}
+            {readingStatus === 'loading' ? '正在生成日语读音' : '日语读音生成失败，可刷新歌词后重试'}
           </div>}
         {searchOpen && <div className="lyrics-searchbar">
           <Search size={15} />
@@ -481,31 +564,33 @@ export function LyricsPage({ track, clock, isCurrent, playing, vinylRotation, on
             onClick={() => { setSearchOpen(false); setQuery(''); }}><X size={16} /></button>
         </div>}
         <div className="lyrics-viewport">
-        <div className="lyrics-scroll" ref={list} aria-busy={loading} tabIndex={0} aria-label="歌词正文"
-          data-alignment={display.alignment} onWheel={browse} onTouchStart={browse}
-          onPointerDown={event => { if (event.target === event.currentTarget) browse(); }}
-          onKeyDown={event => { if (['ArrowDown', 'ArrowUp', 'PageDown', 'PageUp', 'Home', 'End', 'Tab'].includes(event.key)) browse(); }}>
-          {loading ? <div className="lyrics-empty" role="status"><LoaderCircle size={28} className="spin" /><p>正在读取歌词</p></div>
-            : error ? <div className="lyrics-empty" role="alert"><Music2 size={32} /><p>{error}</p>
-              <button className="command" onClick={() => setRevision(value => value + 1)}><RefreshCcw size={15} />重试</button></div>
-            : lyrics?.instrumental ? <div className="lyrics-empty"><Music2 size={36} /><p>纯音乐，请欣赏</p></div>
-            : study && studyLines.length ? <StudyPaper key={studyKey} lines={studyLines}
-              marks={studyPage.marks} onChange={marks => studyPage.change({ marks })} remoteVersion={studyPage.remoteVersion}
-              tool={tool} ready={studyReady && readingStatus !== 'loading'} toolbar={inkTools} onTool={chooseTool} history={studyPage}>
-              <LyricStudyLines lines={studyLines} current={current} playingLine={playingLine}
-                readings={readings} entries={studyEntries} showJapanese={studyIsJapanese} matches={matchSet} selectedMatch={selectedMatch}
-                onPlay={playLine} onEdit={editLine} onWord={selectWord} drawing={drawing} ready={studyReady}
-                onBreak={tool === 'break' && studyReady ? saveStudy : undefined} editorIndex={editing?.index}
-                editor={editedLine && editing && <LyricStudyEditor key={JSON.stringify([editedLine.id, editing.target?.key])}
-                  line={editedLine} target={editing.target} reading={readings[editing.index]} entry={studyEntries[editedLine.id]}
-                  onClose={() => setEditing(null)} onSave={entry => saveStudy(editedLine, entry)} />} />
-            </StudyPaper>
-            : parsed.lines.length ? <LyricLines lines={parsed.lines} current={current} canSeek={canSeek}
-              romanized={display.romanized} translation={display.translation} matchSet={matchSet}
-              selectedMatch={selectedMatch} onSeek={seekLine} />
-            : parsed.plain ? <div className="lyrics-plain">{parsed.plain}</div>
-            : <div className="lyrics-empty"><Music2 size={36} /><p>暂无歌词</p></div>}
-        </div>
+          <div className="lyrics-scroll-frame">
+            <div className="lyrics-scroll" ref={list} aria-busy={loading} tabIndex={0} aria-label="歌词正文"
+              data-alignment={display.alignment} data-layout={study ? undefined : lyricLayout} onWheel={browse} onTouchStart={browse}
+              onPointerDown={event => { if (event.target === event.currentTarget) browse(); }}
+              onKeyDown={event => { if (['ArrowDown', 'ArrowUp', 'PageDown', 'PageUp', 'Home', 'End', 'Tab'].includes(event.key)) browse(); }}>
+              {loading ? <div className="lyrics-empty" role="status"><LoaderCircle size={28} className="spin" /><p>正在读取歌词</p></div>
+                : error ? <div className="lyrics-empty" role="alert"><Music2 size={32} /><p>{error}</p>
+                  <button className="command" onClick={() => setRevision(value => value + 1)}><RefreshCcw size={15} />重试</button></div>
+                : lyrics?.instrumental ? <div className="lyrics-empty"><Music2 size={36} /><p>纯音乐，请欣赏</p></div>
+                : study && studyLines.length ? <StudyPaper key={studyKey} lines={studyLines}
+                  marks={studyPage.marks} onChange={marks => studyPage.change({ marks })} remoteVersion={studyPage.remoteVersion}
+                  tool={tool} ready={studyReady && readingStatus !== 'loading'} toolbar={inkTools} onTool={chooseTool} history={studyPage}>
+                  <LyricStudyLines lines={studyLines} current={current} playingLine={playingLine}
+                    readings={readings} entries={studyEntries} showJapanese={studyIsJapanese} matches={matchSet} selectedMatch={selectedMatch}
+                    onPlay={playLine} onEdit={editLine} onWord={selectWord} tool={tool} ready={studyReady && readingStatus !== 'loading'}
+                    onChange={saveStudy} editorIndex={editing?.index}
+                    editor={editedLine && editing && <LyricStudyEditor key={JSON.stringify([editedLine.id, editing.target?.key, editing.mode])}
+                      target={editing.target} mode={editing.mode} entry={studyEntries[editedLine.id]}
+                      onClose={() => setEditing(null)} onSave={entry => saveStudy(editedLine, entry)} />} />
+                </StudyPaper>
+                : parsed.lines.length ? <LyricLines lines={parsed.lines} current={current} canSeek={canSeek}
+                  romanized={display.romanized} translation={display.translation} matchSet={matchSet}
+                  selectedMatch={selectedMatch} onSeek={seekLine} />
+                : parsed.plain ? <div className="lyrics-plain">{parsed.plain}</div>
+                : <div className="lyrics-empty"><Music2 size={36} /><p>暂无歌词</p></div>}
+            </div>
+          </div>
           {tool === 'read' && !following && canSeek && hasTimedLyrics && current >= 0 && <button className="icon-button lyrics-follow" title="定位当前歌词" aria-label="定位当前歌词"
             onClick={() => { followingRef.current = true; setFollowing(true); setSeekError(''); setSearchOpen(false); setQuery(''); scrollToLine(current); }}><LocateFixed size={17} /></button>}
         </div>
@@ -515,6 +600,7 @@ export function LyricsPage({ track, clock, isCurrent, playing, vinylRotation, on
       </div>
     </div>
     {study && !loading && wordSelection && <StudyWordLookup key={wordSelection.sequence}
-      word={wordSelection.word} anchor={wordSelection.anchor} onClose={closeWord} />}
+      word={wordSelection.word} anchor={wordSelection.anchor} onClose={closeWord} voice={studyVoices[wordSelection.word.language]}
+      onVoiceChange={value => onStudyVoiceChange(wordSelection.word.language, value)} />}
   </section>;
 }

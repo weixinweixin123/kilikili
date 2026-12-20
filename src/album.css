@@ -9,6 +9,19 @@
   pointer-events: none;
   background: var(--surface);
 }
+.listen-backdrop:has(> :is(.album-ambient, .lyrics-ambient)):not(:has(img[data-visible="true"])) {
+  background: var(--surface-inset);
+}
+.listen-background-logo {
+  position: absolute;
+  top: calc(50% + var(--toolbar-height) / 2);
+  left: calc(50% + var(--sidebar-width) / 2);
+  translate: -50% -50%;
+  width: min(190px, 32%);
+  color: var(--text);
+  opacity: .075;
+}
+.listen-backdrop:has(img[data-visible="true"]) > .listen-background-logo { display: none; }
 .listen-backdrop ~ :is(.workspace-toolbar, .listen-sidebar, .comments-panel, .queue-panel),
 .listen-backdrop ~ .listen-workspace .playlist-page {
   --listen-fill: color-mix(in srgb, var(--text) 6%, transparent);
@@ -120,13 +133,11 @@
 @keyframes title-arrive {
   from { opacity: .45; translate: 0 4px; }
 }
-.album-ambient[data-history="true"][data-artwork="false"] { filter: hue-rotate(-76deg); }
 .playlist-page .album-header {
   --sleeve-size: clamp(90px, 13cqw, 142px);
   gap: calc(var(--sleeve-size) * .49);
   padding: clamp(22px, 3cqw, 34px) 0;
 }
-.album-header[data-history="true"][data-artwork="false"] img { filter: hue-rotate(-76deg); }
 .album-sleeve {
   position: relative;
   flex: none;
@@ -151,16 +162,17 @@
   box-shadow: 1px 3px 6px #0002, 0 10px 22px #130b2226;
   background: var(--surface-inset);
 }
-.album-sleeve .playlist-cover img { object-position: 73% 50%; }
-.album-header[data-artwork="true"] .playlist-cover img { object-position: center; }
+.album-header[data-artwork="false"] .playlist-cover { background: #000; }
 .album-sleeve .playlist-cover::after {
   content: "";
   position: absolute;
   inset: 0;
   border-radius: inherit;
   box-shadow: inset 0 0 0 1px #ffffff25;
-  background: linear-gradient(90deg, #0001 2%, #fff1 3%, #0001 5%, transparent 7%);
   pointer-events: none;
+}
+.album-header[data-artwork="true"] .playlist-cover::after {
+  background: linear-gradient(90deg, #0001 2%, #fff1 3%, #0001 5%, transparent 7%);
 }
 .album-header .playlist-heading h1 {
   font-size: clamp(1.45rem, 3.35cqw, 2.2rem);

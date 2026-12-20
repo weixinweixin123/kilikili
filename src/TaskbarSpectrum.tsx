@@ -1,16 +1,19 @@
+import { useEventCallback } from './useEventCallback';
 import { useEffect, useLayoutEffect, useRef } from 'react';
 import type { TaskbarPopupBridge } from './types';
 import { createBandMeter, createSpectrumMotion } from '../shared/taskbar-spectrum.mjs';
 
 let nextRequest = 0;
 
-export function TaskbarSpectrum({ sourceKey, start, visible, publish, widget }: {
+export function TaskbarSpectrum({ sourceKey, start, visible, publish, widget, strength }: {
+  strength?: number;
   publish?: TaskbarPopupBridge['publishLevels'];
   widget: boolean;
   sourceKey?: string;
   start: TaskbarPopupBridge['startSpectrum'];
   visible: boolean;
 }) {
+  const readStrength = useEventCallback(() => strength);
   const sampleProgress = useRef<(() => number[]) | undefined>(undefined);
   // A hidden window can suspend animation frames. Sample only while the main
   // transport needs it and keep the popup's SVG work tied to its visibility.
@@ -128,7 +131,7 @@ export function TaskbarSpectrum({ sourceKey, start, visible, publish, widget }: 
         }, 50);
         draw.current = reduced => {
           analyser.getByteFrequencyData(spectrum);
-          const curves = sample(spectrum, performance.now(), reduced);
+          const curves = sample(spectrum, performance.now(), reduced, readStrength());
           const live = String(Boolean(curves));
           if (element.dataset.live !== live) element.dataset.live = live;
           if (curves) paths.forEach((path, i) => path.setAttribute('d', curves[i]));
@@ -152,7 +155,7 @@ export function TaskbarSpectrum({ sourceKey, start, visible, publish, widget }: 
       window.clearTimeout(retry);
       release();
     };
-  }, [sourceKey, start]);
+  }, [sourceKey, start, readStrength]);
 
   return <div ref={display} style={widget ? undefined : { display: 'none' }} className="taskbar-popup-widget taskbar-popup-visualizer" role="img" aria-label="音乐频谱">
     <svg viewBox="0 0 480 100" preserveAspectRatio="none" aria-hidden="true">

@@ -15,24 +15,6 @@ body:has(.taskbar-popup) { min-width: 0; overflow: hidden; }
   grid-template-columns: minmax(0, 1fr);
   min-height: 0;
 }
-.taskbar-popup-content[data-edge="bottom"] { --dx: 0px; --dy: 9px; transform-origin: bottom; }
-.taskbar-popup-content[data-edge="top"] { --dx: 0px; --dy: -9px; transform-origin: top; }
-.taskbar-popup-content[data-edge="left"] { --dx: -9px; --dy: 0px; transform-origin: left; }
-.taskbar-popup-content[data-edge="right"] { --dx: 9px; --dy: 0px; transform-origin: right; }
-@keyframes popup-arrive {
-  from { transform: translate3d(var(--dx, 0px), var(--dy, 0px), 0) scale(.975); }
-  to { transform: none; }
-}
-@media (prefers-reduced-motion: no-preference) {
-  .taskbar-popup-content[data-edge] {
-    animation: popup-arrive 240ms cubic-bezier(.18, .8, .22, 1);
-    transition: translate 140ms var(--ease-out);
-  }
-  .taskbar-popup-content[data-edge][data-leaving="true"] {
-    translate: var(--dx) var(--dy);
-    transition: translate 130ms cubic-bezier(.45, 0, .8, .5);
-  }
-}
 .taskbar-popup-ambient {
   --wash-opacity: .26;
   position: absolute; inset: 0; z-index: -1; overflow: hidden; pointer-events: none;
@@ -50,7 +32,9 @@ body:has(.taskbar-popup) { min-width: 0; overflow: hidden; }
   grid-template-rows: 24px minmax(48px, 1fr) 24px 36px;
 }
 .taskbar-popup[data-widget="visualizer"] {
-  grid-template-rows: 24px 48px minmax(0, 1fr) 24px 36px;
+  --cover-size: clamp(40px, calc(24vh - 4px), 84px);
+  grid-template-rows: 24px var(--cover-size) minmax(0, 1fr) 24px 36px;
+  gap: 3px; padding-block: 8px 10px;
 }
 .taskbar-popup[data-widget="playlists"] {
   --cover-size: 42px;
@@ -130,8 +114,8 @@ body:has(.taskbar-popup) { min-width: 0; overflow: hidden; }
 .taskbar-popup-visualizer {
   --wave-start: oklch(from var(--pink) l c calc(h - 56));
   --wave-end: oklch(from var(--pink) l c calc(h + 38));
-  display: grid; place-items: center; margin: 0 -15px; position: relative;
-  mask-image: linear-gradient(90deg, transparent, black 14% 86%, transparent);
+  display: grid; place-items: center; position: relative; overflow: hidden;
+  mask-image: linear-gradient(90deg, transparent, black 8% 92%, transparent);
 }
 .taskbar-popup-visualizer::before {
   content: ""; position: absolute; height: 3px; width: 100%; opacity: .46;
@@ -224,7 +208,7 @@ body:has(.taskbar-popup) { min-width: 0; overflow: hidden; }
   .taskbar-popup-playlists > p { grid-column: 1 / -1; }
 }
 @media (min-height: 300px) {
-  .taskbar-popup:is([data-widget="visualizer"], [data-widget="lyrics"]) {
+  .taskbar-popup[data-widget="lyrics"] {
     --cover-size: clamp(54px, 17vh, 86px);
     grid-template-rows: 28px var(--cover-size) minmax(0, 1fr) 26px 42px;
   }

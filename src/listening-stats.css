@@ -28,20 +28,33 @@
 .stats-period button[aria-pressed="true"] { color: var(--pink-text); background: var(--surface); box-shadow: 0 1px 3px var(--shadow); font-weight: 550; }
 
 .stats-summary {
+  position: relative;
   display: grid;
   grid-template-columns: minmax(max-content, 1.38fr) 1fr 1fr;
   align-items: center;
   gap: clamp(12px, 3cqi, 40px);
   margin: 18px 0 16px;
-  padding: clamp(18px, 2.6cqi, 28px) 24% clamp(18px, 2.6cqi, 28px) clamp(18px, 3cqi, 36px);
-  color: white;
-  background: linear-gradient(100deg, #241d36 8%, #31223df5 32%, #31223dc9 60%, #31223d22 85%),
-    url('/assets/afterglow.webp') right 55% / 54% auto no-repeat #31223d;
+  padding: clamp(18px, 2.6cqi, 28px) 20% clamp(18px, 2.6cqi, 28px) clamp(18px, 3cqi, 36px);
+  color: var(--text);
+  background: var(--surface-inset);
+  border: 1px solid var(--line);
   border-radius: 14px;
   font-variant-numeric: tabular-nums;
 }
-
-.stats-summary dt { display: flex; align-items: center; gap: 7px; color: #fffD; font-size: .78rem; white-space: nowrap; }
+.stats-summary::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  right: clamp(20px, 3cqi, 36px);
+  translate: 0 -50%;
+  width: min(12%, 116px);
+  aspect-ratio: 154 / 54;
+  background: var(--muted);
+  opacity: .45;
+  mask: var(--wordmark-image) center / contain no-repeat;
+  pointer-events: none;
+}
+.stats-summary dt { display: flex; align-items: center; gap: 7px; color: var(--text-secondary); font-size: .78rem; white-space: nowrap; }
 .stats-summary dd { margin: 7px 0 0; font-size: clamp(1.08rem, 2.9cqi, 1.72rem); font-weight: 620; line-height: 1.25; }
 .stats-summary > div { min-width: 0; }
 .stats-summary > div:not(:first-child) dd { overflow-wrap: anywhere; }
@@ -84,7 +97,8 @@
 .stats-more:hover { background: var(--surface-hover); }
 
 @container (max-width: 800px) {
-  .stats-summary { padding-right: 8%; background: linear-gradient(100deg, #241d36f2, #31223dbf), url('/assets/afterglow.webp') center 48% / cover #31223d; }
+  .stats-summary { padding-right: clamp(18px, 3cqi, 36px); }
+  .stats-summary::after { display: none; }
   .stats-item { grid-template-columns: 100%; gap: 6px; }
   .stats-rank-bar { height: 3px; }
   .stats-position { width: 34px; }

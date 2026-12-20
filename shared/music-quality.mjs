@@ -8,6 +8,17 @@ export const qualityLabels = {
   auto: '平台默认', standard: '标准', exhigh: '极高 · 320 kbps', lossless: '无损 · FLAC', hires: 'Hi-Res', jymaster: '超清母带',
 };
 
+/** @param {string | undefined} quality Actual stream label, independent of the preferred tier.
+ * @returns {NeteaseQuality | QQMusicQuality} */
+export function streamQualityTier(quality) {
+  if (quality === '320 kbps' || quality === '极高') return 'exhigh';
+  if (quality === '无损' || quality === 'FLAC') return 'lossless';
+  if (quality === 'Hi-Res') return 'hires';
+  if (quality === '超清母带') return 'jymaster';
+  if (quality === '标准' || /^\d+ kbps$/.test(quality ?? '')) return 'standard';
+  return 'auto';
+}
+
 /** @param {unknown} value @returns {value is NeteaseQuality} */
 export function isNeteaseQuality(value) {
   return neteaseQualities.some(option => option === value);

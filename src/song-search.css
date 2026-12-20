@@ -1,0 +1,54 @@
+.workspace-toolbar > .song-search { position: relative; }
+/* The sticky playlist controls are outside the toolbar's stacking context. */
+.workspace-toolbar:has(.song-search-suggestions, .search-provider > .option-select-menu) { z-index: 10; }
+.song-search-suggestions {
+  position: absolute;
+  inset: calc(100% + 6px) 0 auto;
+  z-index: 20;
+  max-height: min(56vh, 304px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  margin: 0;
+  padding: 5px;
+  list-style: none;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: var(--panel-radius);
+  box-shadow: var(--popup-shadow);
+  -webkit-app-region: no-drag;
+}
+.song-search-suggestions > li {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) 14px;
+  align-items: center;
+  gap: 9px;
+  min-height: 34px;
+  padding: 6px 9px;
+  border-radius: 9px;
+  cursor: pointer;
+  font-size: calc(12px * var(--font-scale, 1));
+  line-height: 1.35;
+}
+.song-search-suggestions > li > svg { color: var(--muted); }
+.song-search-suggestions > li:hover,
+.song-search-suggestions > li[aria-selected="true"] { background: var(--pink-soft); }
+.song-search-suggestions > li:hover > svg,
+.song-search-suggestions > li[aria-selected="true"] > svg { color: var(--pink-text); }
+.song-search-suggestions > li > span { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.song-search-suggestions strong,
+.song-search-suggestions small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.song-search-suggestions strong { font-weight: 550; }
+.song-search-suggestions small { max-width: 46%; color: var(--text-secondary); font-size: .9em; }
+.song-search-suggestion-arrow { opacity: 0; }
+.song-search-suggestions > li:hover .song-search-suggestion-arrow,
+.song-search-suggestions > li[aria-selected="true"] .song-search-suggestion-arrow { opacity: 1; }
+@media (prefers-reduced-motion: no-preference) {
+  .song-search-suggestions { animation: song-search-arrive 140ms var(--ease-out); }
+}
+@keyframes song-search-arrive { from { translate: 0 -4px; } }

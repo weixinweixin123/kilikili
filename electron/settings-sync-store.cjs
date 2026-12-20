@@ -14,7 +14,9 @@ function createSettingsSyncStore({ ui, audio, appearance, onApplied = async () =
     async reset() {
       // Reuse the first-run values and the sync allowlist. Local paths, volume,
       // mute state and device-specific profiles stay outside this operation.
-      const defaults = (await schema).portableSettings({ ...await ui.defaults(), theme: null,
+      const initial = await ui.defaults();
+      const defaults = (await schema).portableSettings({ ...initial, theme: null,
+        popupTiming: { ...initial.popupTiming, followWindows: true },
         volumeLeveling: false, pauseOnLeaveVideo: false, equalizer: normalizeEqualizer(null) });
       await store.apply(defaults);
     },

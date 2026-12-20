@@ -32,6 +32,9 @@ function createPopupOrderApi() {
   const fromPoint = user.func('void * __stdcall WindowFromPhysicalPoint(KilikiliPopupOrderPoint point)');
   const ancestor = user.func('void * __stdcall GetAncestor(void *window, uint32_t flags)');
   const rectangle = createPhysicalWindowBounds(user, dwm);
+  const windowRect = user.func('int __stdcall GetWindowRect(void *window, _Out_ void *rectangle)');
+  const dpiContext = user.func('void * __stdcall SetThreadDpiAwarenessContext(void *context)');
+  const setWindowPosition = user.func('int __stdcall SetWindowPos(void *window, void *after, int x, int y, int width, int height, uint32_t flags)');
   const className = user.func('int __stdcall GetClassNameW(void *window, _Out_ uint16_t *name, int maximum)');
   const findWindow = user.func('void * __stdcall FindWindowW(str16 className, str16 title)');
   const findNextWindow = user.func('void * __stdcall FindWindowExW(void *parent, void *after, str16 className, str16 title)');
@@ -97,6 +100,17 @@ function createPopupOrderApi() {
     protectFromPeek(handle) {
       // Keep the interactive controls visible while Explorer performs Aero Peek.
       return attribute(handleOf(handle), 12, [1], 4) >= 0;
+    },
+    movePopupBy(handle, dx, dy) {
+      const hwnd = handleOf(handle);
+      const previous = dpiContext(-4n); // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
+      if (!previous) return false;
+      try {
+        // A move keeps the physical size, keyboard focus and shell stacking order.
+        const flags = 0x0001 | 0x0004 | 0x0010; // SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE
+        return Boolean(windowRect(hwnd, bounds) && setWindowPosition(hwnd, null,
+          bounds.readInt32LE(0) + dx, bounds.readInt32LE(4) + dy, 0, 0, flags));
+      } finally { dpiContext(previous); }
     },
     watchTaskbarFlyout(taskbarHandle, button) {
       hoverTarget = undefined;

@@ -12,13 +12,14 @@ export interface PlaylistPlaybackOptions {
   qqMusicPageSource?: QQMusicPageSource;
   preserveMixedQueue?: boolean;
 }
-interface Pending { token: string; expectedUrl: string; position?: number; line?: StudyRange; attempts: number; inFlight: boolean; timer: ReturnType<typeof setTimeout>; }
+interface QualitySwitch { previousRequest: string; playing: boolean; }
+interface Pending { token: string; qualitySwitch?: QualitySwitch; expectedUrl: string; position?: number; line?: StudyRange; attempts: number; inFlight: boolean; timer: ReturnType<typeof setTimeout>; }
 interface Options {
   active: boolean;
   source: PlaybackSource;
   skipUnavailable: boolean;
   shufflePrevious: ShufflePrevious;
-  open(track: VideoTrack, token: string, resume: boolean, origin: PlaylistOrigin | null): Promise<TrackOpenResult>;
+  open(track: VideoTrack, token: string, resume: boolean, origin: PlaylistOrigin | null, previousRequest?: string): Promise<TrackOpenResult>;
   loadQQMusicPlaylist(id: string, source: QQMusicPageSource): Promise<Playlist & { partial?: boolean }>;
   onPlaylistPlayed(id: string): void;
   showVideo(): void;
@@ -91,7 +92,7 @@ export function useListeningQueue(options: Options) {
   useEffect(() => { if (!options.active) suspend(); }, [options.active, suspend]);
   useEffect(() => () => { if (pending.current) clearTimeout(pending.current.timer); }, []);
 
-  const start = useCallback(function start(next: Queue, failed = new Set<string>(), position?: number, line?: StudyRange) {
+  const start = useCallback(function start(next: Queue, failed = new Set<string>(), position?: number, line?: StudyRange, qualitySwitch?: QualitySwitch) {
     if (completionHeld.current || !next.tracks[next.index]) return;
     clearPending();
     current.current = next;
@@ -104,7 +105,7 @@ export function useListeningQueue(options: Options) {
     stoppedToken.current = '';
     activeToken.current = token;
     const task: Pending = {
-      token, position, line, expectedUrl: trackIdentity(next.tracks[next.index]), attempts: 0, inFlight: false,
+      token, position, line, qualitySwitch, expectedUrl: trackIdentity(next.tracks[next.index]), attempts: 0, inFlight: false,
       timer: setTimeout(() => {
         if (pending.current !== task) return;
         clearPending();
@@ -114,12 +115,12 @@ export function useListeningQueue(options: Options) {
     };
     pending.current = task;
     setLoading(true);
-    void callbacks.current.open(next.tracks[next.index], token, position !== undefined, queuePlaylistOrigin(next)).then(opened => {
+    void callbacks.current.open(next.tracks[next.index], token, position !== undefined, queuePlaylistOrigin(next), qualitySwitch?.previousRequest).then(opened => {
       if (pending.current !== task || opened === true) return;
       clearPending();
       if (opened) {
         const latest = current.current;
-        if (!line && opened.unavailable && latest && callbacks.current.active && callbacks.current.skipUnavailable && !completionHeld.current) {
+        if (!line && !qualitySwitch && opened.unavailable && latest && callbacks.current.active && callbacks.current.skipUnavailable && !completionHeld.current) {
           failed.add(task.expectedUrl);
           const index = nextAfterUnavailable(latest, mode.current, failed);
           if (index >= 0) {
@@ -254,7 +255,7 @@ export function useListeningQueue(options: Options) {
             const position = Math.min(task.position, Math.max(0, (source.duration || 0) - 0.1));
             const sought = await bridge.control('seek', position, task.token);
             if (pending.current !== task || !callbacks.current.active) return;
-            played = sought && await bridge.control('play', undefined, task.token);
+            played = sought && await bridge.control(task.qualitySwitch?.playing === false ? 'pause' : 'play', undefined, task.token);
           }
           if (pending.current !== task) return;
           if (!played) {
@@ -264,6 +265,12 @@ export function useListeningQueue(options: Options) {
               callbacks.current.inform(task.line ? '无法试听这一句，请检查裁剪范围或重试' :
                 video ? '未能自动播放，请在视频画面中点击播放' : '歌曲未能自动播放，请重试或选择下一首');
             }
+            return;
+          }
+          if (task.qualitySwitch) {
+            // A stream change belongs to the current play, including its queue history.
+            armed.current = true;
+            clearPending();
             return;
           }
           const previous = current.current;
@@ -404,6 +411,12 @@ export function useListeningQueue(options: Options) {
   return { queue, loading, playMode, setPlayMode, cancel, suspend, play, playAt, playStudyLine, stopStudyLine, addNext, remove, ownsSource, syncEdits,
     holdCompletion: (held: boolean) => { completionHeld.current = held; },
     restore: (value: Queue | null) => { suspend(); playedUrl.current = ''; update(normalizeQueue(value)); },
+    switchQuality(previousRequest: string, position: number, playing: boolean) {
+      const next = current.current;
+      if (!next || pending.current || !callbacks.current.active || activeToken.current !== previousRequest ||
+          callbacks.current.source.url !== next.tracks[next.index]?.url) return;
+      start(next, undefined, position, undefined, { previousRequest, playing });
+    },
     resume: (position?: number) => { if (current.current) start(current.current, undefined, position); },
     reorder: (from: string, target: string, after: boolean) => { if (current.current && !completionHeld.current) update(reorderQueue(current.current, from, target, after)); },
     next: () => advance(1), previous: () => advance(-1) };

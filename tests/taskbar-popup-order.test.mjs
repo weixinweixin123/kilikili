@@ -7,7 +7,7 @@ const source = readFileSync(new URL('../electron/taskbar-popup-order.cjs', impor
 
 function fixture() {
   const primary = [0, 0, 1920, 1080], secondary = [-1920, 0, 0, 1080];
-  const hidden = [], attributes = [], dpiContexts = [], unhooked = [];
+  const hidden = [], attributes = [], dpiContexts = [], unhooked = [], moves = [];
   const windows = new Map([
     [1n, { pid: 10, type: 'Shell_TrayWnd' }],
     [2n, { pid: 10, type: 'XamlExplorerHostIslandWindow' }],
@@ -60,6 +60,7 @@ function fixture() {
     WindowFromPhysicalPoint: () => top,
     GetAncestor: handle => handle,
     GetWindowRect: (_handle, buffer) => { [0, 0, 360, 228].forEach((value, index) => buffer.writeInt32LE(value, index * 4)); return 1; },
+    SetWindowPos: (...args) => { moves.push(args); return 1; },
     DwmGetWindowAttribute: (handle, _attribute, buffer) => {
       const bounds = windows.get(handle)?.bounds;
       if (!bounds) return -1;
@@ -79,7 +80,7 @@ function fixture() {
     } }),
   }) });
   return {
-    api: module.exports.createPopupOrderApi(), hidden, attributes, dpiContexts, windows, unhooked,
+    api: module.exports.createPopupOrderApi(), hidden, attributes, dpiContexts, windows, unhooked, moves,
     setTop: handle => { top = handle; },
     setCursor: point => { cursor = point; },
     setPressed: key => { pressedKey = key; },
@@ -119,6 +120,14 @@ test('desktop hit testing deduplicates covering surfaces and excludes our own ro
   assert.equal(f.attributes[0][1], 12);
   assert.deepEqual(Array.from(f.attributes[0][2]), [1]);
   assert.equal(f.attributes[0][3], 4);
+});
+
+test('the animated popup moves in physical pixels without resizing, activation or z-order changes', () => {
+  const f = fixture(), handle = Buffer.alloc(8);
+  handle.writeBigUInt64LE(6n);
+  assert.equal(f.api.movePopupBy(handle, -4, 7), true);
+  assert.deepEqual(f.moves, [[6n, null, -4, 7, 0, 0, 0x15]]);
+  assert.deepEqual(f.dpiContexts, [-4n, -2n]);
 });
 
 test('monitor-sized XAML flyouts are found directly and dismissed only on the matching taskbar thread and monitor', () => {

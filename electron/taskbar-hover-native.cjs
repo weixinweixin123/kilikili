@@ -22,6 +22,9 @@ function createTaskbarHoverProbe() {
     const bounds = createPhysicalWindowBounds(user, dwm);
     const cursor = user.func('int __stdcall GetPhysicalCursorPos(_Out_ void *point)');
     const key = user.func('int16_t __stdcall GetAsyncKeyState(int key)');
+    const getMouseSettings = user.func('int __stdcall SystemParametersInfoW(uint32_t action, uint32_t parameter, _Out_ uint32_t *value, uint32_t flags)');
+    const getRegistryValue = koffi.load('advapi32.dll').func(
+      'int32_t __stdcall RegGetValueW(void *key, str16 subkey, str16 name, uint32_t flags, void *type, _Out_ uint32_t *value, _Inout_ uint32_t *size)');
     const findWindow = user.func('void * __stdcall FindWindowW(str16 className, str16 title)');
     const processId = user.func('uint32_t __stdcall GetWindowThreadProcessId(void *window, _Out_ uint32_t *processId)');
     const { Worker } = require('node:worker_threads');
@@ -32,10 +35,18 @@ function createTaskbarHoverProbe() {
     let lastScan = -Infinity, taskbars = [], thumbnails = [];
     buttonProbe.prepare();
     sharedApi = {
+      getHoverDelay() {
+        const value = [0], size = [4];
+        const currentUser = -2147483647n; // HKEY_CURRENT_USER
+        // Explorer's thumbnail override takes precedence over the system mouse hover time.
+        if (getRegistryValue(currentUser, 'Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced',
+          'ExtendedUIHoverTime', 0x10, null, value, size) === 0) return value[0]; // RRF_RT_REG_DWORD
+        return getMouseSettings(0x0066, 0, value, 0) ? value[0] : undefined; // SPI_GETMOUSEHOVERTIME
+      },
       snapshot({ refreshPreviews = false, title } = {}) {
         if (!cursor(point)) throw new Error('Cannot read cursor position');
         const result = { cursor: { x: point.readInt32LE(0), y: point.readInt32LE(4) },
-          pressed: key(1) < 0, taskbars, thumbnails };
+          pressed: key(1) < 0 || key(2) < 0 || key(4) < 0, taskbars, thumbnails };
         const now = Date.now();
         if (refreshPreviews || needsWindowScan(now, lastScan, taskbars, thumbnails, result.cursor)) {
           result.taskbars = []; result.thumbnails = [];

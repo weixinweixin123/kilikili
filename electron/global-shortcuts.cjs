@@ -84,6 +84,7 @@ function createGlobalShortcutController({ api, load, save, dispatch, onError = c
   }
   return {
     snapshot,
+    isRecording: () => recording,
     reload: () => serial(async () => {
       const next = normalizeGlobalShortcuts(await load());
       if (JSON.stringify(next) !== JSON.stringify(settings)) {

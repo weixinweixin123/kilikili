@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import type { StudyLine } from './LyricStudy';
 import { anchorLookup, locateInk, strokeCenter, type Mark, type Point } from './studyInk';
 import { createPreview, cutStroke, drawPath, insideLasso, sampleStroke, selectionOutline, strokePieces } from './inkGeometry';
-import { InkToolbar, useInkPreferences, type StudyTool, type Shape } from './InkToolbar';
+import { InkToolbar, isInkTool, useInkPreferences, type StudyTool, type Shape } from './InkToolbar';
 import { useEventCallback } from './useEventCallback';
 import './study-ink.css';
 
@@ -87,7 +87,7 @@ export function StudyPaper({ lines, tool, onTool, ready, toolbar, marks, onChang
   marks: Mark[]; onChange(marks: Mark[]): void; remoteVersion: number;
   history: { canUndo: boolean; canRedo: boolean; travel(back: boolean): void }; children: ReactNode;
 }) {
-  const active = ready && tool !== 'read' && tool !== 'break';
+  const active = ready && isInkTool(tool);
   const page = useRef<HTMLDivElement>(null);
   const preview = useRef<SVGPathElement>(null);
   const gesture = useRef<Gesture | null>(null);

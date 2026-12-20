@@ -1,7 +1,11 @@
 import { EditCover, usePlaylistCustomization } from './PlaylistCustomization';
 import { createContext, useContext, useLayoutEffect, useState } from 'react';
 import { CoverWash, glowStyle } from './CoverWash';
-import type { ReactNode } from 'react';
+import type { CSSProperties, ReactNode } from 'react';
+import type { LyricAppearance } from '../shared/lyric-appearance.mjs';
+import type { WallpaperTheme } from '../shared/wallpaper-theme.mjs';
+import type { WallpaperMedia } from './types';
+import { WallpaperBackdrop } from './WallpaperBackdrop';
 import { Clock3, Import, Link2, ListX, LoaderCircle, Music2, Pencil, Play, Plus, RefreshCcw, Trash2 } from 'lucide-react';
 import { formatTime } from '../shared/bilibili.mjs';
 
@@ -25,26 +29,44 @@ export function CollectionCover({ cover, playCount }: { cover?: string; playCoun
   </span>;
 }
 
-const defaultSleeve = `${import.meta.env.BASE_URL}assets/afterglow.webp`;
+const defaultSleeve = `${import.meta.env.BASE_URL}assets/playlist-cover-black.png`;
+const searchLogos = {
+  netease: { name: '网易云音乐', asset: 'search-netease.png' },
+  qqmusic: { name: 'QQ 音乐', asset: 'search-qqmusic.png' },
+};
 type Backdrop = { cover?: string; history?: boolean };
 const PlaylistBackdrop = createContext<((value: Backdrop | null) => void) | null>(null);
+export const LyricBackdrop = createContext<((value: LyricAppearance | null) => void) | null>(null);
 
 // One background stays mounted across playlist and lyric changes. The lyric
 // target can be a different song from the one playing in the transport.
-export function ListeningSurface({ active, lyrics, glowStrength, children }: {
+export function ListeningSurface({ active, lyrics, glowStrength, wallpaper, children }: {
   active: boolean; lyrics: { cover?: string } | null; glowStrength: number; children: ReactNode;
+  wallpaper?: { media: WallpaperMedia; appearance: WallpaperTheme };
 }) {
   const [playlist, setPlaylist] = useState<Backdrop | null>(null);
+  const [lyricAppearance, setLyricAppearance] = useState<LyricAppearance | null>(null);
   const source = lyrics ?? playlist;
-  return <PlaylistBackdrop.Provider value={setPlaylist}>
-    {active && <div className="listen-backdrop" aria-hidden="true" style={glowStyle(glowStrength)}>
-      {glowStrength > 0 && source && <div className={lyrics ? 'lyrics-ambient' : 'album-ambient'}
-        data-history={!lyrics && playlist?.history} data-artwork={!!source.cover}>
-        <CoverWash cover={source.cover || defaultSleeve} fallback={defaultSleeve} />
-      </div>}
+  const background = active && lyrics ? lyricAppearance : null;
+  const wallpaperBackdrop = background?.image ? undefined : wallpaper;
+  return <PlaylistBackdrop.Provider value={setPlaylist}><LyricBackdrop.Provider value={setLyricAppearance}>
+    {(active || wallpaperBackdrop) && <div className="listen-backdrop" aria-hidden="true" style={glowStyle(glowStrength)}
+      data-wallpaper={wallpaperBackdrop ? true : undefined}>
+      {wallpaperBackdrop ? <WallpaperBackdrop {...wallpaperBackdrop} /> : background ? <div className="lyric-background" style={{
+        '--lyric-background-blur': `${background.blur}px`, '--lyric-background-brightness': `${background.brightness}%`,
+        '--lyric-background-shade': background.shade / 100,
+      } as CSSProperties}>
+        {background.image && <img src={background.image} alt="" draggable={false} />}
+      </div> : glowStrength > 0 && source && <>
+        <div className={lyrics ? 'lyrics-ambient' : 'album-ambient'}
+          data-history={!lyrics && playlist?.history} data-artwork={!!source.cover}>
+          {source.cover && <CoverWash cover={source.cover} />}
+        </div>
+        {!lyrics && <span className="background-wordmark listen-background-logo" />}
+      </>}
     </div>}
     {children}
-  </PlaylistBackdrop.Provider>;
+  </LyricBackdrop.Provider></PlaylistBackdrop.Provider>;
 }
 
 function playlistDuration(seconds: number) {
@@ -64,23 +86,27 @@ export function TrackThumbnail({ cover }: { cover?: string }) {
   return <span className="track-thumbnail" aria-hidden="true"><TrackArtwork cover={cover} /></span>;
 }
 
-export function PlaylistSummary({ title, editKey, cover: original, plays, count, duration, history, pending, countHint }: {
+export function PlaylistSummary({ title, editKey, cover: original, plays, count, duration, history, pending, countHint, searchProvider }: {
   title: string; editKey?: string; cover?: string; plays?: number; count?: number; duration?: number; history?: boolean; pending?: boolean; countHint?: string;
+  searchProvider?: keyof typeof searchLogos;
 }) {
   const [failed, setFailed] = useState<string>();
   const custom = usePlaylistCustomization();
   const cover = editKey && custom?.edits?.[editKey]?.cover || original;
   const artwork = cover && cover !== failed ? cover : undefined;
+  const logo = searchProvider && searchLogos[searchProvider];
   const setBackdrop = useContext(PlaylistBackdrop);
   useLayoutEffect(() => {
     setBackdrop?.({ cover: artwork, history });
     return () => setBackdrop?.(null);
   }, [setBackdrop, artwork, history]);
-  return <header className="playlist-header playlist-summary album-header" data-history={history} data-artwork={!!artwork}>
+  return <header className="playlist-header playlist-summary album-header" data-artwork={Boolean(logo || artwork)}>
     <div className="album-sleeve">
       <div className="playlist-cover">
-        <img key={artwork || defaultSleeve} src={artwork || defaultSleeve} alt="" referrerPolicy="no-referrer" draggable={false}
-          onError={() => { if (artwork) setFailed(artwork); }} />
+        {logo ? <img key={logo.asset} className="playlist-search-logo" src={`${import.meta.env.BASE_URL}assets/${logo.asset}`}
+          alt={`${logo.name}搜索`} draggable={false} />
+          : <img key={artwork || defaultSleeve} src={artwork || defaultSleeve} alt="" referrerPolicy="no-referrer" draggable={false}
+            onError={() => { if (artwork) setFailed(artwork); }} />}
         {plays !== undefined && <PlaylistCoverPlayCount plays={plays} />}
         {editKey && <EditCover key={editKey} id={editKey} original={original || defaultSleeve} />}
       </div>

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { japaneseReadings } from '../electron/japanese-reading.cjs';
 import { lookupStudyWord, readStudyWord } from '../electron/study-dictionary.cjs';
+import systemVoices from '../electron/study-system-voices.cjs';
 
 test('study mode keeps compound inflections clickable and distinguishes negative and past forms', async t => {
   const fetch = t.mock.method(globalThis, 'fetch', async () => { throw new Error('offline'); });
@@ -41,17 +42,38 @@ test('missing entries use another dictionary section or the base word, and faile
   assert.match(result.explanation, /机器翻译/);
 });
 
-test('voice fallback pronounces the clicked form and reuses its audio for replay', async t => {
+test('point reading uses a fixed synthesizer, caches by word and language, and retries without changing speakers', async t => {
   const requests = [];
+  let available = false;
   t.mock.method(globalThis, 'fetch', async url => {
     requests.push(url);
-    return url.hostname === 'dict.youdao.com' ? new Response(null, { status: 500 })
+    return !available ? new Response(null, { status: 500 })
       : new Response(new Uint8Array([1, 2, 3]), { headers: { 'Content-Type': 'audio/mpeg' } });
   });
-  const bytes = await readStudyWord('見ていたい', 'ja');
-  assert.equal(bytes.byteLength, 3);
+  await assert.rejects(readStudyWord('見ていたい', 'ja'));
+  assert.equal(requests.length, 1);
+  available = true;
+  assert.equal((await readStudyWord('見ていたい', 'ja')).byteLength, 3);
   await readStudyWord('見ていたい', 'ja');
-  assert.equal(requests.length, 2);
-  assert.equal(requests[1].searchParams.get('text'), '見ていたい');
-  assert.equal(requests[1].searchParams.get('lan'), 'jp');
+  await readStudyWord('時代', 'ja');
+  await readStudyWord('nightglow', 'en');
+  assert.deepEqual(requests.map(url => [url.origin + url.pathname, url.searchParams.get('lan'), url.searchParams.get('text')]), [
+    ['https://fanyi.baidu.com/gettts', 'jp', '見ていたい'],
+    ['https://fanyi.baidu.com/gettts', 'jp', '見ていたい'],
+    ['https://fanyi.baidu.com/gettts', 'jp', '時代'],
+    ['https://fanyi.baidu.com/gettts', 'en', 'nightglow'],
+  ]);
+});
+
+test('system speech replays the selected speaker and keeps other speakers separate from its cache', async t => {
+  const read = t.mock.method(systemVoices, 'readSystemStudyWord', async () => new ArrayBuffer(4));
+  const fetch = t.mock.method(globalThis, 'fetch', async () => { throw new Error('unexpected online request'); });
+  const haruka = 'system:ja-JP:Microsoft Haruka';
+  const ichiro = 'system:ja-JP:Microsoft Ichiro';
+  await readStudyWord('星空', 'ja', haruka);
+  await readStudyWord('星空', 'ja', haruka);
+  await readStudyWord('星空', 'ja', ichiro);
+  await assert.rejects(readStudyWord('星空', 'ja', 'system:en-US:Microsoft Zira'));
+  assert.deepEqual(read.mock.calls.map(call => call.arguments), [['星空', haruka], ['星空', ichiro]]);
+  assert.equal(fetch.mock.callCount(), 0);
 });

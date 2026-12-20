@@ -10,6 +10,7 @@ import { createLibrarySync } from '../electron/library-sync.cjs';
 import { createStudyStore } from '../electron/study-store.cjs';
 import { checkedSyncDocument, wireSyncDocument } from '../shared/library-sync.mjs';
 import { studyEdits, studyPrefix } from '../shared/study-sync.mjs';
+import { togglePhraseMark, phraseTools } from '../shared/study-phrasing.mjs';
 import { qqMusicSongUrl } from '../shared/qqmusic.mjs';
 
 const song = studyPrefix + 'kilikili-netease:888997';
@@ -74,7 +75,8 @@ for (const backend of ['folder', 'baidu']) {
     assert.deepEqual(base.entries[line].notes, [{ kind: '笔记', text: '换气' }]);
     assert.deepEqual(base.marks, [stroke]);
     await a.store.edit(studyEdits(song, base, { marks: [], entries: {
-      [line]: { ...base.entries[line], words: { '0:時代': { hiragana: 'とき', romanized: 'toki' } } },
+      [line]: { ...base.entries[line], original: togglePhraseMark(base.entries[line].original, 1, 'sustain'),
+        words: { '0:時代': { hiragana: 'とき', romanized: 'toki' } } },
     } }));
     await b.store.edit(studyEdits(song, base, { marks: [stroke, label], entries: {
       [line]: { ...base.entries[line], translation: '时代' },
@@ -87,7 +89,7 @@ for (const backend of ['folder', 'baidu']) {
     assert.deepEqual(merged.marks, [label]);
     assert.equal(merged.entries[line].words['0:時代'].hiragana, 'とき');
     assert.equal(merged.entries[line].translation, '时代');
-    assert.equal(merged.entries[line].original, '時｜代');
+    assert.equal(merged.entries[line].original, `時${phraseTools.sustain.mark}｜代`);
     assert.deepEqual(await createStudyStore(a.file).read(song), merged);
     await a.sync.setCategory('study', false);
     await a.store.edit(studyEdits(song, { marks: [label] }, { marks: [] }));

@@ -47,6 +47,14 @@ contextBridge.exposeInMainWorld('shengban', {
   saveReorderAnimation: value => ipcRenderer.invoke('ui-settings:reorder-animation:save', value),
   loadTrackHoverStyle: () => ipcRenderer.invoke('ui-settings:track-hover-style:load'),
   saveTrackHoverStyle: value => ipcRenderer.invoke('ui-settings:track-hover-style:save', value),
+  saveMusicMotionStrength: value => ipcRenderer.invoke('ui-settings:music-motion-strength:save', value),
+  saveLyricLayout: value => ipcRenderer.invoke('ui-settings:lyric-layout:save', value),
+  saveLyricAppearance: (value, base) => ipcRenderer.invoke('ui-settings:lyric-appearance:save', value, base),
+  saveWallpaperTheme: (value, base) => ipcRenderer.invoke('ui-settings:wallpaper-theme:save', value, base),
+  currentWallpaper: refresh => ipcRenderer.invoke('wallpaper-engine:current', refresh),
+  locateWallpaperEngine: () => ipcRenderer.invoke('wallpaper-engine:locate'),
+  saveStudyVoices: (value, base) => ipcRenderer.invoke('ui-settings:study-voices:save', value, base),
+  saveVinylThickness: value => ipcRenderer.invoke('ui-settings:vinyl-thickness:save', value),
   saveVinylEffect: value => ipcRenderer.invoke('ui-settings:vinyl-effect:save', value),
   saveVinylRotation: value => ipcRenderer.invoke('ui-settings:vinyl-rotation:save', value),
   saveProgressMotion: value => ipcRenderer.invoke('ui-settings:progress-motion:save', value),
@@ -74,6 +82,14 @@ contextBridge.exposeInMainWorld('shengban', {
   saveTrackIndicators: (value, base) => ipcRenderer.invoke('ui-settings:track-indicators:save', value, ...(base === undefined ? [] : [base])),
   loadPageScale: () => ipcRenderer.invoke('ui-settings:page-scale:load'),
   savePageScale: (value) => ipcRenderer.invoke('ui-settings:page-scale:save', value),
+  savePageShortcuts: value => ipcRenderer.invoke('ui-settings:page-shortcuts:save', value),
+  onPageShortcutAction: callback => {
+    const listener = (_event, action) => {
+      if (action === 'zoomIn' || action === 'zoomOut') callback(action);
+    };
+    ipcRenderer.on('page-shortcuts:action', listener);
+    return () => ipcRenderer.removeListener('page-shortcuts:action', listener);
+  },
   loadWebTheme: () => ipcRenderer.invoke('ui-settings:web-theme:load'),
   saveWebTheme: (value) => ipcRenderer.invoke('ui-settings:web-theme:save', value),
   loadPopupTiming: () => ipcRenderer.invoke('ui-settings:popup-timing:load'),
@@ -206,7 +222,8 @@ contextBridge.exposeInMainWorld('shengban', {
     return () => ipcRenderer.removeListener('lyrics:study-changed', listener);
   },
   lookupStudyWord: (word, language) => ipcRenderer.invoke('lyrics:study-word', word, language),
-  readStudyWord: (word, language) => ipcRenderer.invoke('lyrics:study-voice', word, language),
+  listSystemStudyVoices: () => ipcRenderer.invoke('lyrics:study-voices'),
+  readStudyWord: (word, language, voice) => ipcRenderer.invoke('lyrics:study-voice', word, language, voice),
   copyLyrics: text => ipcRenderer.invoke('lyrics:copy', text),
   neteaseComments: input => ipcRenderer.invoke('netease:comments', input),
   ensureVideo: () => ipcRenderer.invoke('source:ensure-video'),
@@ -217,6 +234,7 @@ contextBridge.exposeInMainWorld('shengban', {
   openLocal: (filePath, title, identity, requestId, ...options) => ipcRenderer.invoke('source:open-local', filePath, title, identity, requestId, ...options),
   importAudio: () => ipcRenderer.invoke('library:import-audio'),
   resolveDouyinLink: input => ipcRenderer.invoke('source:resolve-douyin', input),
+  suggestSearch: (provider, query) => ipcRenderer.invoke('search:suggest', provider, query),
   browse: (query, provider) => ipcRenderer.invoke('source:browse', query, ...(provider === undefined ? [] : [provider])),
   setMode: (mode) => ipcRenderer.invoke('source:mode', mode),
   onBrowserState: (callback) => {

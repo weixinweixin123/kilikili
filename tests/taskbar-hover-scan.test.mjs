@@ -30,6 +30,7 @@ test('XAML windows surface as previews only after verifying a matching thumbnail
     [7, { type: 'OtherExplorerPopupClass', pid: 11, bounds: { ...thumbnail, x: -1370 } }],
   ]);
   let cursor = { x: 100, y: 100 };
+  let explorerHoverTime;
   const native = {
     EnumWindows: callback => { for (const handle of windows.keys()) callback(handle); return 1; },
     IsWindowVisible: () => 1,
@@ -51,6 +52,18 @@ test('XAML windows surface as previews only after verifying a matching thumbnail
       return 1;
     },
     GetAsyncKeyState: () => 0,
+    RegGetValueW: (_key, _subkey, name, flags, _type, value) => {
+      assert.equal(name, 'ExtendedUIHoverTime');
+      assert.equal(flags, 0x10);
+      if (explorerHoverTime === undefined) return 2;
+      value[0] = explorerHoverTime;
+      return 0;
+    },
+    SystemParametersInfoW: (action, _parameter, value) => {
+      assert.equal(action, 0x0066);
+      value[0] = 440;
+      return 1;
+    },
     FindWindowW: () => 1,
     GetWindowThreadProcessId: (handle, output) => { output[0] = windows.get(handle).pid; return 1; },
   };
@@ -70,6 +83,9 @@ test('XAML windows surface as previews only after verifying a matching thumbnail
     return require(`../electron/${name}`);
   } });
   const probe = module.exports.createTaskbarHoverProbe();
+  assert.equal(probe.getHoverDelay(), 440);
+  explorerHoverTime = 750;
+  assert.equal(probe.getHoverDelay(), 750);
   const result = probe.snapshot();
   assert.deepEqual(JSON.parse(JSON.stringify(result.taskbars)), [{ ...taskbar, handle: '1' }]);
   assert.deepEqual(JSON.parse(JSON.stringify(result.thumbnails)), previews);
