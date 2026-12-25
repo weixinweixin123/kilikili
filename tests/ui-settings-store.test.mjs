@@ -5,9 +5,32 @@ import path from 'node:path';
 import fs from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { defaultLyricAppearance } from '../shared/lyric-appearance.mjs';
+import { defaultBottomBarButtons } from '../shared/bottom-bar.mjs';
 
 import { defaultPageShortcuts, normalizePageScale } from '../shared/page-shortcuts.mjs';
 const { createUiSettingsStore, normalizeFontScale, normalizePopupTiming, normalizePlaylistDisplay, normalizeTrackIndicators } = createRequire(import.meta.url)('../electron/ui-settings-store.cjs');
+
+test('update mode defaults to manual and persists only boolean preferences', () => fixture(async file => {
+  const store = createUiSettingsStore(file);
+  assert.equal((await store.snapshot()).autoUpdate, false);
+  await fs.writeFile(file, JSON.stringify({ autoUpdate: 'true' }));
+  assert.equal((await store.snapshot()).autoUpdate, false);
+  assert.equal(await store.saveAutoUpdate(true), true);
+  await assert.rejects(store.saveAutoUpdate('false'), /更新方式/);
+  assert.equal((await createUiSettingsStore(file).snapshot()).autoUpdate, true);
+}));
+
+test('bottom bar preferences migrate older settings and merge independent edits', () => fixture(async file => {
+  const store = createUiSettingsStore(file);
+  await fs.writeFile(file, JSON.stringify({ bottomBarButtons: { trim: true, comments: 0 } }));
+  const base = { ...defaultBottomBarButtons, trim: true };
+  assert.deepEqual((await store.snapshot()).bottomBarButtons, base);
+  await Promise.all([store.saveBottomBarButtons({ ...base, lyricOptions: true }, base),
+    store.saveBottomBarButtons({ ...base, comments: false }, base)]);
+  const saved = (await createUiSettingsStore(file).snapshot()).bottomBarButtons;
+  assert.deepEqual(saved, { ...base, lyricOptions: true, comments: false });
+  await assert.rejects(store.saveBottomBarButtons({ ...saved, comments: 0 }), /底栏按钮/);
+}));
 
 test('lyric appearance persists the imported photo and merges independent changes', () => fixture(async file => {
   const store = createUiSettingsStore(file);
@@ -146,6 +169,21 @@ test('taskbar playlist visibility defaults to all and persists independently of 
   assert.deepEqual(await reopened.loadTaskbarHiddenPlaylists(), ['favorites', 'netease:123']);
   await store.saveTaskbarHiddenPlaylists([]);
   assert.deepEqual(await reopened.loadTaskbarHiddenPlaylists(), []);
+}));
+
+test('desktop lyrics size defaults to the lyric-page scale and persists independently', () => fixture(async file => {
+  const store = createUiSettingsStore(file);
+  assert.equal(await store.loadDesktopLyricsScale(), 1.2);
+  await Promise.all([store.saveDesktopLyricsScale(1.5), store.saveDesktopLyrics(false)]);
+  const reopened = createUiSettingsStore(file);
+  assert.equal(await reopened.loadDesktopLyricsScale(), 1.5);
+  assert.equal(await reopened.loadDesktopLyrics(), false);
+  await store.saveSynced({ desktopLyricsScale: 0.8 });
+  assert.equal(await reopened.loadDesktopLyricsScale(), 0.8);
+  for (const value of [0.7, 1.51, 1.8, '1.2', null, NaN, Infinity, true]) {
+    await assert.rejects(store.saveDesktopLyricsScale(value), /桌面歌词大小/);
+  }
+  assert.equal(await reopened.loadDesktopLyricsScale(), 0.8);
 }));
 
 test('reorder animation defaults on, migrates old preferences and persists off independently', () => fixture(async file => {

@@ -19,6 +19,7 @@ import { DownloadSettings } from './DownloadSettings';
 import { TaskbarPopupSettings } from './TaskbarPopupSettings';
 import { SettingsGroup, SettingsRow, SettingsSearchContext } from './SettingsSearch';
 import { SettingsNavigation } from './SettingsNavigation';
+import { BottomBarSettings } from './BottomBarSettings';
 import { AccountSettings } from './AccountSettings';
 import { NeteaseRefreshSettings } from './NeteaseRefreshSettings';
 import { PageFontSettings } from './FontSettings';
@@ -450,6 +451,8 @@ export function SettingsPage({ preferences, wallpaper, searchTarget,
         </SettingsRow>
       </SettingsGroup>
 
+      <BottomBarSettings value={values.bottomBarButtons} onChange={value => void change('bottomBarButtons', value)} />
+
       <SettingsGroup id="settings-playlist-display-title" title="歌单展示">
         <PlaylistSectionSettings sections={values.playlistSections} change={change} />
         <SettingsRow searchText="进入歌单时打乱歌曲 歌单 随机展示 歌曲顺序 洗牌">
@@ -539,7 +542,14 @@ export function SettingsPage({ preferences, wallpaper, searchTarget,
       </SettingsGroup>
 
       <Refresh />
-      <Popup playlists={taskbarPlaylists} />
+      <Popup playlists={taskbarPlaylists} taskbarLyrics={values.taskbarLyrics}
+        onTaskbarLyricsChange={value => void change('taskbarLyrics', value)} desktopLyrics={values.desktopLyrics}
+        onDesktopLyricsChange={value => void change('desktopLyrics', value)} desktopLyricsScale={values.desktopLyricsScale}
+        onDesktopLyricsScaleChange={value => void change('desktopLyricsScale', value)} desktopLyricsLocked={values.desktopLyricsLocked}
+        onDesktopLyricsLockedChange={value => void change('desktopLyricsLocked', value)} desktopLyricsLines={values.desktopLyricsLines}
+        onDesktopLyricsLinesChange={value => void change('desktopLyricsLines', value)} desktopLyricsColor={values.desktopLyricsColor}
+        onDesktopLyricsColorChange={value => void change('desktopLyricsColor', value)} desktopLyricsOpacity={values.desktopLyricsOpacity}
+        onDesktopLyricsOpacityChange={value => void change('desktopLyricsOpacity', value)} />
       <Shortcuts pageShortcuts={values.pageShortcuts} onPageShortcutsChange={changePageShortcuts} />
       <Sync />
 

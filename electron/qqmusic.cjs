@@ -344,16 +344,11 @@ function createQQMusic({ fetch, fetchAccount = fetch, accountId = async () => ''
     active = undefined;
   }
 
-  async function handle(request) {
-    const track = active;
-    if (request.method !== 'GET' || track?.url !== request.url) return new Response(null, { status: 404 });
-    const signal = AbortSignal.any([request.signal, track.controller.signal]);
-    const range = request.headers.get('range');
-    if (range && !/^bytes=(?:\d+-\d*|-\d+)$/.test(range)) return new Response(null, { status: 416 });
-    for (const source of track.sources) {
+  async function fetchAudio(sources, signal, range) {
+    for (const source of sources) {
       let url = cdnUrl(source);
       try {
-        for (let step = 0; url && step < 5 && active === track; step++) {
+        for (let step = 0; url && step < 5 && !signal.aborted; step++) {
           const response = await fetch(url.href, { credentials: 'omit', redirect: 'manual',
             signal, headers: { ...REFERER, 'Accept-Encoding': 'identity', ...(range ? { Range: range } : {}) } });
           const contentType = response.headers.get('content-type')?.split(';')[0]?.toLowerCase();
@@ -376,7 +371,15 @@ function createQQMusic({ fetch, fetchAccount = fetch, accountId = async () => ''
     return new Response(null, { status: 502 });
   }
 
-  return { lookup, lookupPlaylist, resolveLink, lyrics, comments, resolvePlayback, checkTracks, open, handle,
+  async function handle(request) {
+    const track = active;
+    if (request.method !== 'GET' || track?.url !== request.url) return new Response(null, { status: 404 });
+    const range = request.headers.get('range');
+    if (range && !/^bytes=(?:\d+-\d*|-\d+)$/.test(range)) return new Response(null, { status: 416 });
+    return fetchAudio(track.sources, AbortSignal.any([request.signal, track.controller.signal]), range);
+  }
+
+  return { lookup, lookupPlaylist, resolveLink, lyrics, comments, resolvePlayback, fetchAudio, checkTracks, open, handle,
     trackReference, clear };
 }
 

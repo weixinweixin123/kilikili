@@ -10,10 +10,13 @@ import { normalizeInspiration } from '../shared/inspiration.mjs';
 import { normalizeAccent } from '../shared/accent.mjs';
 import { normalizeFontFamily, normalizeFontWeight, normalizePageFonts } from '../shared/fonts.mjs';
 import { defaultPageShortcuts, normalizePageShortcuts, pageScaleMin, pageScaleMax } from '../shared/page-shortcuts.mjs';
+import { normalizeBottomBarButtons } from '../shared/bottom-bar.mjs';
 import { defaultGlowStrength, normalizeCoverGlow, normalizeGlowStrength } from '../shared/cover-glow.mjs';
 import { normalizeShufflePrevious } from '../shared/listening.mjs';
 import { defaultPlaylistSections, normalizePlaylistSections } from '../shared/playlist-sections.mjs';
 import { defaultStudyVoices, normalizeStudyVoices } from '../shared/study-voices.mjs';
+import { defaultDesktopLyricsColor, defaultDesktopLyricsLines, defaultDesktopLyricsLocked, defaultDesktopLyricsOpacity, defaultDesktopLyricsScale,
+  normalizeDesktopLyricsColor, normalizeDesktopLyricsLines, normalizeDesktopLyricsOpacity, normalizeDesktopLyricsScale } from '../shared/desktop-lyrics.mjs';
 import type { StartupSettings } from './types';
 
 export function defaultPreferences(): StartupSettings {
@@ -28,6 +31,7 @@ export function defaultPreferences(): StartupSettings {
     theme: document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light',
     fontScale: 1, fontFamily: '', fontWeight: 400, pageFonts: normalizePageFonts(null), pageScale: 1, webTheme: 'app',
     pageShortcuts: { ...defaultPageShortcuts },
+    bottomBarButtons: normalizeBottomBarButtons(null),
     playlistDisplay: { local: 'list', netease: 'tile' }, trackIndicators: { source: true, download: true },
     playlistSections: { ...defaultPlaylistSections },
     selectOnTrackLocate: false, reorderAnimation: true, playlistIconButtons: false, neteaseFullPlaylist: false,
@@ -36,7 +40,9 @@ export function defaultPreferences(): StartupSettings {
     studyVoices: { ...defaultStudyVoices },
     vinylRotation: true, vinylThickness: defaultVinylThickness, vinylEffect: 'off', progressMotion: defaultProgressMotion,
     wheelControls: true, shufflePrevious: 'history', playlistScrollbar: 'always', trackDividers: true,
-    coverGlow: normalizeCoverGlow(null), coverGlowStrength: defaultGlowStrength,
+    coverGlow: normalizeCoverGlow(null), coverGlowStrength: defaultGlowStrength, taskbarLyrics: false, desktopLyrics: false, desktopLyricsScale: defaultDesktopLyricsScale,
+    desktopLyricsLocked: defaultDesktopLyricsLocked, desktopLyricsLines: defaultDesktopLyricsLines,
+    desktopLyricsColor: defaultDesktopLyricsColor, desktopLyricsOpacity: defaultDesktopLyricsOpacity,
   };
 }
 
@@ -64,6 +70,7 @@ function browserSettings(settings: StartupSettings) {
     const pageScale = Number(preference('page-scale'));
     if (pageScale >= pageScaleMin && pageScale <= pageScaleMax) settings.pageScale = pageScale;
     settings.pageShortcuts = normalizePageShortcuts(jsonPreference('page-shortcuts'));
+    settings.bottomBarButtons = normalizeBottomBarButtons(jsonPreference('bottom-bar-buttons'));
     const webTheme = preference('web-theme');
     if (webTheme === 'light' || webTheme === 'dark') settings.webTheme = webTheme;
     const display = jsonPreference('playlist-display');
@@ -93,6 +100,15 @@ function browserSettings(settings: StartupSettings) {
     if (scrollbar === 'auto' || scrollbar === 'hidden') settings.playlistScrollbar = scrollbar;
     if (hover === 'glide' || hover === 'sweep' || hover === 'bounce' || hover === 'off') settings.trackHoverStyle = hover;
     settings.wheelControls = preference('wheel-controls') !== 'false';
+    settings.taskbarLyrics = preference('taskbar-lyrics') === 'true';
+    settings.desktopLyrics = preference('desktop-lyrics') === 'true';
+    const desktopLyricsScale = preference('desktop-lyrics-scale');
+    settings.desktopLyricsScale = normalizeDesktopLyricsScale(desktopLyricsScale === null ? defaultDesktopLyricsScale : Number(desktopLyricsScale));
+    settings.desktopLyricsLocked = preference('desktop-lyrics-locked') !== 'false';
+    settings.desktopLyricsLines = normalizeDesktopLyricsLines(preference('desktop-lyrics-lines'));
+    settings.desktopLyricsColor = normalizeDesktopLyricsColor(preference('desktop-lyrics-color'));
+    const desktopLyricsOpacity = preference('desktop-lyrics-opacity');
+    settings.desktopLyricsOpacity = normalizeDesktopLyricsOpacity(desktopLyricsOpacity === null ? defaultDesktopLyricsOpacity : Number(desktopLyricsOpacity));
     settings.recentPlaylistsFirst = preference('recent-playlists-first') === 'true';
     settings.skipUnavailable = preference('skip-unavailable') === 'true';
     settings.shufflePrevious = normalizeShufflePrevious(preference('shuffle-previous'));

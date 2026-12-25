@@ -1,9 +1,9 @@
 import { WheelInput } from './WheelInput';
 import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore,
-  type ComponentProps, type CSSProperties, type RefObject } from 'react';
+  type CSSProperties, type RefObject } from 'react';
 import type { PlaybackClock } from '../shared/playback-clock';
-import { AlignCenter, AlignLeft, ArrowLeft, CaseSensitive, Check, ChevronDown, ChevronUp, Copy, Eye, EyeOff, Heart, Languages,
-  Image, ImagePlus, ListPlus, LoaderCircle, LocateFixed, MessageCircle, Music2, PanelLeft, Disc3, BookOpen, Type, Play, RefreshCcw, Search, SlidersHorizontal, X } from 'lucide-react';
+import { AlignCenter, AlignLeft, ArrowLeft, CaseSensitive, Check, ChevronDown, ChevronUp, Copy, EyeOff, Heart, Languages,
+  Image, ImagePlus, ListPlus, LoaderCircle, LocateFixed, MessageCircle, Music2, PanelLeft, Disc3, Type, Play, RefreshCcw, Search, X } from 'lucide-react';
 import type { VideoTrack } from '../shared/library.mjs';
 import { trackIdentity } from '../shared/library.mjs';
 import { isInkTool, type StudyTool } from './InkToolbar';
@@ -24,7 +24,7 @@ import type { StudyLanguage, StudyVoice, StudyVoices } from '../shared/study-voi
 import { StudyWordLookup, type StudyWordSelection } from './StudyWordLookup';
 import type { StudyEditMode, WordTarget } from './StudyAnnotations';
 import { StudyPaper } from './StudyPaper';
-import { ActionMenu } from './ActionMenu';
+import type { BottomBarAction, LyricBottomBarActions } from './bottom-bar-actions';
 import { LyricBackdrop } from './PlaylistPresentation';
 import { LyricBackgroundControls } from './LyricBackgroundControls';
 
@@ -75,15 +75,16 @@ const LyricLines = memo(function LyricLines({ lines, current, matchSet, selected
 });
 
 export function LyricsPage({ track, clock, isCurrent, playing, vinylRotation, onVinylRotationChange,
-  musicMotionStrength, playerMenu, playerMenuButton, lyricLayout, onLyricLayoutChange, lyricAppearance, onLyricAppearanceChange, studyVoices, onStudyVoiceChange,
+  musicMotionStrength, onBottomBarActions, lyricOptionsButton, footerMenuButton, lyricLayout, onLyricLayoutChange, lyricAppearance, onLyricAppearanceChange, studyVoices, onStudyVoiceChange,
   vinylThickness, onVinylThicknessChange, vinylEffect, onVinylEffectChange, spectrumKey, onVinylSpectrum, canSeek, onSeek, onClose, onComments, favorite, actionsDisabled,
   onFavorite, onCollect, presentation, onPresentationChange, study, onStudyChange, onPlayLine, onStopLine, playingLine }: {
   musicMotionStrength: number;
   lyricLayout: LyricLayout; onLyricLayoutChange(value: LyricLayout): void;
   lyricAppearance: LyricAppearance; onLyricAppearanceChange(patch: Partial<LyricAppearance>): void;
   studyVoices: StudyVoices; onStudyVoiceChange(language: StudyLanguage, value: StudyVoice): void;
-  playerMenu: ComponentProps<typeof ActionMenu> | null;
-  playerMenuButton: RefObject<HTMLButtonElement | null>;
+  onBottomBarActions(value: LyricBottomBarActions | null): void;
+  lyricOptionsButton: RefObject<HTMLButtonElement | null>;
+  footerMenuButton: RefObject<HTMLButtonElement | null>;
   vinylThickness: number; onVinylThicknessChange(thickness: number): void;
   vinylEffect: VinylEffect; onVinylEffectChange(effect: VinylEffect): void;
   spectrumKey: string; onVinylSpectrum(active: boolean): void;
@@ -167,8 +168,8 @@ export function LyricsPage({ track, clock, isCurrent, playing, vinylRotation, on
   const closeOptions = useCallback(() => {
     commitBackground();
     setOptionsOpen(false);
-    playerMenuButton.current?.focus({ preventScroll: true });
-  }, [commitBackground, playerMenuButton]);
+    (lyricOptionsButton.current ?? footerMenuButton.current)?.focus({ preventScroll: true });
+  }, [commitBackground, lyricOptionsButton, footerMenuButton]);
   const interaction = useRef({ presentation, onPresentationChange, searchOpen, optionsOpen, tool, editing });
   interaction.current = { presentation, onPresentationChange, searchOpen, optionsOpen, tool, editing };
   const parsed = useMemo(() => prepareLyrics(lyrics || { original: '', translation: '', romanized: '' }), [lyrics]);
@@ -262,7 +263,7 @@ export function LyricsPage({ track, clock, isCurrent, playing, vinylRotation, on
     if (restoreFocus) wordSelection?.anchor.focus({ preventScroll: true });
     setWordSelection(null);
   });
-  function toggleStudy() {
+  const toggleStudy = useEventCallback(() => {
     if (!finishEdit()) return;
     onStudyChange(!study);
     setInkHidden(false);
@@ -271,7 +272,7 @@ export function LyricsPage({ track, clock, isCurrent, playing, vinylRotation, on
     setOptionsOpen(false);
     setSearchOpen(false);
     setQuery('');
-  }
+  });
   const saveStudy = useEventCallback((line: StudyLine, entry: StudyEntries[string]) => {
     if (!studyReady) throw new Error('批注尚未读取');
     const next = { ...studyEntries, [line.id]: entry };
@@ -342,11 +343,14 @@ export function LyricsPage({ track, clock, isCurrent, playing, vinylRotation, on
     if (!optionsOpen) return;
     options.current?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus({ preventScroll: true });
     const dismiss = (event: PointerEvent) => {
-      if (!options.current?.contains(event.target as Node)) { commitBackground(); setOptionsOpen(false); }
+      const target = event.target as Node;
+      if (!options.current?.contains(target) && !lyricOptionsButton.current?.contains(target)) {
+        commitBackground(); setOptionsOpen(false);
+      }
     };
     window.addEventListener('pointerdown', dismiss);
     return () => window.removeEventListener('pointerdown', dismiss);
-  }, [optionsOpen, commitBackground]);
+  }, [optionsOpen, commitBackground, lyricOptionsButton]);
   useEffect(() => { if (searchOpen) searchInput.current?.focus({ preventScroll: true }); }, [searchOpen]);
   useEffect(() => {
     if (copyState === 'idle' || copyState === 'busy') return;
@@ -363,12 +367,13 @@ export function LyricsPage({ track, clock, isCurrent, playing, vinylRotation, on
     container.scrollTo({ top: rowTop - Math.max(0, (container.clientHeight - row.offsetHeight) * anchor),
       behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' });
   }
-  function openOptions() {
+  const toggleOptions = useEventCallback(() => {
+    if (optionsOpen) { closeOptions(); return; }
     setOptionsOpen(true);
     setWordSelection(null);
     setSearchOpen(false);
     setQuery('');
-  }
+  });
   useEffect(() => {
     if (following && current >= 0 && !loading) scrollToLine(current);
   }, [current, following, loading, display, activeStyle, lyricLayout, presentation, study, readings]);
@@ -398,6 +403,15 @@ export function LyricsPage({ track, clock, isCurrent, playing, vinylRotation, on
   const hasCover = Boolean(track.cover && failedCover !== track.cover);
   const hasTimedLyrics = Boolean(parsed.lines.length && !lyrics?.instrumental && !loading && !error);
   const canToggleInk = study && studyReady && !loading && !error && !lyrics?.instrumental && studyLines.length > 0 && studyPage.marks.length > 0;
+  const showStudyAction = study || (!loading && !error && !lyrics?.instrumental && canStudy);
+  useLayoutEffect(() => {
+    const actions: BottomBarAction[] = [{ id: 'lyricOptions', run: toggleOptions, expanded: optionsOpen, dialog: true }];
+    if (showStudyAction) actions.push({ id: 'lyricStudy', label: study ? '退出学唱模式' : '学唱模式', run: toggleStudy, pressed: study });
+    if (canToggleInk) actions.push({ id: 'lyricInk', label: inkHidden ? '显示自由批注' : '隐藏自由批注',
+      icon: inkHidden ? undefined : EyeOff, pressed: inkHidden, run: () => { setTool('read'); setInkHidden(hidden => !hidden); } });
+    onBottomBarActions({ url: track.url, actions });
+  }, [onBottomBarActions, track.url, showStudyAction, study, canToggleInk, inkHidden, optionsOpen, toggleOptions, toggleStudy]);
+  useLayoutEffect(() => () => onBottomBarActions(null), [onBottomBarActions]);
   const vinylPlaying = playing && isCurrent && canSeek && !study;
   const artwork = hasCover
     ? <img src={track.cover} alt={`${track.title} 封面`} draggable={false} referrerPolicy="no-referrer" onError={() => setFailedCover(track.cover || '')} />
@@ -422,16 +436,6 @@ export function LyricsPage({ track, clock, isCurrent, playing, vinylRotation, on
       <button className="icon-button" title="返回歌曲列表" aria-label="关闭歌词" onClick={() => { if (finishEdit()) onClose(); }}><ArrowLeft size={18} /></button>
       <div className="lyrics-title"><h1 title={track.title}>{track.title}</h1><p title={track.artist}>{track.artist || '网易云音乐'}</p></div>
     </header>
-    {playerMenu && <ActionMenu {...playerMenu} label="更多操作" actions={[
-      { label: '歌词选项', icon: SlidersHorizontal, run: openOptions },
-      { label: study ? '退出学唱模式' : '学唱模式', icon: BookOpen, run: toggleStudy,
-        disabled: !study && (loading || Boolean(error) || lyrics?.instrumental || !canStudy) },
-      ...(canToggleInk ? [{
-        label: inkHidden ? '显示自由批注' : '隐藏自由批注', icon: inkHidden ? Eye : EyeOff,
-        run: () => { setTool('read'); setInkHidden(hidden => !hidden); },
-      }] : []),
-      ...playerMenu.actions,
-    ]} />}
     {optionsOpen && <div ref={options} className="lyrics-display-options" role="dialog" aria-label="歌词选项"
       onKeyDown={event => {
         if (event.key !== 'Tab') return;

@@ -30,6 +30,7 @@ const writers: Writers = {
   pageFonts: (desktop, value, previous) => desktop.savePageFonts(value, previous),
   pageScale: (desktop, value) => desktop.savePageScale(value),
   pageShortcuts: (desktop, value) => desktop.savePageShortcuts(value),
+  bottomBarButtons: (desktop, value, previous) => desktop.saveBottomBarButtons(value, previous),
   webTheme: (desktop, value) => desktop.saveWebTheme(value),
   playlistDisplay: (desktop, value, previous) => desktop.savePlaylistDisplay(value, previous),
   playlistSections: (desktop, value, previous) => desktop.savePlaylistSections(value, previous),
@@ -54,6 +55,13 @@ const writers: Writers = {
   skipUnavailable: (desktop, value) => desktop.saveSkipUnavailable(value),
   shufflePrevious: (desktop, value) => desktop.saveShufflePrevious(value),
   wheelControls: (desktop, value) => desktop.saveWheelControls(value),
+  taskbarLyrics: (desktop, value) => desktop.saveTaskbarLyrics(value),
+  desktopLyrics: (desktop, value) => desktop.saveDesktopLyrics(value),
+  desktopLyricsScale: (desktop, value) => desktop.saveDesktopLyricsScale(value),
+  desktopLyricsLocked: (desktop, value) => desktop.saveDesktopLyricsLocked(value),
+  desktopLyricsLines: (desktop, value) => desktop.saveDesktopLyricsLines(value),
+  desktopLyricsColor: (desktop, value) => desktop.saveDesktopLyricsColor(value),
+  desktopLyricsOpacity: (desktop, value) => desktop.saveDesktopLyricsOpacity(value),
 };
 
 function applyAppearance(key: Key, settings: StartupSettings) {

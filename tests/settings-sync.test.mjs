@@ -57,9 +57,12 @@ test('field edits converge, same-field ties are deterministic and playlist-only 
 });
 
 for (const [key, group, initial, saved] of [
+  ['autoUpdate', 'appUpdateSettings', false, true],
   ['shufflePrevious', 'playbackSettings', 'history', 'random'],
   ['trackDividers', 'trackListSettings', true, false],
   ['coverGlow.popup', 'coverGlowSettings', true, false],
+  ['bottomBarButtons.comments', 'bottomBarSettings', true, false],
+  ['bottomBarButtons.lyricStudy', 'bottomBarSettings', false, true],
   ['coverGlowStrength', 'glowStrengthSettings', 100, 0],
   ['musicMotionStrength', 'musicMotionSettings', 100, 0],
   ['lyricLayout', 'lyricLayoutSettings', 'standard', 'parallel'],
@@ -76,6 +79,7 @@ for (const [key, group, initial, saved] of [
   ['coverPresentation.video', 'coverPresentationSettings', 'stage', 'page'],
   ['inspiration.style', 'inspirationSettings', 'horizontal', 'diagonal'],
   ['accent', 'accentSettings', 'bilibili', 'douyin'],
+  ['desktopLyricsScale', 'extraSettings', 1.2, 1.5],
   ['fontWeight', 'typographySettings', 400, 600],
   ['playlistSections.netease', 'playlistSectionSettings', true, false],
   ['playlistSections.qqmusic', 'playlistSectionSettings', true, false],
@@ -136,6 +140,15 @@ test('page shortcut pairs sync as one setting and default bindings on upgrade pr
   const reset = captureSettingsEdits(merged, { ...baseline, pageShortcuts: saved }, defaults, 300);
   assert.deepEqual(materializeSettings(mergeSyncDocuments(cloud, [reset]), {}).pageShortcuts, defaultPageShortcuts);
   assert.throws(() => checkedSettings({ pageShortcuts: { zoomIn: 'Alt+Up', zoomOut: 'Alt+Up' } }));
+});
+
+test('bottom bar choices merge by action and follow the application settings sync switch', () => {
+  const base = { 'bottomBarButtons.trim': false, 'bottomBarButtons.favorite': true };
+  const first = captureSettingsEdits(emptySyncDocument(A), base, { ...base, 'bottomBarButtons.trim': true }, 100);
+  const second = captureSettingsEdits(emptySyncDocument(B), base, { ...base, 'bottomBarButtons.favorite': false }, 100);
+  const merged = checkedSyncDocument(mergeSyncDocuments(first, [second]));
+  assert.deepEqual(materializeSettings(merged, base), { 'bottomBarButtons.trim': true, 'bottomBarButtons.favorite': false });
+  assert.equal(filterSyncDocument(merged, normalizeSyncCategories({ settings: false })).bottomBarSettings, undefined);
 });
 
 test('study voice choices merge per language and follow the app settings sync switch', () => {
@@ -246,6 +259,7 @@ test('reset applies first-run preferences once, syncs them and preserves local d
   await a.ui.saveDownloadsDirectory(a.profile);
   await a.sync.saveSettings(async () => {
     await a.ui.saveTrackDividers(false);
+    await a.ui.saveAutoUpdate(true);
     await a.ui.saveLyricLayout('compact');
     await a.ui.saveTaskbarPopupTheme('dark');
     await a.ui.savePlaylistSections({ netease: false, qqmusic: true, first: 'qqmusic' });
@@ -261,6 +275,7 @@ test('reset applies first-run preferences once, syncs them and preserves local d
   await b.configure();
   await b.sync.sync();
   assert.equal((await b.settings.snapshot()).trackDividers, false);
+  assert.equal((await b.settings.snapshot()).autoUpdate, true);
   assert.equal((await b.settings.snapshot()).lyricLayout, 'compact');
   assert.equal((await b.ui.loadPopupTiming()).followWindows, false);
   assert.deepEqual((await b.settings.snapshot()).playlistSections, { netease: false, qqmusic: true, first: 'qqmusic' });

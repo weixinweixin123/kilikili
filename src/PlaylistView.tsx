@@ -3,7 +3,7 @@ import { RevealAudio } from './useDownloads';
 import { PlatformDownloadDialog } from './PlatformDownloadDialog';
 import { Fragment, memo, useContext, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { MouseEvent, ReactNode, RefObject, UIEvent } from 'react';
-import { Pin, PinOff, ArrowDown, ArrowUp, ArrowUpRight, CheckCheck, Download, FolderOpen, Link2, ListPlus, MessageCircle, MoreHorizontal, MoveRight, Music2, Pencil, Play, Plus, Search, SkipForward, Trash2, X, ListX } from 'lucide-react';
+import { Pin, PinOff, ArrowDown, ArrowUp, ArrowUpRight, AudioLines, CheckCheck, Download, FolderOpen, Link2, ListPlus, MessageCircle, MoreHorizontal, MoveRight, Music2, Pencil, Play, Plus, Search, SkipForward, Trash2, X, ListX } from 'lucide-react';
 import { ActionMenu } from './ActionMenu';
 import { formatTime } from '../shared/bilibili.mjs';
 import { pinnedTracksFirst, hasTrackLyrics, isDouyinTrack, isWebVideoTrack } from '../shared/library.mjs';
@@ -584,6 +584,8 @@ export const PlaylistView = memo(function PlaylistView({ editKey: onlineKey, pla
           : { type: 'collect', track: menuTrack, selectedId: playlist.id }) },
       { label: '重命名歌曲', icon: Pencil, disabled: !ready, run: () => onDialog({ type: 'rename-track', track: menuTrack }) },
       { label: '编辑 UP主 / 歌手', icon: Pencil, disabled: !ready, run: () => onDialog({ type: 'rename-artist', track: menuTrack }) },
+      ...(window.shengban?.saveAccompaniment ? [{ label: '绑定伴奏', icon: AudioLines, disabled: !ready,
+        run: () => onDialog({ type: 'accompaniment', track: menuTrack }) }] : []),
       ...(move ? [
         { label: '上移', icon: ArrowUp, disabled: !canShift(menuIndex, -1), run: () => move(menuIndex, -1) },
         { label: '下移', icon: ArrowDown, disabled: !canShift(menuIndex, 1), run: () => move(menuIndex, 1) },

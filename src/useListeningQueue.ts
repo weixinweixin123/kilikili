@@ -12,14 +12,24 @@ export interface PlaylistPlaybackOptions {
   qqMusicPageSource?: QQMusicPageSource;
   preserveMixedQueue?: boolean;
 }
-interface QualitySwitch { previousRequest: string; playing: boolean; }
-interface Pending { token: string; qualitySwitch?: QualitySwitch; expectedUrl: string; position?: number; line?: StudyRange; attempts: number; inFlight: boolean; timer: ReturnType<typeof setTimeout>; }
+interface StreamSwitch { previousRequest: string; playing: boolean; accompaniment?: boolean; }
+interface Pending {
+  token: string;
+  streamSwitch?: StreamSwitch;
+  expectedUrl: string;
+  position?: number;
+  line?: StudyRange;
+  attempts: number;
+  inFlight: boolean;
+  fail(message: string, revealVideo?: boolean): void;
+  timer: ReturnType<typeof setTimeout>;
+}
 interface Options {
   active: boolean;
   source: PlaybackSource;
   skipUnavailable: boolean;
   shufflePrevious: ShufflePrevious;
-  open(track: VideoTrack, token: string, resume: boolean, origin: PlaylistOrigin | null, previousRequest?: string): Promise<TrackOpenResult>;
+  open(track: VideoTrack, token: string, resume: boolean, origin: PlaylistOrigin | null, streamSwitch?: StreamSwitch): Promise<TrackOpenResult>;
   loadQQMusicPlaylist(id: string, source: QQMusicPageSource): Promise<Playlist & { partial?: boolean }>;
   onPlaylistPlayed(id: string): void;
   showVideo(): void;
@@ -92,7 +102,7 @@ export function useListeningQueue(options: Options) {
   useEffect(() => { if (!options.active) suspend(); }, [options.active, suspend]);
   useEffect(() => () => { if (pending.current) clearTimeout(pending.current.timer); }, []);
 
-  const start = useCallback(function start(next: Queue, failed = new Set<string>(), position?: number, line?: StudyRange, qualitySwitch?: QualitySwitch) {
+  const start = useCallback(function start(next: Queue, failed = new Set<string>(), position?: number, line?: StudyRange, streamSwitch?: StreamSwitch) {
     if (completionHeld.current || !next.tracks[next.index]) return;
     clearPending();
     current.current = next;
@@ -105,22 +115,30 @@ export function useListeningQueue(options: Options) {
     stoppedToken.current = '';
     activeToken.current = token;
     const task: Pending = {
-      token, position, line, qualitySwitch, expectedUrl: trackIdentity(next.tracks[next.index]), attempts: 0, inFlight: false,
-      timer: setTimeout(() => {
+      token, position, line, streamSwitch, expectedUrl: trackIdentity(next.tracks[next.index]), attempts: 0, inFlight: false,
+      fail(message, revealVideo = video && streamSwitch?.accompaniment === undefined) {
         if (pending.current !== task) return;
+        const latest = current.current;
+        if (streamSwitch?.accompaniment === true && latest && callbacks.current.active && !completionHeld.current) {
+          callbacks.current.inform('伴奏未能播放，正在切回原唱');
+          start(latest, failed, position, undefined, { previousRequest: token, playing: streamSwitch.playing, accompaniment: false });
+          return;
+        }
         clearPending();
-        if (video) callbacks.current.showVideo();
-        callbacks.current.inform(video ? '视频未能就绪，请检查视频页面、登录状态或手动选择下一首' : '歌曲未能就绪，请检查网络或播放权限后重试');
-      }, 30000),
+        if (revealVideo) callbacks.current.showVideo();
+        callbacks.current.inform(message);
+      },
+      timer: setTimeout(() => task.fail(video ? '视频未能就绪，请检查视频页面、登录状态或手动选择下一首' :
+        '歌曲未能就绪，请检查网络或播放权限后重试'), 30000),
     };
     pending.current = task;
     setLoading(true);
-    void callbacks.current.open(next.tracks[next.index], token, position !== undefined, queuePlaylistOrigin(next), qualitySwitch?.previousRequest).then(opened => {
+    void callbacks.current.open(next.tracks[next.index], token, position !== undefined, queuePlaylistOrigin(next), streamSwitch).then(opened => {
       if (pending.current !== task || opened === true) return;
-      clearPending();
       if (opened) {
         const latest = current.current;
-        if (!line && !qualitySwitch && opened.unavailable && latest && callbacks.current.active && callbacks.current.skipUnavailable && !completionHeld.current) {
+        if (!line && !streamSwitch && opened.unavailable && latest && callbacks.current.active && callbacks.current.skipUnavailable && !completionHeld.current) {
+          clearPending();
           failed.add(task.expectedUrl);
           const index = nextAfterUnavailable(latest, mode.current, failed);
           if (index >= 0) {
@@ -129,19 +147,12 @@ export function useListeningQueue(options: Options) {
             callbacks.current.inform(`已跳过无法播放的歌曲「${next.tracks[next.index].title}」`);
             start({ ...target, nextUrl: scheduled || failed.has(latest.nextUrl ?? '') ? undefined : latest.nextUrl }, failed);
           } else callbacks.current.inform('已跳过失效歌曲，当前没有下一首可播放的歌曲');
-        } else {
-          if (video && !opened.unavailable) callbacks.current.showVideo();
-          callbacks.current.inform(opened.message);
-        }
+        } else task.fail(opened.message, video && !opened.unavailable && streamSwitch?.accompaniment === undefined);
         return;
       }
-      if (video) callbacks.current.showVideo();
-      callbacks.current.inform('歌曲加载未完成，请重试或选择下一首');
+      task.fail('歌曲加载未完成，请重试或选择下一首');
     }).catch(error => {
-      if (pending.current !== task) return;
-      clearPending();
-      if (video) callbacks.current.showVideo();
-      callbacks.current.inform(error instanceof Error ? error.message.replace(/^Error invoking remote method '[^']+': Error: /, '') : '歌曲加载失败，请重试或选择下一首');
+      task.fail(error instanceof Error ? error.message.replace(/^Error invoking remote method '[^']+': Error: /, '') : '歌曲加载失败，请重试或选择下一首');
     });
   }, [clearPending]);
 
@@ -231,12 +242,16 @@ export function useListeningQueue(options: Options) {
     if (task) {
       if (source.requestId !== task.token) return;
       if (source.error) {
-        clearPending();
-        if (video) callbacks.current.showVideo();
+        if (task.streamSwitch?.accompaniment !== undefined) task.fail(source.error);
+        else {
+          clearPending();
+          if (video) callbacks.current.showVideo();
+        }
         return;
       }
       if (!source.available || (trackIdentity(source.url) !== task.expectedUrl &&
-          !resolvedVideoUrl(source, task.expectedUrl)) || task.inFlight) return;
+          !resolvedVideoUrl(source, task.expectedUrl)) || task.inFlight ||
+          task.streamSwitch?.accompaniment !== undefined && Boolean(source.accompaniment) !== task.streamSwitch.accompaniment) return;
       task.inFlight = true;
       void (async () => {
         try {
@@ -252,22 +267,20 @@ export function useListeningQueue(options: Options) {
             } while (pending.current === task && requested !== task.line);
           } else if (task.position === undefined) played = await bridge.control('restart', undefined, task.token);
           else {
-            const position = Math.min(task.position, Math.max(0, (source.duration || 0) - 0.1));
+            const position = Math.min(task.position, Math.max(0, (source.trimEnd ?? source.duration ?? 0) - 0.1));
             const sought = await bridge.control('seek', position, task.token);
             if (pending.current !== task || !callbacks.current.active) return;
-            played = sought && await bridge.control(task.qualitySwitch?.playing === false ? 'pause' : 'play', undefined, task.token);
+            played = sought && await bridge.control(task.streamSwitch?.playing === false ? 'pause' : 'play', undefined, task.token);
           }
           if (pending.current !== task) return;
           if (!played) {
             if (task.line || ++task.attempts >= 3) {
-              clearPending();
-              if (video) callbacks.current.showVideo();
-              callbacks.current.inform(task.line ? '无法试听这一句，请检查裁剪范围或重试' :
+              task.fail(task.line ? '无法试听这一句，请检查裁剪范围或重试' :
                 video ? '未能自动播放，请在视频画面中点击播放' : '歌曲未能自动播放，请重试或选择下一首');
             }
             return;
           }
-          if (task.qualitySwitch) {
+          if (task.streamSwitch) {
             // A stream change belongs to the current play, including its queue history.
             armed.current = true;
             clearPending();
@@ -296,9 +309,7 @@ export function useListeningQueue(options: Options) {
           clearPending();
         } catch {
           if (pending.current === task && (task.line || ++task.attempts >= 3)) {
-            clearPending();
-            if (video) callbacks.current.showVideo();
-            callbacks.current.inform('播放控制失败，请重试或选择下一首');
+            task.fail('播放控制失败，请重试或选择下一首');
           }
         } finally { task.inFlight = false; }
       })();
@@ -414,8 +425,15 @@ export function useListeningQueue(options: Options) {
     switchQuality(previousRequest: string, position: number, playing: boolean) {
       const next = current.current;
       if (!next || pending.current || !callbacks.current.active || activeToken.current !== previousRequest ||
-          callbacks.current.source.url !== next.tracks[next.index]?.url) return;
+          callbacks.current.source.accompaniment || callbacks.current.source.url !== next.tracks[next.index]?.url) return;
       start(next, undefined, position, undefined, { previousRequest, playing });
+    },
+    switchAccompaniment(position: number) {
+      const next = current.current;
+      const source = callbacks.current.source;
+      if (!next || pending.current || !callbacks.current.active || !source.available || source.studyLine !== undefined ||
+          !source.requestId || activeToken.current !== source.requestId || source.url !== next.tracks[next.index]?.url) return;
+      start(next, undefined, position, undefined, { previousRequest: source.requestId, playing: source.playing, accompaniment: !source.accompaniment });
     },
     resume: (position?: number) => { if (current.current) start(current.current, undefined, position); },
     reorder: (from: string, target: string, after: boolean) => { if (current.current && !completionHeld.current) update(reorderQueue(current.current, from, target, after)); },

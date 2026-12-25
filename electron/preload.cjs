@@ -10,6 +10,7 @@ contextBridge.exposeInMainWorld('shengban', {
   loginStartupStatus: () => ipcRenderer.invoke('login-startup:status'),
   setLoginStartup: enabled => ipcRenderer.invoke('login-startup:set', enabled),
   appUpdateStatus: () => ipcRenderer.invoke('app-update:status'),
+  saveAppAutoUpdate: enabled => ipcRenderer.invoke('app-update:auto:save', enabled),
   checkAppUpdate: () => ipcRenderer.invoke('app-update:check'),
   downloadAppUpdate: () => ipcRenderer.invoke('app-update:download'),
   installAppUpdate: () => ipcRenderer.invoke('app-update:install'),
@@ -83,6 +84,7 @@ contextBridge.exposeInMainWorld('shengban', {
   loadPageScale: () => ipcRenderer.invoke('ui-settings:page-scale:load'),
   savePageScale: (value) => ipcRenderer.invoke('ui-settings:page-scale:save', value),
   savePageShortcuts: value => ipcRenderer.invoke('ui-settings:page-shortcuts:save', value),
+  saveBottomBarButtons: (value, base) => ipcRenderer.invoke('ui-settings:bottom-bar-buttons:save', value, base),
   onPageShortcutAction: callback => {
     const listener = (_event, action) => {
       if (action === 'zoomIn' || action === 'zoomOut') callback(action);
@@ -97,6 +99,16 @@ contextBridge.exposeInMainWorld('shengban', {
   saveTaskbarPopupTheme: value => ipcRenderer.invoke('taskbar-popup-theme:save', value),
   loadTaskbarHiddenPlaylists: () => ipcRenderer.invoke('taskbar-playlists:load'),
   saveTaskbarHiddenPlaylists: ids => ipcRenderer.invoke('taskbar-playlists:save', ids),
+  loadTaskbarLyrics: () => ipcRenderer.invoke('taskbar-lyrics:load'),
+  saveTaskbarLyrics: value => ipcRenderer.invoke('taskbar-lyrics:save', value),
+  loadDesktopLyrics: () => ipcRenderer.invoke('desktop-lyrics:load'),
+  saveDesktopLyrics: value => ipcRenderer.invoke('desktop-lyrics:save', value),
+  loadDesktopLyricsScale: () => ipcRenderer.invoke('desktop-lyrics-scale:load'),
+  saveDesktopLyricsScale: value => ipcRenderer.invoke('desktop-lyrics-scale:save', value),
+  saveDesktopLyricsLocked: value => ipcRenderer.invoke('desktop-lyrics-locked:save', value),
+  saveDesktopLyricsLines: value => ipcRenderer.invoke('desktop-lyrics-lines:save', value),
+  saveDesktopLyricsColor: value => ipcRenderer.invoke('desktop-lyrics-color:save', value),
+  saveDesktopLyricsOpacity: value => ipcRenderer.invoke('desktop-lyrics-opacity:save', value),
   savePopupTiming: (value, base) => ipcRenderer.invoke('ui-settings:popup-timing:save', value, ...(base === undefined ? [] : [base])),
   loadGlobalShortcuts: () => ipcRenderer.invoke('global-shortcuts:load'),
   saveGlobalShortcuts: value => ipcRenderer.invoke('global-shortcuts:save', value),
@@ -112,6 +124,8 @@ contextBridge.exposeInMainWorld('shengban', {
   openListening: (track, requestId, showVideo, ...options) => ipcRenderer.invoke('source:open-listening', track, requestId, showVideo, ...options),
   openNetease: (track, requestId, ...options) => ipcRenderer.invoke('source:open-netease', track, requestId, ...options),
   openQQMusic: (track, requestId, ...options) => ipcRenderer.invoke('source:open-qqmusic', track, requestId, ...options),
+  switchAccompaniment: (track, requestId, previousRequest, enabled, showVideo) =>
+    ipcRenderer.invoke('source:switch-accompaniment', track, requestId, previousRequest, enabled, showVideo),
   resolveQQMusicLink: input => ipcRenderer.invoke('qqmusic:resolve-link', input),
   qqMusicLookup: (query, page, playlistAction) => ipcRenderer.invoke('qqmusic:lookup', query, page, playlistAction),
   followQQMusicPlaylist: (input, account) => ipcRenderer.invoke('qqmusic:follow-playlist', input, account),
@@ -316,7 +330,17 @@ contextBridge.exposeInMainWorld('shengban', {
   },
   loadWorkspace: () => ipcRenderer.invoke('workspace:load'),
   loadSongTrims: () => ipcRenderer.invoke('song-trims:load'),
+  loadAccompaniments: () => ipcRenderer.invoke('accompaniments:load'),
+  saveAccompaniment: input => ipcRenderer.invoke('accompaniments:save', input),
+  onAccompanimentsChanged: callback => {
+    const handler = (_event, value) => callback(value);
+    ipcRenderer.on('accompaniments:changed', handler);
+    return () => ipcRenderer.removeListener('accompaniments:changed', handler);
+  },
   saveSongTrim: input => ipcRenderer.invoke('song-trims:save', input),
+  prepareSongTrimAudio: (id, track) => ipcRenderer.invoke('song-trim-audio:prepare', id, track),
+  exportSongTrimAudio: input => ipcRenderer.invoke('song-trim-audio:export', input),
+  releaseSongTrimAudio: id => ipcRenderer.invoke('song-trim-audio:release', id),
   onSongTrimsChanged: callback => {
     const handler = (_event, value) => callback(value);
     ipcRenderer.on('song-trims:changed', handler);
@@ -371,6 +395,7 @@ contextBridge.exposeInMainWorld('shengban', {
   recordingGuard: (dirty) => ipcRenderer.send('recording:guard', dirty),
   saveRecording: (bytes, title) => ipcRenderer.invoke('recording:save', bytes, title),
   revealAudio: track => ipcRenderer.invoke('audio-download:reveal', track),
+  hasRevealAudio: track => ipcRenderer.invoke('audio-download:has-reveal', track),
   downloadAudio: (input) => ipcRenderer.invoke('audio-download:start', input),
   listDownloadedAudio: details => details === true ? ipcRenderer.invoke('audio-download:list', true) : ipcRenderer.invoke('audio-download:list'),
   openDownloadsFolder: () => ipcRenderer.invoke('audio-download:open-folder'),

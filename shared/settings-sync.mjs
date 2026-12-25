@@ -14,6 +14,9 @@ import { defaultLyricLayout, isLyricLayout } from './lyric-display.mjs';
 import { defaultLyricAppearance, lyricAppearanceFields } from './lyric-appearance.mjs';
 import { defaultWallpaperTheme, wallpaperThemeFields } from './wallpaper-theme.mjs';
 import { defaultPageShortcuts, isPageShortcuts } from './page-shortcuts.mjs';
+import { bottomBarButtonIds, defaultBottomBarButtons } from './bottom-bar.mjs';
+import { defaultDesktopLyricsColor, defaultDesktopLyricsLines, defaultDesktopLyricsLocked, defaultDesktopLyricsOpacity, defaultDesktopLyricsScale,
+  isDesktopLyricsColor, isDesktopLyricsLines, isDesktopLyricsOpacity, isDesktopLyricsScale } from './desktop-lyrics.mjs';
 
 // Only these preferences may leave the device. Paths, sessions and playback state are excluded.
 const bool = value => typeof value === 'boolean';
@@ -48,6 +51,13 @@ const extraFields = {
   taskbarHiddenPlaylists: value => Array.isArray(value) && value.length <= 10000 &&
     new Set(value).size === value.length && value.every(id => typeof id === 'string' &&
       /^(?:[a-zA-Z0-9_-]{1,80}|netease:[0-9]{1,30})$/.test(id)),
+  taskbarLyrics: bool,
+  desktopLyrics: bool,
+  desktopLyricsScale: isDesktopLyricsScale,
+  desktopLyricsLocked: bool,
+  desktopLyricsLines: isDesktopLyricsLines,
+  desktopLyricsColor: isDesktopLyricsColor,
+  desktopLyricsOpacity: isDesktopLyricsOpacity,
 };
 const playbackFields = { shufflePrevious: value => value === 'history' || value === 'random' };
 const onlinePlaylistFields = { qqMusicRefreshMinutes: number(0, 1440) };
@@ -58,7 +68,9 @@ const trackListFields = { trackDividers: bool };
 const coverGlowFields = Object.fromEntries(coverGlowPages.map(page => [`coverGlow.${page}`, bool]));
 const recordFields = { settings: legacyFields, extraSettings: extraFields, playbackSettings: playbackFields,
   popupHoverSettings: { 'popupTiming.followWindows': bool },
+  appUpdateSettings: { autoUpdate: bool },
   pageShortcutSettings: { pageShortcuts: isPageShortcuts },
+  bottomBarSettings: Object.fromEntries(bottomBarButtonIds.map(id => [`bottomBarButtons.${id}`, bool])),
   onlinePlaylistSettings: onlinePlaylistFields, audioSettings: audioFields, appearanceSettings: appearanceFields,
   trackListSettings: trackListFields, coverGlowSettings: coverGlowFields,
   vinylSettings: { vinylRotation: bool },
@@ -124,10 +136,12 @@ export function captureSettingsEdits(document, baseline, current, now = Date.now
     const inheritsRefresh = key === 'qqMusicRefreshMinutes' && !qqMusicRefreshExplicit && value === current.neteaseRefreshMinutes;
     const flatEqualizer = key === 'equalizer' && !value.enabled && value.gains.every(gain => gain === 0);
     const implicitDefault = !Object.hasOwn(baseline ?? {}, key) &&
-      (key === 'shufflePrevious' && value === 'history' || (key === 'trackDividers' || Object.hasOwn(coverGlowFields, key)) && value === true ||
+      (key === 'autoUpdate' && value === false || key === 'shufflePrevious' && value === 'history' ||
+        (key === 'trackDividers' || Object.hasOwn(coverGlowFields, key)) && value === true ||
         key === 'musicMotionStrength' && value === defaultMusicMotionStrength ||
         key === 'lyricLayout' && value === defaultLyricLayout ||
         key === 'pageShortcuts' && value.zoomIn === defaultPageShortcuts.zoomIn && value.zoomOut === defaultPageShortcuts.zoomOut ||
+        key.startsWith('bottomBarButtons.') && value === defaultBottomBarButtons[key.split('.')[1]] ||
         key.startsWith('lyricAppearance.') && value === defaultLyricAppearance[key.split('.')[1]] ||
         key.startsWith('wallpaperTheme.') && value === defaultWallpaperTheme[key.split('.')[1]] ||
         key.startsWith('studyVoices.') && value === defaultStudyVoices[key.split('.')[1]] ||
@@ -139,6 +153,13 @@ export function captureSettingsEdits(document, baseline, current, now = Date.now
         key.startsWith('coverPresentation.') && value === defaultCoverPresentation[key.split('.')[1]] ||
         key.startsWith('inspiration.') && (key === 'inspiration.style' ? value === 'horizontal' : equal(value, defaultEffect)) ||
         key === 'accent' && value === 'bilibili' || key === 'coverGlowStrength' && value === defaultGlowStrength || key === 'fontWeight' && value === 400 ||
+        key === 'taskbarLyrics' && value === false ||
+        key === 'desktopLyrics' && value === false ||
+        key === 'desktopLyricsScale' && value === defaultDesktopLyricsScale ||
+        key === 'desktopLyricsLocked' && value === defaultDesktopLyricsLocked ||
+        key === 'desktopLyricsLines' && value === defaultDesktopLyricsLines ||
+        key === 'desktopLyricsColor' && value === defaultDesktopLyricsColor ||
+        key === 'desktopLyricsOpacity' && value === defaultDesktopLyricsOpacity ||
         key.startsWith('playlistSections.') && defaultPlaylistSections[key.split('.')[1]] === value ||
         key.startsWith('pageFonts.') && !Object.keys(value).length || inheritsRefresh || flatEqualizer);
     if (baseline === null || implicitDefault) {

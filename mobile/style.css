@@ -157,7 +157,7 @@ h1 { font-size: clamp(25px, 7vw, 33px); font-weight: 760; letter-spacing: -.02em
 .mobile-trim-sync { margin-bottom: 20px; }
 .mobile-trim-sync p { margin: 12px 0; color: var(--muted); font-size: 13px; }
 .mobile-trim-sync label { display: grid; gap: 5px; margin-bottom: 10px; font-size: 13px; }
-.mobile-trim-sync input, .song-trim-form input {
+.mobile-trim-sync input, .song-trim-form input[type="number"] {
   width: 100%; min-height: 44px; padding: 9px 11px; border: 1px solid var(--border);
   border-radius: 9px; background: #17191f; color: inherit; font: inherit;
 }
@@ -165,8 +165,14 @@ h1 { font-size: clamp(25px, 7vw, 33px); font-weight: 760; letter-spacing: -.02em
 .song-trim-modal {
   --text: #f3f5f8;
   --text-secondary: var(--muted);
+  --line: var(--border);
+  --surface: var(--panel);
+  --surface-subtle: var(--panel);
+  --blue: var(--accent);
   --pink: var(--accent);
   --pink-text: var(--accent);
+  --pink-border: var(--accent);
+  --pink-soft: color-mix(in srgb, var(--accent) 18%, transparent);
   --backdrop: #080a10ad;
   --surface-inset: #17191f;
   --danger: #ff9d98;
@@ -177,6 +183,9 @@ h1 { font-size: clamp(25px, 7vw, 33px); font-weight: 760; letter-spacing: -.02em
 .song-trim-modal h2 { font-size: 16px; }
 .song-trim-form { display: grid; gap: 15px; padding: 16px; }
 .song-trim-form #song-trim-track { font-size: 14px; color: var(--muted); }
+.song-trim-form .song-trim-rail { height: 44px; }
+.song-trim-form .song-trim-rail input[type="range"] { appearance: none; }
+.song-trim-form .song-trim-edge::-webkit-slider-thumb { appearance: none; height: 34px; }
 .song-trim-form .form-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .song-trim-form .command { min-height: 44px; padding: 0 12px; border-radius: 10px; }
 .song-trim-form .form-error { color: var(--danger); font-size: 13px; }

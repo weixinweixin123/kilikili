@@ -251,9 +251,9 @@ try {
   }
   assert.notDeepEqual(gapColors[0], gapColors[1], 'Different covers have different glow colors');
   await nav('空歌单').click();
-  assert.equal(await button('灵感模式').isDisabled(), true);
+  assert.equal(await button('灵感模式').count(), 0);
   await nav('回收站').click();
-  assert.equal(await button('灵感模式').isDisabled(), true);
+  assert.equal(await button('灵感模式').count(), 0);
   await nav('大歌单').click();
   await enter();
   await fit();

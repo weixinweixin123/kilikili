@@ -218,7 +218,8 @@ try {
   await button('歌单').click();
   await row(801).locator('.track-number button').click(); await ready();
   await button('当前歌曲更多操作').click();
-  assert.ok(await menuitem('已下载').isDisabled());
+  await menuitem('打开文件位置').waitFor();
+  assert.equal(await menuitem('下载歌曲').count(), 0);
   await page.keyboard.press('Escape');
   await button('设置').click();
   await button('打开文件夹').click();
@@ -233,7 +234,7 @@ try {
     win.setContentSize(600, 480); win.setPosition(0, 0);
   });
   await page.waitForTimeout(300);
-  await button('当前歌曲更多操作').click(); await menuitem('已下载').waitFor();
+  await button('当前歌曲更多操作').click(); await menuitem('打开文件位置').waitFor();
   await fit(); await capture('downloaded-minimum');
   await page.keyboard.press('Escape');
   const originalTarget = target;

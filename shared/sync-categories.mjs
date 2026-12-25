@@ -1,5 +1,5 @@
 export const syncCategories = /** @type {const} */ ([
-  { id: 'playlists', label: '歌单与收藏', description: '在线歌曲、歌单名称、歌曲顺序和来源绑定' },
+  { id: 'playlists', label: '歌单与收藏', description: '在线歌曲、歌单顺序、歌单来源和在线伴奏绑定' },
   { id: 'settings', label: '应用设置', description: '主题、显示、操作和播放偏好' },
   { id: 'netease', label: '在线歌单管理', description: '网易云和 QQ 音乐的侧栏显示名单与手动排序' },
   { id: 'trims', label: '歌曲裁剪', description: '每首歌曲的开头和结尾裁剪' },
@@ -36,12 +36,13 @@ export function filterSyncDocument(document, categories, existing) {
   if (!categories.playlists) {
     result.records = existing?.records ?? [];
     retain('playlistBindings');
+    retain('songAccompaniments');
     retain('qqMusicTrackLists');
     retain('trackEdits');
     retain('playlistEdits');
   }
   if (!categories.settings) {
-    for (const field of ['settings', 'extraSettings', 'pageShortcutSettings', 'playbackSettings', 'onlinePlaylistSettings', 'audioSettings', 'lyricLayoutSettings', 'lyricAppearanceSettings', 'wallpaperThemeSettings',
+    for (const field of ['settings', 'extraSettings', 'appUpdateSettings', 'pageShortcutSettings', 'bottomBarSettings', 'playbackSettings', 'onlinePlaylistSettings', 'audioSettings', 'lyricLayoutSettings', 'lyricAppearanceSettings', 'wallpaperThemeSettings',
       'appearanceSettings', 'vinylSettings', 'vinylEffectSettings', 'vinylThicknessSettings', 'musicMotionSettings', 'studyVoiceSettings', 'progressMotionSettings', 'musicQualitySettings', 'downloadFormatSettings', 'coverPresentationSettings', 'inspirationSettings', 'accentSettings', 'trackListSettings', 'coverGlowSettings', 'glowStrengthSettings', 'typographySettings', 'playlistSectionSettings']) retain(field);
   }
   if (!categories.netease) {

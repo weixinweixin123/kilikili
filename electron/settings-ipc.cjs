@@ -10,11 +10,18 @@ function registerSettingsIpc({ handle, ui, audio, appearance, shortcuts, popup, 
 
   handle('settings:startup', async () => {
     const { fontScale, fontFamily, fontWeight, pageFonts, playlistDisplay, playlistSections, playlistIconButtons, neteaseFullPlaylist, shufflePlaylistTracks,
-      trackIndicators, selectOnTrackLocate, reorderAnimation, trackHoverStyle, recentPlaylistsFirst, skipUnavailable, lyricLayout, lyricAppearance, wallpaperTheme, pageShortcuts,
-      wheelControls, shufflePrevious, studyVoices, musicMotionStrength, vinylRotation, vinylThickness, vinylEffect, progressMotion, playlistScrollbar, trackDividers, coverGlow, coverGlowStrength, accent, inspiration, coverPresentation, downloadFormat, neteaseQuality, qqMusicQuality } = await ui.snapshot();
+      trackIndicators, selectOnTrackLocate, reorderAnimation, trackHoverStyle, recentPlaylistsFirst, skipUnavailable, lyricLayout, lyricAppearance, wallpaperTheme, pageShortcuts, bottomBarButtons,
+      wheelControls, shufflePrevious, studyVoices, musicMotionStrength, vinylRotation, vinylThickness, vinylEffect, progressMotion, playlistScrollbar, trackDividers, coverGlow, coverGlowStrength, accent, inspiration, coverPresentation, downloadFormat, neteaseQuality, qqMusicQuality, taskbarLyrics, desktopLyrics, desktopLyricsScale, desktopLyricsLocked, desktopLyricsLines, desktopLyricsColor, desktopLyricsOpacity } = await ui.snapshot();
     return { ...runtime.appearance(), fontScale, fontFamily, fontWeight, pageFonts, playlistDisplay, playlistSections, playlistIconButtons, neteaseFullPlaylist,
-      shufflePlaylistTracks, trackIndicators, selectOnTrackLocate, reorderAnimation, trackHoverStyle, lyricLayout, lyricAppearance, wallpaperTheme, pageShortcuts,
-      recentPlaylistsFirst, skipUnavailable, wheelControls, shufflePrevious, studyVoices, musicMotionStrength, vinylRotation, vinylThickness, vinylEffect, progressMotion, playlistScrollbar, trackDividers, coverGlow, coverGlowStrength, accent, inspiration, coverPresentation, downloadFormat, neteaseQuality, qqMusicQuality };
+      shufflePlaylistTracks, trackIndicators, selectOnTrackLocate, reorderAnimation, trackHoverStyle, lyricLayout, lyricAppearance, wallpaperTheme, pageShortcuts, bottomBarButtons,
+      recentPlaylistsFirst, skipUnavailable, wheelControls, shufflePrevious, studyVoices, musicMotionStrength, vinylRotation, vinylThickness, vinylEffect, progressMotion, playlistScrollbar, trackDividers, coverGlow, coverGlowStrength, accent, inspiration, coverPresentation, downloadFormat, neteaseQuality, qqMusicQuality,
+      ...(typeof taskbarLyrics === 'boolean' ? { taskbarLyrics } : {}),
+      ...(typeof desktopLyrics === 'boolean' ? { desktopLyrics } : {}),
+      ...(typeof desktopLyricsScale === 'number' ? { desktopLyricsScale } : {}),
+      ...(typeof desktopLyricsLocked === 'boolean' ? { desktopLyricsLocked } : {}),
+      ...(typeof desktopLyricsLines === 'string' ? { desktopLyricsLines } : {}),
+      ...(typeof desktopLyricsColor === 'string' ? { desktopLyricsColor } : {}),
+      ...(typeof desktopLyricsOpacity === 'number' ? { desktopLyricsOpacity } : {}) };
   });
 
   handle('audio-settings:load', audio.load);
@@ -80,6 +87,7 @@ function registerSettingsIpc({ handle, ui, audio, appearance, shortcuts, popup, 
     runtime.setPageShortcuts(saved);
     return saved;
   });
+  synced('ui-settings:bottom-bar-buttons:save', ui.saveBottomBarButtons);
   handle('ui-settings:web-theme:load', () => runtime.appearance().webTheme);
   synced('ui-settings:web-theme:save', async value => {
     const saved = await ui.saveWebTheme(value);
@@ -165,6 +173,44 @@ function registerSettingsIpc({ handle, ui, audio, appearance, shortcuts, popup, 
   synced('taskbar-playlists:save', async ids => {
     const saved = await ui.saveTaskbarHiddenPlaylists(ids);
     popup.setHiddenPlaylists(saved);
+    return saved;
+  });
+  handle('taskbar-lyrics:load', ui.loadTaskbarLyrics);
+  synced('taskbar-lyrics:save', async value => {
+    const saved = await ui.saveTaskbarLyrics(value);
+    runtime.setTaskbarLyrics(saved);
+    return saved;
+  });
+  handle('desktop-lyrics:load', ui.loadDesktopLyrics);
+  synced('desktop-lyrics:save', async value => {
+    const saved = await ui.saveDesktopLyrics(value);
+    runtime.setDesktopLyrics(saved);
+    return saved;
+  });
+  handle('desktop-lyrics-scale:load', ui.loadDesktopLyricsScale);
+  synced('desktop-lyrics-scale:save', async value => {
+    const saved = await ui.saveDesktopLyricsScale(value);
+    runtime.setDesktopLyricsScale(saved);
+    return saved;
+  });
+  synced('desktop-lyrics-locked:save', async value => {
+    const saved = await ui.saveDesktopLyricsLocked(value);
+    runtime.setDesktopLyricsLocked(saved);
+    return saved;
+  });
+  synced('desktop-lyrics-lines:save', async value => {
+    const saved = await ui.saveDesktopLyricsLines(value);
+    runtime.setDesktopLyricsLines(saved);
+    return saved;
+  });
+  synced('desktop-lyrics-color:save', async value => {
+    const saved = await ui.saveDesktopLyricsColor(value);
+    runtime.setDesktopLyricsColor(saved);
+    return saved;
+  });
+  synced('desktop-lyrics-opacity:save', async value => {
+    const saved = await ui.saveDesktopLyricsOpacity(value);
+    runtime.setDesktopLyricsOpacity(saved);
     return saved;
   });
 }

@@ -602,8 +602,8 @@ export const NeteasePage = memo(function NeteasePage({ search, active, enabled, 
     setManaging(true);
   }
   useEffect(() => {
-    onPlaylistChange(enabled && view && songs ? playable : null);
-  }, [enabled, Boolean(view), songs, playable, onPlaylistChange]);
+    onPlaylistChange(enabled && !managing && view && songs ? playable : null);
+  }, [enabled, managing, Boolean(view), songs, playable, onPlaylistChange]);
   const commands = view && <>
     <PlaylistAction label={playlist && shuffle ? '随机播放歌单' : showFullPlaylist ? '播放全部' : '播放当前页'}
       primary disabled={!songs?.tracks.length || !ready || busy || mutating} onClick={() => onPlay(playable)}>

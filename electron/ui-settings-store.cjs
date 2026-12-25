@@ -19,6 +19,8 @@ const lyricLayoutSchema = import('../shared/lyric-display.mjs');
 const lyricAppearanceSchema = import('../shared/lyric-appearance.mjs');
 const wallpaperThemeSchema = import('../shared/wallpaper-theme.mjs');
 const pageShortcutSchema = import('../shared/page-shortcuts.mjs');
+const bottomBarSchema = import('../shared/bottom-bar.mjs');
+const desktopLyricsSchema = import('../shared/desktop-lyrics.mjs');
 
 const taskbarPopupThemes = ['system', 'app', 'light', 'dark'];
 const trackHoverStyles = ['highlight', 'glide', 'sweep', 'bounce', 'off'];
@@ -68,7 +70,13 @@ function createUiSettingsStore(filePath) {
     inspiration: (await inspirationSchema).normalizeInspiration(null), accent: 'bilibili', fontScale: 1, fontFamily: '', pageScale: 1, webTheme: 'app', popupTiming: normalizePopupTiming(null),
     fontWeight: 400, pageFonts: (await fontSchema).normalizePageFonts(null),
     playlistSections: { ...(await playlistSectionSchema).defaultPlaylistSections },
-    downloadsDirectory: null, taskbarPopupTheme: 'system', taskbarHiddenPlaylists: [], playlistDisplay: normalizePlaylistDisplay(null), trackIndicators: normalizeTrackIndicators(null),
+    downloadsDirectory: null, taskbarPopupTheme: 'system', taskbarHiddenPlaylists: [], taskbarLyrics: false, desktopLyrics: false,
+    desktopLyricsScale: (await desktopLyricsSchema).defaultDesktopLyricsScale,
+    desktopLyricsLocked: (await desktopLyricsSchema).defaultDesktopLyricsLocked,
+    desktopLyricsLines: (await desktopLyricsSchema).defaultDesktopLyricsLines,
+    desktopLyricsColor: (await desktopLyricsSchema).defaultDesktopLyricsColor,
+    desktopLyricsOpacity: (await desktopLyricsSchema).defaultDesktopLyricsOpacity,
+    playlistDisplay: normalizePlaylistDisplay(null), trackIndicators: normalizeTrackIndicators(null),
     playlistIconButtons: false, neteaseFullPlaylist: false, shufflePlaylistTracks: false, selectOnTrackLocate: false, reorderAnimation: true,
     musicMotionStrength: (await progressMotionSchema).defaultMusicMotionStrength,
     lyricLayout: (await lyricLayoutSchema).defaultLyricLayout,
@@ -80,7 +88,8 @@ function createUiSettingsStore(filePath) {
     coverGlow: (await coverGlowSchema).normalizeCoverGlow(null),
     coverGlowStrength: (await coverGlowSchema).defaultGlowStrength,
     wheelControls: true, neteaseRefreshMinutes: 30, qqMusicRefreshMinutes: 30, qqMusicRefreshExplicit: false,
-    globalShortcuts: normalizeGlobalShortcuts(null), pageShortcuts: { ...(await pageShortcutSchema).defaultPageShortcuts } });
+    globalShortcuts: normalizeGlobalShortcuts(null), pageShortcuts: { ...(await pageShortcutSchema).defaultPageShortcuts },
+    bottomBarButtons: (await bottomBarSchema).normalizeBottomBarButtons(null), autoUpdate: false });
   async function read() {
     let contents;
     try { contents = await fs.readFile(filePath, 'utf8'); }
@@ -99,10 +108,19 @@ function createUiSettingsStore(filePath) {
         pageFonts: (await fontSchema).normalizePageFonts(value?.pageFonts),
         pageScale: (await pageShortcutSchema).normalizePageScale(value?.pageScale),
         pageShortcuts: (await pageShortcutSchema).normalizePageShortcuts(value?.pageShortcuts),
+        bottomBarButtons: (await bottomBarSchema).normalizeBottomBarButtons(value?.bottomBarButtons),
+        autoUpdate: value?.autoUpdate === true,
         webTheme: ['app', 'light', 'dark'].includes(value?.webTheme) ? value.webTheme : 'app',
         popupTiming: normalizePopupTiming(value?.popupTiming),
         taskbarPopupTheme: taskbarPopupThemes.includes(value?.taskbarPopupTheme) ? value.taskbarPopupTheme : 'system',
         taskbarHiddenPlaylists: normalizeTaskbarHiddenPlaylists(value?.taskbarHiddenPlaylists),
+        taskbarLyrics: value?.taskbarLyrics === true,
+        desktopLyrics: value?.desktopLyrics === true,
+        desktopLyricsScale: (await desktopLyricsSchema).normalizeDesktopLyricsScale(value?.desktopLyricsScale),
+        desktopLyricsLocked: value?.desktopLyricsLocked !== false,
+        desktopLyricsLines: (await desktopLyricsSchema).normalizeDesktopLyricsLines(value?.desktopLyricsLines),
+        desktopLyricsColor: (await desktopLyricsSchema).normalizeDesktopLyricsColor(value?.desktopLyricsColor),
+        desktopLyricsOpacity: (await desktopLyricsSchema).normalizeDesktopLyricsOpacity(value?.desktopLyricsOpacity),
         playlistDisplay: normalizePlaylistDisplay(value?.playlistDisplay),
         playlistSections: (await playlistSectionSchema).normalizePlaylistSections(value?.playlistSections),
         playlistIconButtons: value?.playlistIconButtons === true,
@@ -163,9 +181,9 @@ function createUiSettingsStore(filePath) {
     // Called only with the explicitly validated cross-device preference allowlist.
     saveSynced(patch) {
       const allowed = ['neteaseQuality', 'qqMusicQuality', 'downloadFormat', 'coverPresentation', 'inspiration', 'accent', 'fontScale', 'fontFamily', 'fontWeight', 'pageFonts', 'pageScale', 'webTheme', 'popupTiming', 'playlistDisplay', 'trackIndicators',
-        'selectOnTrackLocate', 'reorderAnimation', 'neteaseRefreshMinutes', 'qqMusicRefreshMinutes', 'globalShortcuts', 'pageShortcuts', 'playlistIconButtons',
+        'selectOnTrackLocate', 'reorderAnimation', 'neteaseRefreshMinutes', 'qqMusicRefreshMinutes', 'globalShortcuts', 'pageShortcuts', 'bottomBarButtons', 'autoUpdate', 'playlistIconButtons',
         'neteaseFullPlaylist', 'shufflePlaylistTracks', 'trackHoverStyle', 'recentPlaylistsFirst', 'skipUnavailable', 'wheelControls', 'lyricLayout', 'lyricAppearance', 'wallpaperTheme',
-        'taskbarPopupTheme', 'taskbarHiddenPlaylists', 'shufflePrevious', 'vinylRotation', 'musicMotionStrength', 'vinylThickness', 'vinylEffect', 'progressMotion', 'playlistScrollbar', 'trackDividers', 'coverGlow', 'coverGlowStrength', 'playlistSections', 'studyVoices'];
+        'taskbarPopupTheme', 'taskbarHiddenPlaylists', 'taskbarLyrics', 'desktopLyrics', 'desktopLyricsScale', 'desktopLyricsLocked', 'desktopLyricsLines', 'desktopLyricsColor', 'desktopLyricsOpacity', 'shufflePrevious', 'vinylRotation', 'musicMotionStrength', 'vinylThickness', 'vinylEffect', 'progressMotion', 'playlistScrollbar', 'trackDividers', 'coverGlow', 'coverGlowStrength', 'playlistSections', 'studyVoices'];
       return save(Object.fromEntries(allowed.filter(key => Object.hasOwn(patch, key)).map(key => [key, patch[key]])));
     },
     async loadGlobalShortcuts() {
@@ -230,6 +248,10 @@ function createUiSettingsStore(filePath) {
       if (!isPageShortcuts(value)) throw new Error('无效的页面快捷键');
       return (await save({ pageShortcuts: normalizePageShortcuts(value) })).pageShortcuts;
     },
+    async saveAutoUpdate(value) {
+      if (typeof value !== 'boolean') throw new Error('无效的更新方式');
+      return (await save({ autoUpdate: value })).autoUpdate;
+    },
     async loadWebTheme() {
       await pending;
       return (await read()).webTheme;
@@ -262,6 +284,50 @@ function createUiSettingsStore(filePath) {
         return Promise.reject(new Error('无效的悬浮窗歌单设置'));
       }
       return save({ taskbarHiddenPlaylists: normalizeTaskbarHiddenPlaylists(value) }).then(settings => settings.taskbarHiddenPlaylists);
+    },
+    async loadTaskbarLyrics() {
+      await pending;
+      return (await read()).taskbarLyrics;
+    },
+    saveTaskbarLyrics(value) {
+      if (typeof value !== 'boolean') return Promise.reject(new Error('无效的任务栏歌词设置'));
+      return save({ taskbarLyrics: value }).then(settings => settings.taskbarLyrics);
+    },
+    async loadDesktopLyrics() {
+      await pending;
+      return (await read()).desktopLyrics;
+    },
+    saveDesktopLyrics(value) {
+      if (typeof value !== 'boolean') return Promise.reject(new Error('无效的桌面歌词设置'));
+      return save({ desktopLyrics: value }).then(settings => settings.desktopLyrics);
+    },
+    async loadDesktopLyricsScale() {
+      await pending;
+      return (await read()).desktopLyricsScale;
+    },
+    async saveDesktopLyricsScale(value) {
+      const { isDesktopLyricsScale, normalizeDesktopLyricsScale } = await desktopLyricsSchema;
+      if (!isDesktopLyricsScale(value)) throw new Error('无效的桌面歌词大小');
+      return (await save({ desktopLyricsScale: normalizeDesktopLyricsScale(value) })).desktopLyricsScale;
+    },
+    saveDesktopLyricsLocked(value) {
+      if (typeof value !== 'boolean') return Promise.reject(new Error('无效的桌面歌词锁定设置'));
+      return save({ desktopLyricsLocked: value }).then(settings => settings.desktopLyricsLocked);
+    },
+    async saveDesktopLyricsLines(value) {
+      const { isDesktopLyricsLines, normalizeDesktopLyricsLines } = await desktopLyricsSchema;
+      if (!isDesktopLyricsLines(value)) throw new Error('无效的桌面歌词行数设置');
+      return (await save({ desktopLyricsLines: normalizeDesktopLyricsLines(value) })).desktopLyricsLines;
+    },
+    async saveDesktopLyricsColor(value) {
+      const { isDesktopLyricsColor, normalizeDesktopLyricsColor } = await desktopLyricsSchema;
+      if (!isDesktopLyricsColor(value)) throw new Error('无效的桌面歌词颜色');
+      return (await save({ desktopLyricsColor: normalizeDesktopLyricsColor(value) })).desktopLyricsColor;
+    },
+    async saveDesktopLyricsOpacity(value) {
+      const { isDesktopLyricsOpacity, normalizeDesktopLyricsOpacity } = await desktopLyricsSchema;
+      if (!isDesktopLyricsOpacity(value)) throw new Error('无效的桌面歌词透明度');
+      return (await save({ desktopLyricsOpacity: normalizeDesktopLyricsOpacity(value) })).desktopLyricsOpacity;
     },
     async loadDownloadsDirectory() {
       await pending;
@@ -343,6 +409,17 @@ function createUiSettingsStore(filePath) {
         throw new Error('无效的封面光晕设置');
       }
       return (await save({ coverGlow: normalizeCoverGlow(value) })).coverGlow;
+    },
+    async saveBottomBarButtons(value, base) {
+      const { bottomBarButtonIds, normalizeBottomBarButtons } = await bottomBarSchema;
+      if (!bottomBarButtonIds.every(id => typeof value?.[id] === 'boolean')) {
+        throw new Error('无效的底栏按钮设置');
+      }
+      const next = normalizeBottomBarButtons(value);
+      return (await save(({ bottomBarButtons }) => ({
+        bottomBarButtons: Object.fromEntries(bottomBarButtonIds.map(id =>
+          [id, base?.[id] === next[id] ? bottomBarButtons[id] : next[id]])),
+      }))).bottomBarButtons;
     },
     async saveNeteaseQuality(value) {
       return (await save({ neteaseQuality: (await musicQualitySchema).neteaseQuality(value) })).neteaseQuality;

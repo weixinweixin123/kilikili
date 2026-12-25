@@ -2,15 +2,18 @@ const { app, BrowserWindow, session, ipcMain, nativeTheme, systemPreferences, na
 const path = require('node:path');
 const { createGlobalShortcutController } = require('./global-shortcuts.cjs');
 const { createTaskbarController } = require('./taskbar.cjs');
+const { createDesktopLyricsController } = require('./desktop-lyrics.cjs');
 const { createTaskbarPopup, popupPartition } = require('./taskbar-popup.cjs');
 const { createTaskbarHoverProbe } = require('./taskbar-hover-native.cjs');
 const { createPopupOrderApi } = require('./taskbar-popup-order.cjs');
 const { getTaskbarTheme } = require('./windows-theme.cjs');
 
 async function setupTaskbar({
-  send, mainWindow, sourceStateGate, appUrl, qqMusic, uiSettingsStore, popupLayoutStore, netease, trusted,
-  startupUi, popupLayout, taskbarTheme, preview, popupTheme, getAudioFrame,
+  send, mainWindow, sourceStateGate, appUrl, qqMusic, uiSettingsStore, popupLayoutStore, desktopLyricsLayoutStore, netease, trusted,
+  startupUi, popupLayout, desktopLyricsLayout, taskbarTheme, preview, popupTheme, getAudioFrame,
 }) {
+  const loadLyrics = songId => songId.startsWith('qqmusic:') ? qqMusic.lyrics('https://y.qq.com/n/ryqq/songDetail/' + songId.slice(8))
+    : netease.lyrics(`kilikili-netease:${songId}`);
   const taskbarPopup = createTaskbarPopup({
     host: mainWindow, BrowserWindow, screen, preview,
     motionEnabled: () => {
@@ -27,13 +30,18 @@ async function setupTaskbar({
     saveLayout: popupLayoutStore.save,
     dispatch: request => send('taskbar:request', request),
     onPlaylistWidget: open => send('taskbar:playlist-widget', open),
-    loadLyrics: songId => songId.startsWith('qqmusic:') ? qqMusic.lyrics('https://y.qq.com/n/ryqq/songDetail/' + songId.slice(8))
-      : netease.lyrics(`kilikili-netease:${songId}`),
+    loadLyrics,
     getAudioFrame,
   });
   session.fromPartition(popupPartition).setDisplayMediaRequestHandler((request, callback) =>
     taskbarPopup.grantSpectrum(request, callback));
   taskbarPopup.prepare();
+  const desktopLyrics = createDesktopLyricsController({
+    BrowserWindow, screen, host: mainWindow, appUrl,
+    preload: path.join(__dirname, 'desktop-lyrics-preload.cjs'),
+    enabled: startupUi?.desktopLyrics === true, scale: startupUi?.desktopLyricsScale, layout: desktopLyricsLayout,
+    saveLayout: desktopLyricsLayoutStore?.save, settings: startupUi, platform: process.platform, loadLyrics,
+  });
   const taskbar = createTaskbarController(mainWindow, {
     preview,
     icons: Object.fromEntries(['light', 'dark'].map(theme => [theme, Object.fromEntries(
@@ -42,6 +50,8 @@ async function setupTaskbar({
     )])),
     dispatch: action => send('taskbar:action', action),
     dark: taskbarTheme === 'dark',
+    taskbarLyrics: startupUi?.taskbarLyrics === true,
+    loadLyrics,
   });
   const shortcuts = createGlobalShortcutController({
     api: globalShortcut,
@@ -61,15 +71,15 @@ async function setupTaskbar({
   };
   nativeTheme.on('updated', updateTaskbarTheme);
   mainWindow.on('closed', () => nativeTheme.removeListener('updated', updateTaskbarTheme));
-  const resetTaskbar = () => { sourceStateGate.reset(); taskbar.reset(); taskbarPopup.reset(); };
+  const resetTaskbar = () => { sourceStateGate.reset(); taskbar.reset(); taskbarPopup.reset(); desktopLyrics.reset(); };
   mainWindow.webContents.on('did-start-loading', resetTaskbar);
   mainWindow.webContents.on('render-process-gone', resetTaskbar);
-  mainWindow.on('closed', () => { taskbar.dispose(); taskbarPopup.dispose(); });
+  mainWindow.on('closed', () => { taskbar.dispose(); taskbarPopup.dispose(); desktopLyrics.dispose(); });
   ipcMain.on('taskbar:state', (event, state) => {
-    if (trusted(event)) { taskbar.update(state); taskbarPopup.update(state); }
+    if (trusted(event)) { taskbar.update(state); taskbarPopup.update(state); desktopLyrics.update(state); }
   });
   ipcMain.on('taskbar:time', (event, sourceKey, time) => {
-    if (trusted(event)) taskbarPopup.updateTime(sourceKey, time);
+    if (trusted(event)) { taskbar.updateTime(sourceKey, time); taskbarPopup.updateTime(sourceKey, time); desktopLyrics.updateTime(sourceKey, time); }
   });
   ipcMain.on('taskbar:acknowledge', (event, id, success) => {
     if (trusted(event) && typeof id === 'string') taskbarPopup.acknowledge(id, success);
@@ -95,6 +105,10 @@ async function setupTaskbar({
   ipcMain.handle('taskbar-popup:widget', (event, value) =>
     taskbarPopup.isTrusted(event) && taskbarPopup.setWidget(value));
   ipcMain.handle('taskbar-popup:lyrics', (event, sourceKey, songId) => taskbarPopup.requestLyrics(event, sourceKey, songId));
+  ipcMain.handle('desktop-lyrics:bounds', (event, bounds) => {
+    if (!desktopLyrics.isTrusted(event)) return false;
+    return desktopLyrics.setBounds(bounds);
+  });
   ipcMain.on('taskbar-popup:levels', (event, sourceKey, levels) => {
     if (taskbarPopup.acceptsProgress(event, sourceKey, levels)) send('progress:levels', { sourceKey, levels });
   });
@@ -108,7 +122,7 @@ async function setupTaskbar({
     if (taskbarPopup.isTrusted(event)) openMainFromPopup();
   });
 
-  return { taskbar, taskbarPopup, shortcuts };
+  return { taskbar, taskbarPopup, desktopLyrics, shortcuts };
 }
 
 module.exports = { setupTaskbar };

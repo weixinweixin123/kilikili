@@ -14,6 +14,7 @@ export type LibraryDialog =
   | { type: 'rename'; playlist: Playlist }
   | { type: 'rename-track'; track: VideoTrack }
   | { type: 'rename-artist'; track: VideoTrack }
+  | { type: 'accompaniment'; track: VideoTrack }
   | { type: 'delete'; playlist: Playlist }
   | { type: 'cleanup'; playlist: Playlist }
   | { type: 'cloud-cleanup'; provider?: 'qqmusic'; account: string; id: string; name: string }
@@ -29,7 +30,7 @@ export type LibraryDialog =
   | { type: 'cloud-add'; account: string; id: string; name: string; provider?: 'qqmusic' };
 
 interface DialogProps {
-  dialog: Exclude<LibraryDialog, { type: 'cleanup' | 'cloud-cleanup' | 'bindings' | 'bind-online-playlist' }>;
+  dialog: Exclude<LibraryDialog, { type: 'cleanup' | 'cloud-cleanup' | 'bindings' | 'bind-online-playlist' | 'accompaniment' }>;
   playlists: Playlist[];
   onClose(): void;
   onCreate(name: string): void;

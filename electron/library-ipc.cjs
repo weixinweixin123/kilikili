@@ -3,6 +3,7 @@ const path = require('node:path');
 const { readJson: readLibraryJson, writeJson: writeLibraryJson } = require('./library-sync.cjs');
 const { checkedConfig: checkedBaiduConfig } = require('./baidu-drive.cjs');
 const { authorizeBaidu } = require('./baidu-oauth.cjs');
+const { localAudioExtensions } = require('./local-media.cjs');
 
 function registerLibraryIpc({
   handle, mainWindow, localAudioFiles, localAudioId, baiduDrive, librarySync, indexLocalAudio,
@@ -82,7 +83,7 @@ function registerLibraryIpc({
     const result = await dialog.showOpenDialog(mainWindow, {
       title: '导入本地歌曲',
       properties: ['openFile', 'multiSelections'],
-      filters: [{ name: '音频文件', extensions: ['mp3', 'wav', 'm4a', 'aac', 'ogg', 'opus', 'flac'] }],
+      filters: [{ name: '音频文件', extensions: localAudioExtensions }],
     });
     if (result.canceled) return [];
     return result.filePaths.map(filePath => {

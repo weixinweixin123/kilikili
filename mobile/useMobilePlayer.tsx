@@ -278,7 +278,7 @@ export function useMobilePlayer(
         </div>
       </div>
     </section>}
-    {playerOpen && track && trimOpen && duration > 0 && <SongTrimDialog title={track.title} duration={duration} initial={trim}
+    {playerOpen && track && trimOpen && duration > 0 && <SongTrimDialog track={track} originalDuration={duration} initial={trim}
       onClose={() => setTrimOpen(false)} onSave={async value => { sync.save(track.url, value, trimAlias); }} />}
     <audio ref={audio} preload="none" onPlay={() => { setPlaying(true); listened.current.at = 0; }}
       onPlaying={event => {

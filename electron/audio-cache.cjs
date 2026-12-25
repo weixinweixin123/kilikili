@@ -1,4 +1,5 @@
 const fs = require('node:fs/promises');
+const { constants } = require('node:fs');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
 const { readJson, writeJson } = require('./library-sync.cjs');
@@ -114,22 +115,35 @@ function createAudioCache({ directory, canonicalVideoUrl, transfer, acceptsLegac
       }
     })();
   }
+  async function cachedFileFor(url) {
+    if (!url || disposed) return null;
+    const entry = entries.get(url);
+    if (!entry || entry.discard) return null;
+    const cachedFile = file(url, entry.legacyVideo);
+    const stat = await fs.lstat(cachedFile).catch(() => null);
+    if (stat?.isFile() && stat.size === entry.bytes) return cachedFile;
+    entries.delete(url);
+    await save();
+    return null;
+  }
   return {
     async acquire(input) {
       const url = canonicalVideoUrl(input);
       return serial(async () => {
-        if (!url || disposed) return null;
-        const entry = entries.get(url);
-        const cachedFile = entry && file(url, entry.legacyVideo);
-        const stat = cachedFile && await fs.lstat(cachedFile).catch(() => null);
-        if (!entry || entry.discard || !stat?.isFile() || stat.size !== entry.bytes) {
-          if (entry && !entry.discard) { entries.delete(url); await save(); }
-          return null;
-        }
+        const cachedFile = await cachedFileFor(url);
+        if (!cachedFile) return null;
         pinned = url;
-        entry.used = now();
+        entries.get(url).used = now();
         await save();
         return cachedFile;
+      });
+    },
+    copy(input, destination) {
+      return serial(async () => {
+        const cachedFile = await cachedFileFor(canonicalVideoUrl(input));
+        if (!cachedFile) return null;
+        await fs.copyFile(cachedFile, destination, constants.COPYFILE_EXCL);
+        return path.extname(cachedFile);
       });
     },
     async release() {

@@ -395,7 +395,7 @@ try {
   await remoteRow(1).waitFor();
   assert.equal(await calls('playlist_detail'), beforeCachedReturn, 'sidebar switches reuse cached songs');
   await nav('我喜欢的').click();
-  assert.equal(await button('灵感模式').isDisabled(), true, 'empty ordinary playlist disables inspiration');
+  assert.equal(await button('灵感模式').count(), 0, 'empty ordinary playlist hides inspiration');
   await collection(99).click();
   await remoteRow(1).waitFor();
   await page.locator('.netease-page').evaluate(node => { node.scrollTop = 300; });
@@ -579,7 +579,7 @@ try {
   await page.keyboard.press('Escape');
   assert.equal(await button('网易云评论').isVisible(), true);
   assert.equal(await button('B站评论').count(), 0);
-  assert.equal(await button('屏幕全屏').isDisabled(), true);
+  assert.equal(await button('屏幕全屏').count(), 0);
   await remoteRow(1035).hover();
   await button('下一首播放：网易歌曲 1035').click();
   await button('下一首').click();
@@ -716,7 +716,7 @@ try {
   await page.getByText('尚未登录网易云', { exact: true }).waitFor();
   await page.waitForTimeout(1300);
   assert.equal(await page.locator('.netease-tracks').count(), 0, 'late private response cannot reappear after logout');
-  assert.equal(await button('灵感模式').isDisabled(), true, 'logout clears private inspiration candidates');
+  assert.equal(await button('灵感模式').count(), 0, 'logout clears private inspiration candidates');
   const afterLogout = await calls('playlist_detail');
   await assert.rejects(readFile(path.join(profile, 'netease-auth.json')), /ENOENT/);
   await button('扫码登录').click();

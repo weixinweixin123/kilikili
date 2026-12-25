@@ -1,10 +1,14 @@
 import { WheelInput } from './WheelInput';
 import { useEffect, useRef, useState } from 'react';
-import { Clock3, Monitor, Moon, PanelTop, Sun } from 'lucide-react';
+import { Clock3, Monitor, Moon, PanelTop, RotateCcw, Sun } from 'lucide-react';
 import { qqMusicPlaylistId } from '../shared/qqmusic.mjs';
 import { defaultPopupTiming } from '../shared/taskbar-hover.mjs';
 import type { PopupTiming, TaskbarPlaylist, TaskbarPopupTheme } from './types';
 import { SettingsGroup, SettingsRow } from './SettingsSearch';
+import { desktopLyricsOpacityMax, desktopLyricsOpacityMin, desktopLyricsOpacityStep, desktopLyricsScaleMax,
+  desktopLyricsScaleMin, desktopLyricsScaleStep, defaultDesktopLyricsColor, defaultDesktopLyricsOpacity, defaultDesktopLyricsScale,
+  normalizeDesktopLyricsColor, normalizeDesktopLyricsLines, normalizeDesktopLyricsOpacity } from '../shared/desktop-lyrics.mjs';
+import type { StartupSettings } from './types';
 
 const bridge = window.shengban;
 const popupThemes = [
@@ -14,7 +18,25 @@ const popupThemes = [
   { value: 'dark', label: '深色', icon: Moon },
 ] as const;
 
-export function TaskbarPopupSettings({ playlists }: { playlists: TaskbarPlaylist[] }) {
+export function TaskbarPopupSettings({ playlists, taskbarLyrics, onTaskbarLyricsChange, desktopLyrics, onDesktopLyricsChange,
+  desktopLyricsScale, onDesktopLyricsScaleChange, desktopLyricsLocked, onDesktopLyricsLockedChange, desktopLyricsLines,
+  onDesktopLyricsLinesChange, desktopLyricsColor, onDesktopLyricsColorChange, desktopLyricsOpacity, onDesktopLyricsOpacityChange }: {
+  playlists: TaskbarPlaylist[];
+  taskbarLyrics: boolean;
+  onTaskbarLyricsChange(value: boolean): void;
+  desktopLyrics: boolean;
+  onDesktopLyricsChange(value: boolean): void;
+  desktopLyricsScale: number;
+  onDesktopLyricsScaleChange(value: number): void;
+  desktopLyricsLocked: boolean;
+  onDesktopLyricsLockedChange(value: boolean): void;
+  desktopLyricsLines: StartupSettings['desktopLyricsLines'];
+  onDesktopLyricsLinesChange(value: StartupSettings['desktopLyricsLines']): void;
+  desktopLyricsColor: string;
+  onDesktopLyricsColorChange(value: string): void;
+  desktopLyricsOpacity: number;
+  onDesktopLyricsOpacityChange(value: number): void;
+}) {
   const [timing, setTiming] = useState<PopupTiming>(defaultPopupTiming);
   const [ready, setReady] = useState(false);
   const [error, setError] = useState('');
@@ -64,6 +86,62 @@ export function TaskbarPopupSettings({ playlists }: { playlists: TaskbarPlaylist
       <div className="settings-label"><strong>启用任务栏悬浮窗</strong></div>
       <button className={`toggle ${timing.enabled ? 'on' : ''}`} role="switch" aria-label="启用任务栏悬浮窗"
         aria-checked={timing.enabled} disabled={!ready} onClick={() => change('enabled', !timing.enabled)}><span /></button>
+    </SettingsRow>
+    <SettingsRow searchText="任务栏歌词 Windows 原生任务栏 歌词显示 任务栏按钮文字 显示标签">
+      <div className="settings-label"><strong>任务栏歌词</strong><span>把当前歌词显示在 Windows 任务栏按钮文字中，需要系统任务栏启用显示标签。</span></div>
+      <button className={`toggle ${taskbarLyrics ? 'on' : ''}`} role="switch" aria-label="任务栏歌词"
+        aria-checked={taskbarLyrics} onClick={() => onTaskbarLyricsChange(!taskbarLyrics)}><span /></button>
+    </SettingsRow>
+    <SettingsRow searchText="桌面歌词 歌词桌面显示 透明歌词窗口 当前歌词 桌面悬浮歌词">
+      <div className="settings-label"><strong>桌面歌词</strong><span>在桌面显示当前歌词，锁定后像壁纸一样不会被选中。</span></div>
+      <button className={`toggle ${desktopLyrics ? 'on' : ''}`} role="switch" aria-label="桌面歌词"
+        aria-checked={desktopLyrics} onClick={() => onDesktopLyricsChange(!desktopLyrics)}><span /></button>
+    </SettingsRow>
+    <SettingsRow searchText="锁定桌面歌词 解锁桌面歌词 壁纸模式 穿透鼠标 拖动 放大 缩小">
+      <div className="settings-label"><strong>锁定桌面歌词</strong><span>{desktopLyricsLocked ? '锁定后不会拦截鼠标，也不能拖动或缩放。' : '解锁后可以直接拖动窗口并从边缘调整大小。'}</span></div>
+      <button className={`toggle ${desktopLyricsLocked ? 'on' : ''}`} role="switch" aria-label="锁定桌面歌词"
+        aria-checked={desktopLyricsLocked} onClick={() => onDesktopLyricsLockedChange(!desktopLyricsLocked)}><span /></button>
+    </SettingsRow>
+    <SettingsRow searchText="桌面歌词字号 字体大小 横向缩放 字号 尺寸">
+      <div className="settings-label"><strong>桌面歌词字号</strong><span>只调整文字大小，窗口的位置和面积在解锁后直接拖动。</span></div>
+      <div className="settings-font-size settings-popup-delay">
+        <WheelInput aria-label="桌面歌词字号" type="range" min={desktopLyricsScaleMin} max={desktopLyricsScaleMax}
+          step={desktopLyricsScaleStep} value={desktopLyricsScale} aria-valuetext={`${Math.round(desktopLyricsScale * 100)}%`} disabled={!desktopLyrics}
+          onValueChange={onDesktopLyricsScaleChange} />
+        <output>{Math.round(desktopLyricsScale * 100)}%</output>
+        <button type="button" className="icon-button" title={`恢复默认桌面歌词字号（${Math.round(defaultDesktopLyricsScale * 100)}%）`}
+          aria-label="恢复默认桌面歌词字号" disabled={!desktopLyrics || desktopLyricsScale === defaultDesktopLyricsScale}
+          onClick={() => onDesktopLyricsScaleChange(defaultDesktopLyricsScale)}><RotateCcw size={14} /></button>
+      </div>
+    </SettingsRow>
+    <SettingsRow searchText="桌面歌词显示行数 一句 两句 多句 上一句 当前歌词">
+      <div className="settings-label"><strong>桌面歌词显示行数</strong><span>单句更像网易云，两句保留上一句，多句显示当前歌词周围的内容。</span></div>
+      <div className="settings-segmented settings-desktop-lyrics-lines" role="group" aria-label="桌面歌词显示行数">
+        {([
+          ['one', '一句'], ['two', '两句'], ['multi', '多句'],
+        ] as const).map(([value, label]) => <button key={value} type="button" aria-pressed={desktopLyricsLines === value}
+          className={desktopLyricsLines === value ? 'active' : ''} onClick={() => onDesktopLyricsLinesChange(normalizeDesktopLyricsLines(value))}>{label}</button>)}
+      </div>
+    </SettingsRow>
+    <SettingsRow searchText="桌面歌词颜色 文字颜色 歌词透明度 透明度">
+      <div className="settings-label"><strong>桌面歌词颜色与透明度</strong><span>调节歌词主色和整体透明度，背景仍保持独立的沉浸效果。</span></div>
+      <div className="settings-desktop-lyrics-visuals">
+        <label className="settings-color-control" title="桌面歌词颜色">
+          <input type="color" aria-label="桌面歌词颜色" value={normalizeDesktopLyricsColor(desktopLyricsColor)}
+            onChange={event => onDesktopLyricsColorChange(normalizeDesktopLyricsColor(event.target.value))} />
+          <span>{normalizeDesktopLyricsColor(desktopLyricsColor).toUpperCase()}</span>
+        </label>
+        <div className="settings-font-size settings-desktop-lyrics-opacity">
+          <WheelInput aria-label="桌面歌词透明度" type="range" min={desktopLyricsOpacityMin} max={desktopLyricsOpacityMax}
+            step={desktopLyricsOpacityStep} value={desktopLyricsOpacity} aria-valuetext={`${desktopLyricsOpacity}%`}
+            onValueChange={value => onDesktopLyricsOpacityChange(normalizeDesktopLyricsOpacity(value))} />
+          <output>{desktopLyricsOpacity}%</output>
+          <button type="button" className="icon-button" title={`恢复默认桌面歌词颜色与透明度`}
+            aria-label="恢复默认桌面歌词颜色与透明度"
+            disabled={desktopLyricsColor === defaultDesktopLyricsColor && desktopLyricsOpacity === defaultDesktopLyricsOpacity}
+            onClick={() => { onDesktopLyricsColorChange(defaultDesktopLyricsColor); onDesktopLyricsOpacityChange(defaultDesktopLyricsOpacity); }}><RotateCcw size={14} /></button>
+        </div>
+      </div>
     </SettingsRow>
     <SettingsRow className="settings-popup-theme" searchText="悬浮窗主题 外观 颜色 跟随系统 跟随应用 浅色 深色 黑色 白色 夜间模式">
       <TaskbarThemeSetting />

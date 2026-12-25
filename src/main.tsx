@@ -14,6 +14,11 @@ async function mount() {
     root.render(<React.StrictMode><TaskbarPopup /></React.StrictMode>);
     return;
   }
+  if (window.kilikiliDesktopLyrics) {
+    const { DesktopLyrics } = await import('./DesktopLyrics');
+    root.render(<React.StrictMode><DesktopLyrics /></React.StrictMode>);
+    return;
+  }
 
   const [{ settings, notice }, { App }] = await Promise.all([loadStartupSettings(), import('./App')]);
   const documentRoot = document.documentElement;

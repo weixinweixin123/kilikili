@@ -158,7 +158,8 @@ try {
     }
     const modes = document.querySelector('.display-modes').getBoundingClientRect();
     const controls = document.querySelector('.playback-buttons').getBoundingClientRect();
-    if (modes.left < controls.right - 1) throw new Error('footer controls overlap');
+    if (modes.left < controls.right - 1 && controls.left < modes.right - 1 &&
+        modes.top < controls.bottom - 1 && controls.top < modes.bottom - 1) throw new Error('footer controls overlap');
     return { width: rect.width, scrolls: panel.querySelector('.comments-list').scrollHeight > panel.querySelector('.comments-list').clientHeight };
   });
   assert.ok((await checkLayout()).width > 300);

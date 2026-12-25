@@ -175,7 +175,7 @@ try {
   await page.waitForTimeout(1200);
   assert.equal(await page.locator('.netease-collection').count(), 0);
   assert.equal(await page.locator('.netease-tracks').count(), 0);
-  assert.equal(await button('灵感模式').isDisabled(), true);
+  assert.equal(await button('灵感模式').count(), 0);
   assert.deepEqual(await page.evaluate(() => window.shengban.loadLibrary()), beforeLibrary);
   await enter();
   await app.evaluate(() => { globalThis.accountQA.navError = true; });

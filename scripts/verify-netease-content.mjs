@@ -150,7 +150,7 @@ verification: try {
     assert.equal(await nativeFullscreen(), value, 'native fullscreen matches lyrics mode');
   };
   const modeNames = { page: '普通歌词模式', stage: '歌词铺满（保留操作区）', screen: '歌词屏幕全屏' };
-  const displayModes = page.getByRole('group', { name: '显示模式', exact: true });
+  const displayModes = page.getByRole('group', { name: '底栏操作', exact: true });
   const lyricMode = async mode => {
     const control = displayModes.getByRole('button', { name: modeNames[mode], exact: true });
     assert.equal(await button(modeNames[mode]).count(), 1, 'lyrics uses a single shared display control per mode');
@@ -379,15 +379,15 @@ verification: try {
     await lyricMode('screen');
     await button('关闭歌词').click();
     await waitNativeFullscreen(false);
-    assert.equal(await displayModes.getByRole('button', { name: '网页模式', exact: true }).isVisible(), true,
-      'closing lyrics restores the same shared video controls');
+    assert.equal(await displayModes.getByRole('button', { name: '网页模式', exact: true }).count(), 0,
+      'returning to a song list hides video controls');
     assert.deepEqual(errors, []);
     console.log(JSON.stringify({ result: 'passed', packaged, checks: [
       'lyrics uses the shared bottom-right ordinary/fill/fullscreen controls only',
       'no duplicate header controls; exactly one active mode; controls stay visible in fullscreen',
       'light/dark modes preserve the playing source without restart',
       'Escape steps screen to filled to ordinary and updates shared buttons',
-      'closing fullscreen lyrics exits native fullscreen and restores video controls',
+      'closing fullscreen lyrics exits native fullscreen and hides presentation buttons on the song list',
     ], output }, null, 2));
     break verification;
   }
@@ -469,7 +469,7 @@ verification: try {
   assert.equal(await nativeFullscreen(), true, 'search Escape also takes priority over fullscreen');
   await button('更多操作').click();
   assert.deepEqual(await page.getByRole('menu', { name: '更多操作', exact: true }).getByRole('menuitem').allTextContents(),
-    ['歌词选项', '学唱模式', '裁剪歌曲', '打开文件位置']);
+    ['歌词选项', '学唱模式', '裁剪歌曲']);
   await page.keyboard.press('Escape');
   await button('加入歌单').click();
   await page.getByRole('dialog', { name: '加入歌单', exact: true }).waitFor();

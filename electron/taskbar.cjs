@@ -59,11 +59,33 @@ function normalizeTaskbarState(input) {
   };
 }
 
-function createTaskbarController(window, { icons, dispatch, preview, platform = process.platform, onError = console.error, dark = false }) {
+const lyricsTools = import('../shared/lyrics.mjs');
+
+function lyricLineAt(lines, time) {
+  let left = 0, right = lines.length;
+  while (left < right) {
+    const middle = (left + right) >>> 1;
+    if (lines[middle].time <= time) left = middle + 1;
+    else right = middle;
+  }
+  return left > 0 ? lines[left - 1] : null;
+}
+
+function taskbarLyricText(line) {
+  if (!line || typeof line.text !== 'string') return '';
+  return line.text.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/[\r\n]+/g, ' · ').trim().slice(0, 180);
+}
+
+function createTaskbarController(window, { icons, dispatch, preview, platform = process.platform, onError = console.error, dark = false,
+  taskbarLyrics = false, loadLyrics }) {
   let state = { ...emptyState };
   let applied = '';
   let disposed = false;
   let appearance = dark ? 'dark' : 'light';
+  let lyricsEnabled = taskbarLyrics === true;
+  let lyricLines = [];
+  let lyricKey = '';
+  let lyricRequest = 0;
   const currentIcons = () => icons[appearance] || icons;
   const enabled = action => action === 'toggle' ? !state.locked && state.available
     : (!state.locked || isPlayMode(state.playMode)) && (action === 'previous' ? state.canPrevious : state.canNext);
@@ -72,12 +94,51 @@ function createTaskbarController(window, { icons, dispatch, preview, platform = 
   };
   const actions = { previous: click('previous'), toggle: click('toggle'), next: click('next') };
 
+  const baseTitle = () => state.title ? `${state.title} - kilikili` : 'kilikili';
+  const displayTitle = () => lyricsEnabled ? taskbarLyricText(lyricLineAt(lyricLines, state.time)) || baseTitle() : baseTitle();
+  const currentLyricKey = () => state.available && state.sourceKey && state.lyricSongId
+    ? `${state.sourceKey}\n${state.lyricSongId}` : '';
+
+  async function loadTaskbarLyrics(key, songId, request) {
+    if (typeof loadLyrics !== 'function') return;
+    try {
+      const value = await loadLyrics(songId);
+      const source = value && typeof value === 'object' ? value : {};
+      const original = typeof source.original === 'string' ? source.original : '';
+      const translation = typeof source.translation === 'string' ? source.translation : '';
+      const romanized = typeof source.romanized === 'string' ? source.romanized : '';
+      const { prepareLyrics } = await lyricsTools;
+      const lines = prepareLyrics({ original, translation, romanized }).lines;
+      if (disposed || request !== lyricRequest || key !== currentLyricKey()) return;
+      lyricLines = lines;
+      apply(true);
+    } catch {
+      if (!disposed && request === lyricRequest && key === currentLyricKey()) apply(true);
+    }
+  }
+
+  function syncLyrics() {
+    const key = currentLyricKey();
+    if (!lyricsEnabled || !key || typeof loadLyrics !== 'function') {
+      lyricRequest++;
+      lyricKey = '';
+      lyricLines = [];
+      return;
+    }
+    if (key === lyricKey) return;
+    lyricKey = key;
+    lyricLines = [];
+    const request = ++lyricRequest;
+    void loadTaskbarLyrics(key, state.lyricSongId, request);
+  }
+
   function apply(force = false) {
     if (disposed || window.isDestroyed()) return;
-    const key = JSON.stringify([state.title, state.cover, state.playing, enabled('previous'), enabled('toggle'), enabled('next')]);
+    const taskbarTitle = displayTitle();
+    const title = baseTitle();
+    const key = JSON.stringify([title, taskbarTitle, state.cover, state.playing, enabled('previous'), enabled('toggle'), enabled('next')]);
     if (!force && key === applied) return;
-    const title = state.title ? `${state.title} - kilikili` : 'kilikili';
-    window.setTitle(title);
+    window.setTitle(taskbarTitle);
     if (platform !== 'win32') { applied = key; return; }
     try {
       preview?.update(state.available ? state.cover : '');
@@ -101,7 +162,28 @@ function createTaskbarController(window, { icons, dispatch, preview, platform = 
   window.on('ready-to-show', refresh);
   apply();
   return {
-    update(input) { state = normalizeTaskbarState(input); apply(); },
+    update(input) {
+      state = normalizeTaskbarState(input);
+      syncLyrics();
+      apply();
+    },
+    updateTime(sourceKey, time) {
+      if (!state.sourceKey || state.sourceKey !== sourceKey || !Number.isFinite(time)) return;
+      const next = Math.min(state.duration, Math.max(0, time));
+      if (state.time === next) return;
+      state.time = next;
+      apply();
+    },
+    setLyricsEnabled(value) {
+      const next = value === true;
+      if (next === lyricsEnabled) return;
+      lyricsEnabled = next;
+      lyricRequest++;
+      lyricKey = '';
+      lyricLines = [];
+      syncLyrics();
+      apply(true);
+    },
     setSystemTheme(theme) {
       if (theme !== 'light' && theme !== 'dark' || theme === appearance) return;
       appearance = theme;
@@ -110,11 +192,17 @@ function createTaskbarController(window, { icons, dispatch, preview, platform = 
     },
     reset(loading = false) {
       const { canPrevious, canNext, playMode } = state;
+      lyricRequest++;
+      lyricKey = '';
+      lyricLines = [];
       state = loading ? { ...emptyState, canPrevious, canNext, playMode, loading, locked: true } : { ...emptyState };
       apply();
     },
     dispose() {
       disposed = true;
+      lyricRequest++;
+      lyricKey = '';
+      lyricLines = [];
       preview?.dispose();
       window.removeListener('show', refresh);
       window.removeListener('ready-to-show', refresh);

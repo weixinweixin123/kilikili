@@ -9,6 +9,7 @@ const trimSchema = import('../shared/song-trim-sync.mjs');
 const categorySchema = import('../shared/sync-categories.mjs');
 const playbackSchema = import('../shared/playback-sync.mjs');
 const bindingSchema = import('../shared/binding-sync.mjs');
+const accompanimentSchema = import('../shared/accompaniment.mjs');
 const MAX_BYTES = 32 * 1024 * 1024;
 const MAX_SYNC_BYTES = 4 * MAX_BYTES;
 const FOLDER = 'kilikili-playlists';
@@ -52,7 +53,7 @@ async function writeJson(file, value) {
   finally { await fs.rm(temporary, { force: true }).catch(() => {}); }
 }
 
-function createLibrarySync({ filePath, store, cloud, settings, visibility, order, songTrimSync, studyStore, listeningSync, playback,
+function createLibrarySync({ filePath, store, cloud, settings, visibility, order, songTrimSync, studyStore, listeningSync, playback, accompanimentStore,
   qqMusicPreferences = {}, onQQMusicPreference = () => {},
   onOrder = () => {}, onLibrary = () => {}, onSyncedLibrary = () => {}, onVisibility = () => {}, onStatus = () => {},
   intervalMs = 30000, now = Date.now }) {
@@ -196,6 +197,12 @@ function createLibrarySync({ filePath, store, cloud, settings, visibility, order
       localDocument = bindings.withBindingRecords(localDocument,
         bindings.mergeBindingRecords(localDocument.playlistBindings ?? [], localBindings));
     }
+    const localAccompaniments = categories.playlists ? accompanimentStore?.syncSnapshot() : undefined;
+    const accompaniments = localAccompaniments && await accompanimentSchema;
+    if (accompaniments && localAccompaniments.length) {
+      localDocument = accompaniments.withAccompanimentRecords(localDocument,
+        accompaniments.mergeAccompanimentRecords(localDocument.songAccompaniments ?? [], localAccompaniments));
+    }
     let document = tools.mergeSyncDocuments(localDocument, peers);
     if (categories.study && studyStore) {
       const notes = await studyStore.merge(document.study);
@@ -250,6 +257,10 @@ function createLibrarySync({ filePath, store, cloud, settings, visibility, order
     }
     if (bindings && document.playlistBindings) {
       document = bindings.withBindingRecords(document, await bindingStore.apply(document.playlistBindings));
+      state.document = document;
+    }
+    if (accompaniments && document.songAccompaniments) {
+      document = accompaniments.withAccompanimentRecords(document, await accompanimentStore.applySync(document.songAccompaniments));
       state.document = document;
     }
     if (mergedSettings) {
@@ -361,6 +372,7 @@ function createLibrarySync({ filePath, store, cloud, settings, visibility, order
     status: async () => { await load(); return status(); },
     attachPlaylistBindingStore: value => { bindingStore = value; },
     playlistBindingsChanged: () => { if (state?.categories.playlists) later(1000); },
+    accompanimentsChanged: () => { if (state?.categories.playlists) later(1000); },
     loadSettings: () => serial(async () => (await settingsSchema).expandSettings(await settings.load())),
     songTrimsChanged: () => { if (state?.categories.trims) later(1000); },
     studyChanged: () => { if (state?.categories.study) later(1500); },

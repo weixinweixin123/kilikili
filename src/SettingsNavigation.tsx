@@ -7,6 +7,7 @@ const categories = [
   { label: '常规', id: 'settings-general-title' },
   { label: '外观', id: 'settings-appearance-title' },
   { label: '播放', id: 'settings-playback-title' },
+  { label: '底栏按钮', id: 'settings-bottom-bar-title' },
   { label: '歌单与歌曲', id: 'settings-playlist-display-title' },
   { label: '任务栏悬浮窗', id: 'settings-taskbar-popup-title' },
   { label: '快捷键', id: 'settings-page-shortcuts-title' },

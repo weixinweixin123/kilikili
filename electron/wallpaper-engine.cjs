@@ -1,10 +1,9 @@
 const { execFile } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
-const { createReadStream } = require('node:fs');
 const fs = require('node:fs/promises');
 const path = require('node:path');
-const { Readable } = require('node:stream');
 const { promisify } = require('node:util');
+const { serveLocalMedia } = require('./local-media.cjs');
 
 const SCHEME = 'kilikili-wallpaper';
 const installRetryMs = 60_000;
@@ -89,33 +88,6 @@ async function resolveWallpaper(file) {
   return preview ? { kind: 'preview', source: preview, title } : null;
 }
 
-function byteRange(header, size) {
-  if (!header) return { start: 0, end: size - 1 };
-  const range = /^bytes=(\d*)-(\d*)$/.exec(header);
-  if (!range || !range[1] && !range[2]) return null;
-  const [, first, last] = range;
-  const start = first ? Number(first) : Math.max(0, size - Number(last));
-  const end = first && last ? Math.min(size - 1, Number(last)) : size - 1;
-  return start <= end ? { start, end } : null;
-}
-
-async function serveWallpaper(request, asset) {
-  if (!asset || !['GET', 'HEAD'].includes(request.method)) return new Response(null, { status: 404 });
-  const info = await fs.stat(asset.file).catch(() => null);
-  if (!info?.isFile() || !info.size) return new Response(null, { status: 404 });
-
-  const range = request.headers.get('range');
-  const bytes = byteRange(range, info.size);
-  const headers = { 'Accept-Ranges': 'bytes', 'Cache-Control': 'no-store', 'Content-Type': asset.type, 'X-Content-Type-Options': 'nosniff' };
-  if (!bytes) return new Response(null, { status: 416, headers: { ...headers, 'Content-Range': `bytes */${info.size}` } });
-  if (range) headers['Content-Range'] = `bytes ${bytes.start}-${bytes.end}/${info.size}`;
-  headers['Content-Length'] = String(bytes.end - bytes.start + 1);
-  const stream = request.method === 'HEAD' ? null : Readable.toWeb(createReadStream(asset.file, { ...bytes, signal: request.signal }), {
-    strategy: { highWaterMark: 128 * 1024, size: chunk => chunk.byteLength },
-  });
-  return new Response(stream, { status: range ? 206 : 200, headers });
-}
-
 function createWallpaperEngine({ loadDirectory, exec = run, platform = process.platform, env = process.env }) {
   const systemTool = name => path.join(env.SystemRoot || 'C:\\Windows', 'System32', name);
   async function output(file, args) {
@@ -194,7 +166,7 @@ function createWallpaperEngine({ loadDirectory, exec = run, platform = process.p
       }).finally(() => { pending = undefined; });
       return pending;
     },
-    handle: request => serveWallpaper(request, media.get(request.url)),
+    handle: request => serveLocalMedia(request, media.get(request.url)),
   };
 }
 

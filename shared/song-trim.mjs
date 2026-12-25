@@ -10,7 +10,7 @@ export function normalizeSongTrim(value) {
 
 /** @param {SongTrim | null | undefined} trim @param {number} duration */
 export function songTrimRange(trim, duration) {
-  if (!trim || !Number.isFinite(duration) || duration - trim.head - trim.tail < 1) return null;
+  if (!trim || !Number.isFinite(duration) || duration - trim.head - trim.tail < 1 - 1e-8) return null;
   return { start: trim.head, end: duration - trim.tail };
 }
 
@@ -18,6 +18,8 @@ export function songTrimRange(trim, duration) {
 /** @param {HTMLMediaElement} media @param {{start: number, end: number}} range @param {() => void} [onCompletion] */
 export function bindSongTrim(media, range, onCompletion) {
   const { start, end } = range;
+  // Media timestamps can round to the adjacent microsecond after a seek.
+  const seekTolerance = 0.001;
   const page = location.href;
   const events = new AbortController();
   let timer;
@@ -29,8 +31,8 @@ export function bindSongTrim(media, range, onCompletion) {
   function enforce(event) {
     clearTimeout(timer);
     if (page !== location.href || !media.isConnected) { trim.dispose(); return; }
-    if (media.hasAttribute?.('data-kilikili-study-line')) return;
-    if (media.currentTime < start || (event?.type === 'play' && media.currentTime >= end)) {
+    if (media.seeking || media.hasAttribute?.('data-kilikili-study-line')) return;
+    if (media.currentTime < start - seekTolerance || (event?.type === 'play' && media.currentTime >= end)) {
       trim.completed = false;
       media.currentTime = start;
     }
@@ -44,7 +46,7 @@ export function bindSongTrim(media, range, onCompletion) {
         return;
       }
     }
-    if (media.currentTime > end) media.currentTime = end;
+    if (media.currentTime > end + seekTolerance) media.currentTime = end;
     if (media.currentTime < end) trim.completed = false;
     if (!media.paused && !media.seeking) {
       const delay = (end - media.currentTime) * 1000 / (media.playbackRate || 1);

@@ -6,6 +6,7 @@ import { normalizeCoverGlow } from '../shared/cover-glow.mjs';
 import { defaultLyricAppearance } from '../shared/lyric-appearance.mjs';
 import { defaultWallpaperTheme } from '../shared/wallpaper-theme.mjs';
 import { defaultPageShortcuts } from '../shared/page-shortcuts.mjs';
+import { normalizeBottomBarButtons } from '../shared/bottom-bar.mjs';
 
 test('desktop startup reads interface settings once and sends only the renderer preferences', async () => {
   const handlers = new Map();
@@ -23,6 +24,7 @@ test('desktop startup reads interface settings once and sends only the renderer 
     lyricAppearance: { ...defaultLyricAppearance, style: 'custom', blur: 11 },
     wallpaperTheme: { ...defaultWallpaperTheme, enabled: true },
     pageShortcuts: defaultPageShortcuts,
+    bottomBarButtons: normalizeBottomBarButtons({ lyricStudy: true, comments: false }),
     neteaseQuality: 'hires', qqMusicQuality: 'exhigh',
     downloadFormat: 'mp3', coverPresentation: { lyrics: 'stage', video: 'screen' }, coverGlowStrength: 0, accent: 'qqmusic', inspiration: normalizeInspiration(null),
   };
@@ -44,6 +46,7 @@ test('desktop startup reads interface settings once and sends only the renderer 
   assert.equal(handlers.get('ui-settings:cover-presentation:save').options.syncSettings, true);
   assert.equal(handlers.get('ui-settings:font-scale:save').options.syncSettings, true);
   assert.equal(handlers.get('ui-settings:page-shortcuts:save').options.syncSettings, true);
+  assert.equal(handlers.get('ui-settings:bottom-bar-buttons:save').options.syncSettings, true);
   assert.equal(handlers.get('ui-settings:track-hover-style:save').options.syncSettings, true);
   assert.equal(handlers.get('ui-settings:music-motion-strength:save').options.syncSettings, true);
   assert.equal(handlers.get('ui-settings:lyric-layout:save').options.syncSettings, true);

@@ -7,6 +7,7 @@ import type { ListeningQueue, PlaylistOrigin, ShufflePrevious } from '../shared/
 import type { PortablePlayback } from '../shared/playback-sync.mjs';
 import type { SyncCategories, SyncCategory } from '../shared/sync-categories.mjs';
 import type { SongTrim } from '../shared/song-trim.mjs';
+import type { Accompaniment } from '../shared/accompaniment.mjs';
 import type { EqualizerSettings } from '../shared/equalizer.mjs';
 import type { CoverGlow } from '../shared/cover-glow.mjs';
 
@@ -101,7 +102,10 @@ export interface SourceState {
   downloaded?: boolean;
   localFile?: boolean;
   streamQuality?: string;
+  accompaniment?: boolean;
 }
+
+export type AccompanimentSelection = { kind: 'file' } | { kind: 'link'; link: string } | null;
 
 export interface AudioCacheStats { bytes: number; count: number; limitBytes: number; active: string; }
 export interface NeteaseLocalStatus {
@@ -188,6 +192,7 @@ export interface GlobalShortcutStatus {
   recording: boolean;
 }
 export interface SyncedSettings {
+  autoUpdate: boolean;
   neteaseQuality: NeteaseQuality;
   qqMusicQuality: QQMusicQuality;
   downloadFormat: DownloadFormat;
@@ -200,6 +205,7 @@ export interface SyncedSettings {
   playlistSections: import('../shared/playlist-sections.mjs').PlaylistSections;
   theme: Theme; fontScale: number; fontFamily: string; pageScale: number; webTheme: WebTheme;
   pageShortcuts: import('../shared/page-shortcuts.mjs').PageShortcutBindings;
+  bottomBarButtons: import('../shared/bottom-bar.mjs').BottomBarButtons;
   fontWeight: number; pageFonts: import('../shared/fonts.mjs').PageFonts;
   popupTiming: PopupTiming; playlistDisplay: PlaylistDisplay; trackIndicators: TrackIndicators;
   selectOnTrackLocate: boolean; reorderAnimation: boolean; neteaseRefreshMinutes: number; qqMusicRefreshMinutes: number;
@@ -215,14 +221,17 @@ export interface SyncedSettings {
   progressMotion: import('../shared/progress-motion.mjs').ProgressMotion;
   playlistScrollbar: PlaylistScrollbar; trackDividers: boolean; coverGlow: CoverGlow; coverGlowStrength: number;
   shufflePrevious: ShufflePrevious;
-  taskbarPopupTheme: TaskbarPopupTheme; taskbarHiddenPlaylists: string[];
+  taskbarPopupTheme: TaskbarPopupTheme; taskbarHiddenPlaylists: string[]; taskbarLyrics: boolean; desktopLyrics: boolean; desktopLyricsScale: number;
+  desktopLyricsLocked: boolean; desktopLyricsLines: import('../shared/desktop-lyrics.mjs').DesktopLyricsLineMode;
+  desktopLyricsColor: string; desktopLyricsOpacity: number;
 }
 export type StartupSettings = Pick<SyncedSettings,
   'playlistSections' | 'accent' | 'neteaseQuality' | 'qqMusicQuality' | 'downloadFormat' | 'inspiration' | 'coverPresentation' | 'lyricLayout' | 'lyricAppearance' | 'wallpaperTheme' |
-  'theme' | 'fontScale' | 'fontFamily' | 'fontWeight' | 'pageFonts' | 'pageScale' | 'pageShortcuts' | 'webTheme' | 'coverGlow' | 'coverGlowStrength' |
+  'theme' | 'fontScale' | 'fontFamily' | 'fontWeight' | 'pageFonts' | 'pageScale' | 'pageShortcuts' | 'bottomBarButtons' | 'webTheme' | 'coverGlow' | 'coverGlowStrength' |
   'playlistDisplay' | 'vinylRotation' | 'musicMotionStrength' | 'vinylThickness' | 'vinylEffect' | 'progressMotion' | 'playlistScrollbar' | 'trackDividers' | 'trackIndicators' | 'selectOnTrackLocate' | 'reorderAnimation' |
   'playlistIconButtons' | 'neteaseFullPlaylist' | 'shufflePlaylistTracks' | 'trackHoverStyle' |
-  'recentPlaylistsFirst' | 'skipUnavailable' | 'shufflePrevious' | 'wheelControls' | 'studyVoices'>;
+  'recentPlaylistsFirst' | 'skipUnavailable' | 'shufflePrevious' | 'wheelControls' | 'studyVoices' | 'taskbarLyrics' | 'desktopLyrics' | 'desktopLyricsScale' |
+  'desktopLyricsLocked' | 'desktopLyricsLines' | 'desktopLyricsColor' | 'desktopLyricsOpacity'>;
 export interface TaskbarRequest {
   id: string;
   action: TaskbarAction | 'seek' | 'volume' | 'mute' | 'collect' | 'playMode' | 'playlist';
@@ -280,8 +289,33 @@ export interface TaskbarPopupBridge {
   onTime(callback: (sourceKey: string, time: number) => void): () => void;
 }
 
+export interface DesktopLyricLine { time: number; text: string; translation: string; romanized: string; }
+export interface DesktopLyricsBounds { x: number; y: number; width: number; height: number; }
+export interface DesktopLyricsConfig {
+  theme: Theme; accent: Accent; lyricLayout: import('../shared/lyric-display.mjs').LyricLayout;
+  lyricAppearance: import('../shared/lyric-appearance.mjs').LyricAppearance;
+  fontFamily: string; fontScale: number; fontWeight: number;
+  lyricFont: { family?: string; scale?: number; weight?: number };
+  desktopLyricsLocked: boolean;
+  desktopLyricsLines: import('../shared/desktop-lyrics.mjs').DesktopLyricsLineMode;
+  desktopLyricsColor: string; desktopLyricsOpacity: number;
+  scale: number; bounds: DesktopLyricsBounds;
+}
+export interface DesktopLyricsState {
+  available: boolean; playing: boolean; title: string; artist: string; cover?: string; time: number; duration: number; scale: number;
+  lines: DesktopLyricLine[]; plain: string;
+}
+export interface DesktopLyricsBridge {
+  initialTheme: Theme;
+  onState(callback: (state: DesktopLyricsState) => void): () => void;
+  onConfig(callback: (config: DesktopLyricsConfig) => void): () => void;
+  onTime(callback: (time: number) => void): () => void;
+  setBounds(bounds: DesktopLyricsBounds): Promise<boolean>;
+}
+
 export interface AppUpdateStatus {
   version: string;
+  autoUpdate: boolean;
   phase: 'unsupported' | 'idle' | 'checking' | 'current' | 'available' | 'downloading' | 'downloaded' | 'installing';
   latestVersion: string;
   progress: number;
@@ -305,6 +339,7 @@ export interface DesktopBridge {
   loginStartupStatus(): Promise<boolean | null>;
   setLoginStartup(enabled: boolean): Promise<boolean>;
   appUpdateStatus(): Promise<AppUpdateStatus>;
+  saveAppAutoUpdate(enabled: boolean): Promise<void>;
   checkAppUpdate(): Promise<AppUpdateStatus>;
   downloadAppUpdate(): Promise<AppUpdateStatus>;
   installAppUpdate(): Promise<AppUpdateStatus>;
@@ -372,6 +407,7 @@ export interface DesktopBridge {
   loadPageScale(): Promise<number>;
   savePageScale(value: number): Promise<number>;
   savePageShortcuts(value: SyncedSettings['pageShortcuts']): Promise<SyncedSettings['pageShortcuts']>;
+  saveBottomBarButtons(value: SyncedSettings['bottomBarButtons'], base: SyncedSettings['bottomBarButtons']): Promise<SyncedSettings['bottomBarButtons']>;
   onPageShortcutAction(callback: (action: import('../shared/page-shortcuts.mjs').PageShortcutAction) => void): () => void;
   loadWebTheme(): Promise<WebTheme>;
   saveWebTheme(value: WebTheme): Promise<WebTheme>;
@@ -380,6 +416,16 @@ export interface DesktopBridge {
   saveTaskbarPopupTheme(value: TaskbarPopupTheme): Promise<TaskbarPopupTheme>;
   loadTaskbarHiddenPlaylists(): Promise<string[]>;
   saveTaskbarHiddenPlaylists(ids: string[]): Promise<string[]>;
+  loadTaskbarLyrics(): Promise<boolean>;
+  saveTaskbarLyrics(value: boolean): Promise<boolean>;
+  loadDesktopLyrics(): Promise<boolean>;
+  saveDesktopLyrics(value: boolean): Promise<boolean>;
+  loadDesktopLyricsScale(): Promise<number>;
+  saveDesktopLyricsScale(value: number): Promise<number>;
+  saveDesktopLyricsLocked(value: boolean): Promise<boolean>;
+  saveDesktopLyricsLines(value: StartupSettings['desktopLyricsLines']): Promise<StartupSettings['desktopLyricsLines']>;
+  saveDesktopLyricsColor(value: string): Promise<string>;
+  saveDesktopLyricsOpacity(value: number): Promise<number>;
   savePopupTiming(value: PopupTiming, base?: PopupTiming): Promise<PopupTiming>;
   loadGlobalShortcuts(): Promise<GlobalShortcutStatus>;
   saveGlobalShortcuts(value: GlobalShortcutSettings): Promise<GlobalShortcutStatus>;
@@ -389,6 +435,7 @@ export interface DesktopBridge {
   openListening(track: VideoTrack, requestId: string, showVideo: boolean, origin?: PlaylistOrigin | null): Promise<TrackOpenResult>;
   openNetease(track: VideoTrack, requestId: string, origin?: PlaylistOrigin | null, previousRequest?: string): Promise<TrackOpenResult>;
   openQQMusic(track: VideoTrack, requestId: string, origin?: PlaylistOrigin | null, previousRequest?: string): Promise<TrackOpenResult>;
+  switchAccompaniment(track: VideoTrack, requestId: string, previousRequest: string, enabled: boolean, showVideo: boolean): Promise<TrackOpenResult>;
   resolveQQMusicLink(input: string): Promise<string>;
   qqMusicLookup(query: string, page?: number, playlistAction?: boolean | 'refresh'): Promise<Playlist & {
     partial?: boolean; page?: number; hasMore?: boolean; followedPlaylist?: boolean;
@@ -530,7 +577,13 @@ export interface DesktopBridge {
   loadWorkspace(): Promise<WorkspaceState>;
   loadSongTrims(): Promise<Record<string, SongTrim>>;
   saveSongTrim(input: { url: string; alias?: string; duration: number; trim: SongTrim | null }): Promise<Record<string, SongTrim>>;
+  prepareSongTrimAudio(id: string, track: VideoTrack): Promise<string>;
+  exportSongTrimAudio(input: { id: string; start: number; end: number; format: DownloadFormat }): Promise<string | null>;
+  releaseSongTrimAudio(id: string): Promise<void>;
   onSongTrimsChanged(callback: (trims: Record<string, SongTrim>) => void): () => void;
+  loadAccompaniments(): Promise<Record<string, Accompaniment>>;
+  saveAccompaniment(input: { track: VideoTrack; source: AccompanimentSelection }): Promise<boolean>;
+  onAccompanimentsChanged(callback: (value: Record<string, Accompaniment>) => void): () => void;
   readListeningStats(days: ListeningStatsPeriod): Promise<ListeningStats>;
   loadPlaylistPlayCounts(): Promise<[id: string, plays: number][]>;
   onPlaylistPlay(callback: (id: string, plays: number) => void): () => void;
@@ -559,6 +612,7 @@ export interface DesktopBridge {
   recordingGuard(dirty: boolean): void;
   saveRecording(bytes: Uint8Array, title: string): Promise<string | null>;
   revealAudio(track: VideoTrack): Promise<void>;
+  hasRevealAudio(track: VideoTrack): Promise<boolean>;
   downloadAudio(input: { format: DownloadFormat; id: string; url: string; title: string }): Promise<{ canceled: boolean; filePath?: string }>;
   listDownloadedAudio(): Promise<string[]>;
   listDownloadedAudio(details: true): Promise<{ urls: string[]; videoUrls: string[] }>;
@@ -584,5 +638,5 @@ export interface DesktopBridge {
   onReset(callback: () => void): () => void;
 }
 declare global {
-  interface Window { shengban?: DesktopBridge; kilikiliTaskbar?: TaskbarPopupBridge; }
+  interface Window { shengban?: DesktopBridge; kilikiliTaskbar?: TaskbarPopupBridge; kilikiliDesktopLyrics?: DesktopLyricsBridge; }
 }

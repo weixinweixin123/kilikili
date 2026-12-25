@@ -367,13 +367,17 @@ try {
     }), true, `study heading stays on one row at ${width}px`);
     assert.equal(await toolbar.evaluate(node => {
       const bounds = node.getBoundingClientRect();
-      const controls = node.querySelectorAll('.ink-tool-row button, .ink-controls :is(button, input)');
-      return node.scrollWidth <= node.clientWidth + 1 && [...controls].every(control => {
+      const strip = node.querySelector('.ink-strip');
+      const stripBounds = strip.getBoundingClientRect();
+      return node.scrollWidth <= node.clientWidth + 1 && [...node.querySelectorAll('button, input')].every(control => {
         const rect = control.getBoundingClientRect();
-        return rect.left >= bounds.left - 1 && rect.right <= bounds.right + 1 &&
+        const insideStrip = strip.contains(control);
+        const left = insideStrip ? stripBounds.left - strip.scrollLeft : bounds.left;
+        const right = insideStrip ? left + strip.scrollWidth : bounds.right;
+        return rect.left >= left - 1 && rect.right <= right + 1 &&
           rect.top >= bounds.top - 1 && rect.bottom <= bounds.bottom + 1;
       });
-    }), true, `study tools fit at ${width}px`);
+    }), true, `study tools stay reachable at ${width}px`);
     if (process.env.KILIKILI_STUDY_PREVIEW_DIR) await page.screenshot({
       path: path.join(process.env.KILIKILI_STUDY_PREVIEW_DIR, `study-${width}.png`),
     });
@@ -395,7 +399,7 @@ try {
   await button('关闭歌词').click();
   await button('当前歌曲更多操作').click();
   assert.deepEqual(await page.getByRole('menu', { name: '歌曲操作', exact: true }).getByRole('menuitem').allTextContents(),
-    ['裁剪歌曲', '打开文件位置']);
+    ['裁剪歌曲']);
   await page.keyboard.press('Escape');
   await button('查看当前歌曲歌词').click();
   await playerMore().waitFor();
